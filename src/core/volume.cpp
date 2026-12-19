@@ -188,7 +188,7 @@ std::optional<u64> Volume::record_offset(u64 number) const noexcept {
     const u64 last_vcn = (byte + boot_.mft_record_size - 1) / cs;
     if (last_vcn != vcn) {
         auto lcn2 = runlist_lookup(mft_runs_, last_vcn);
-        if (!lcn2 || *lcn2 != *lcn + static_cast<i64>(last_vcn - vcn)) {
+        if (!lcn2 || *lcn2 != *lcn + static_cast<i64>(last_vcn - vcn) || static_cast<u64>(*lcn2) >= cluster_count()) {
             return std::nullopt;
         }
     }
