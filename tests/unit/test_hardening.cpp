@@ -1621,3 +1621,39 @@ TEST_CASE("growing the $MFT writes the records after its data size", "[hardening
         CHECK(r->record.stored_number == n);
     }
 }
+
+TEST_CASE("the MBR reader finds logical partitions and stops at a loop in the EBR chain", "[hardening]") {
+    MemoryDevice disk(8ULL << 20); // 16384 sectors
+    auto sector_with = [](std::initializer_list<std::array<u32, 3>> entries) {
+        Bytes s(512);
+        std::size_t e = 0x1BE;
+        for (const auto& [type, start, count] : entries) {
+            put<u8>(s, e + 4, static_cast<u8>(type));
+            put<u32>(s, e + 8, start);
+            put<u32>(s, e + 12, count);
+            e += 16;
+        }
+        put<u16>(s, 510, 0xAA55);
+        return s;
+    };
+    // An extended partition at sector 2048 with two EBRs. The second EBR links back to the first.
+    REQUIRE(disk.write(0, sector_with({{0x0F, 2048, 12288}})).has_value());
+    REQUIRE(disk.write(2048ULL * 512, sector_with({{0x07, 63, 1000}, {0x05, 2048, 2000}})).has_value());
+    REQUIRE(disk.write(4096ULL * 512, sector_with({{0x07, 63, 1000}, {0x05, 0, 2000}})).has_value());
+    Bytes boot(512);
+    std::memcpy(boot.data() + 3, "NTFS    ", 8);
+    REQUIRE(disk.write(2111ULL * 512, boot).has_value());
+    auto p = list_partitions(disk);
+    REQUIRE(p.has_value());
+    REQUIRE(p->size() == 2);
+    CHECK((*p)[0].index == 5);
+    CHECK((*p)[0].offset == 2111ULL * 512);
+    CHECK((*p)[0].has_ntfs_signature);
+    CHECK((*p)[1].index == 6);
+    CHECK((*p)[1].offset == 4159ULL * 512);
+    // A link to the same EBR is a loop too.
+    REQUIRE(disk.write(4096ULL * 512, sector_with({{0x07, 63, 1000}, {0x05, 2048, 2000}})).has_value());
+    auto q = list_partitions(disk);
+    REQUIRE(q.has_value());
+    CHECK(q->size() == 2);
+}

@@ -58,6 +58,7 @@ ntfs-chkdsk partitions <disk>   List the partitions of a disk or a disk image
 
 The target must be an image file, a Linux block device (`/dev/sdb1`) or a Windows volume (`\\.\E:`).
 For a whole-disk image or device, select the volume with `--partition N` or `--offset BYTES`.
+Logical partitions in an MBR extended partition have the numbers 5 and up, as on Linux.
 
 Quick example on Linux:
 ```sh

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <set>
 
 namespace ntfs {
 
@@ -25,6 +26,43 @@ Result<std::vector<PartitionInfo>> no_overlap(std::vector<PartitionInfo> parts) 
         }
     }
     return parts;
+}
+
+bool is_extended(u8 type) {
+    return type == 0x05 || type == 0x0F || type == 0x85;
+}
+
+// Follows the chain of extended boot records (EBRs) in an extended partition. Each EBR holds one
+// logical partition (its start is relative to the EBR) and a link to the next EBR (its start is
+// relative to the extended partition). A damaged chain can loop, so stop at an EBR that the walk
+// saw before, and after a fixed number of EBRs.
+void logical_partitions(Device& dev, u64 sector, u64 ext_start, u64 ext_count, std::vector<PartitionInfo>& out) {
+    constexpr unsigned max_ebrs = 256;
+    std::set<u64> seen;
+    u64 ebr = ext_start;
+    unsigned index = 5; // Linux and other tools number the logical partitions from 5.
+    while (seen.size() < max_ebrs && seen.insert(ebr).second) {
+        auto b = dev.read_bytes(ebr * sector, 512);
+        if (!b || get<u16>(*b, 510) != 0xAA55) {
+            return;
+        }
+        const u8 type = get<u8>(*b, 0x1BE + 4);
+        const u64 start = ebr + get<u32>(*b, 0x1BE + 8);
+        const u64 count = get<u32>(*b, 0x1BE + 12);
+        if (type != 0 && count != 0 && start + count <= ext_start + ext_count &&
+            (start + count) * sector <= dev.size()) {
+            PartitionInfo p{index, start * sector, count * sector, "mbr", false};
+            p.has_ntfs_signature = ntfs_at(dev, p.offset);
+            out.push_back(p);
+        }
+        ++index;
+        const u8 next_type = get<u8>(*b, 0x1CE + 4);
+        const u64 next = get<u32>(*b, 0x1CE + 8);
+        if (!is_extended(next_type) || next == 0 || next >= ext_count) {
+            return;
+        }
+        ebr = ext_start + next;
+    }
 }
 
 // See the UEFI specification, chapter 5 "GUID Partition Table (GPT) Disk Layout".
@@ -116,6 +154,12 @@ Result<std::vector<PartitionInfo>> list_partitions(Device& dev) {
                 break;
             }
             if (type == 0 || count == 0) {
+                continue;
+            }
+            if (is_extended(type)) {
+                if ((start + count) * sector <= dev.size()) {
+                    logical_partitions(dev, sector, start, count, found);
+                }
                 continue;
             }
             PartitionInfo p{i + 1, start * sector, count * sector, "mbr", false};

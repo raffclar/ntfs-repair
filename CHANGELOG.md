@@ -16,6 +16,8 @@ All notable changes to this project are in this file. The format follows
   The undo file format is now version 3 (with a CRC for each 512-byte block of the device, also when
   the volume does not start on a sector boundary). `undo` still reads versions 1 and 2.
 - `check` reads `$BadClus`, and the surface scan skips the clusters that it lists.
+- `partitions` and `--partition` find logical partitions in an MBR extended partition (numbers 5
+  and up).
 - `check` reports a Windows volume that is hibernated or that Fast Startup shut down
   (`volume_hibernated`), and `repair` refuses it: Windows writes its cached data back over a repair.
 
