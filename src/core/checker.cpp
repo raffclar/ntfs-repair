@@ -370,7 +370,8 @@ private:
             add(Code::logfile_invalid, sysfile::logfile, "$LogFile has no non-resident $DATA attribute");
             return;
         }
-        auto head = vol_->read_runs(data->runs, 0, static_cast<std::size_t>(std::min<u64>(data->data_size, 65536)));
+        // Read both restart pages. A restart page can be as large as 64 KiB.
+        auto head = vol_->read_runs(data->runs, 0, static_cast<std::size_t>(std::min<u64>(data->data_size, 2 * 65536)));
         if (!head) {
             add(Code::logfile_invalid, sysfile::logfile, std::format("cannot read $LogFile: {}", head.error().message));
             return;

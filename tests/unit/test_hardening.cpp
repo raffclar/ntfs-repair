@@ -187,17 +187,19 @@ TEST_CASE("runs outside the volume cause no I/O", "[hardening]") {
 }
 
 namespace {
-Bytes restart_page(u64 lsn, bool clean) {
-    Bytes page(4096);
+Bytes restart_page(u64 lsn, bool clean, u32 size = 4096) {
+    Bytes page(size);
+    const u16 usa_count = static_cast<u16>(size / 512 + 1);
     put<u32>(page, 0, magic_rstr);
     put<u16>(page, 4, 0x1E);
-    put<u16>(page, 6, 9);
-    put<u32>(page, 0x10, 4096);
+    put<u16>(page, 6, usa_count);
+    put<u32>(page, 0x10, size);
     put<u32>(page, 0x14, 4096);
-    put<u16>(page, 0x18, 0x30);
-    put<u64>(page, 0x30, lsn);
-    put<u16>(page, 0x3C, clean ? 0xFFFF : 0);
-    put<u16>(page, 0x3E, 0);
+    put<u16>(page, 0x18, static_cast<u16>(align_up(0x1E + 2U * usa_count, 8)));
+    const std::size_t ra = get<u16>(page, 0x18);
+    put<u64>(page, ra, lsn);
+    put<u16>(page, ra + 0x0C, clean ? 0xFFFF : 0);
+    put<u16>(page, ra + 0x0E, 0);
     REQUIRE(prepare_fixups(page).has_value());
     return page;
 }
@@ -214,6 +216,8 @@ TEST_CASE("the newer $LogFile restart page decides", "[hardening]") {
     CHECK(log_state(restart_page(2, false), restart_page(1, true)) == LogFileState::unclean);
     CHECK(log_state(restart_page(2, true), restart_page(1, false)) == LogFileState::clean);
     CHECK(log_state(restart_page(5, true), restart_page(5, false)) == LogFileState::unclean);
+    // With 64 KiB pages, the second page starts at 64 KiB.
+    CHECK(log_state(restart_page(1, true, 65536), restart_page(2, false, 65536)) == LogFileState::unclean);
 }
 
 namespace {
