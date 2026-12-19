@@ -15,7 +15,7 @@ struct FormatOptions {
     u64 logfile_size = 0; // 0: the formatter selects a size from the volume size
     std::u16string label = u"ntfs-chkdsk";
     u64 serial = 0x1234'5678'9ABC'DEF0ULL; // Made up serial
-    u64 timestamp = 0; // the FILETIME for all time fields; 0: the current time
+    u64 timestamp = 0;                     // the FILETIME for all time fields; 0: the current time
 };
 
 // Writes a new, empty NTFS 3.1 volume on all of the device. The tests use it to make volumes in
