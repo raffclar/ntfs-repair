@@ -51,8 +51,13 @@ bool file_record_at(Device& dev, const BootSector& bs, u64 lcn) {
     return r && get<u32>(*r, 0) == magic_file;
 }
 
-int plausibility(Device& dev, const BootSector& bs) {
+// A boot sector names the place of its backup: the sector after the volume. When the valid backup
+// was found at that place, the copy agrees with the backup about the volume size.
+int plausibility(Device& dev, const BootSector& bs, std::optional<u64> backup_offset) {
     int score = 0;
+    if (backup_offset && bs.total_sectors * bs.bytes_per_sector == *backup_offset) {
+        score += 8;
+    }
     if (bs.volume_size() <= dev.size()) {
         score += 4;
     }
@@ -89,8 +94,9 @@ BootChoice choose_boot_sector(Device& dev, const BootSectors& s, std::vector<Boo
     if (boot_fields_equal(s.primary, s.backup)) {
         return c;
     }
-    const int p = plausibility(dev, *c.primary);
-    const int b = plausibility(dev, *c.backup);
+    const std::optional<u64> at = s.backup_offset;
+    const int p = plausibility(dev, *c.primary, at);
+    const int b = plausibility(dev, *c.backup, at);
     if (b > p) {
         c.use_backup = true;
         c.reason = c.primary->volume_size() > dev.size()

@@ -712,6 +712,32 @@ TEST_CASE("an unnamed attribute after a named one of the same type is found and 
     CHECK(after->count_at_least(Severity::minor) == 0);
 }
 
+TEST_CASE("a primary boot sector with a size between $MFTMirr and the real size loses to the backup", "[hardening]") {
+    auto dev = volume();
+    u64 total = 0;
+    u64 mirr_end = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        total = (*vol)->boot().total_sectors;
+        mirr_end = ((*vol)->boot().mftmirr_lcn + 1) * (*vol)->cluster_size() / 512;
+    }
+    // Both copies parse, and both see the $MFT and $MFTMirr. Only the place of the backup can decide.
+    const u64 wrong = total / 4 * 3;
+    REQUIRE(wrong > mirr_end);
+    Bytes sectors(8);
+    put<u64>(sectors, 0, wrong);
+    REQUIRE(dev->write(0x28, sectors).has_value());
+    const auto at = static_cast<std::ptrdiff_t>(wrong * 512);
+    const Bytes user(dev->data().begin() + at, dev->data().begin() + at + 512);
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    CHECK(get<u64>(dev->data(), 0x28) == total);
+    CHECK(Bytes(dev->data().begin() + at, dev->data().begin() + at + 512) == user);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

@@ -176,9 +176,11 @@ private:
         if (!bs) {
             return std::unexpected(bs.error());
         }
+        // Write the backup only where it was read. A primary that names another place can have a
+        // wrong volume size, and that place can be inside the volume.
         const u64 off = bs->total_sectors * bs->bytes_per_sector;
-        if (off + BootSector::size > dev_.size()) {
-            log("The backup boot sector lies past the end of the device; it was not written.");
+        if (off != sectors->backup_offset || off + BootSector::size > dev_.size()) {
+            log("The primary boot sector names a backup place where no backup was found; the backup was not written.");
             return {};
         }
         log("Replaced the backup boot sector with a copy of the primary boot sector.");
