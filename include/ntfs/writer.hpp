@@ -34,6 +34,9 @@ public:
     static Result<std::unique_ptr<VolumeWriter>> open(Device& dev);
 
     [[nodiscard]] Volume& volume() noexcept { return *vol_; }
+    // Counts the changes: the writes to the device, and the changes to the bitmaps that are still
+    // in effect. When a step fails and this count did not change, the step changed nothing.
+    [[nodiscard]] u64 changes() const noexcept { return device_writes_ + bitmap_changes_; }
     [[nodiscard]] const Upcase& upcase() const noexcept { return vol_->upcase(); }
 
     [[nodiscard]] Result<MftRecord> load(u64 number);
@@ -73,6 +76,8 @@ private:
 
     Device& dev_;
     std::unique_ptr<Volume> vol_;
+    u64 device_writes_ = 0;
+    u64 bitmap_changes_ = 0;
     Bytes mft_bitmap_;
     Bytes cluster_bitmap_;
     RunList mftmirr_runs_;

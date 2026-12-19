@@ -1797,3 +1797,44 @@ TEST_CASE("two Win32 names that differ only in case are found, and POSIX names a
     CHECK(r->findings.size() == r->count(Code::file_name_case_duplicate));
     CHECK(r->count(Code::file_name_case_duplicate) == (ns == FileNameSpace::win32 ? 1U : 0U));
 }
+
+TEST_CASE("a step that fails before it changes anything is skipped, and the repair goes on", "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    auto readme = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(readme.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto root = (*w)->load(many->record());
+        REQUIRE(root.has_value());
+        auto walk = walk_index((*w)->volume(), *root, u"$I30");
+        REQUIRE(walk.entries.size() > 10);
+        // Files in /many that its index does not list. The new index needs more clusters.
+        for (int i = 0; i < 200; ++i) {
+            NewFileSpec s;
+            s.parent = *many;
+            s.name = from_utf8(std::format("{:0>120}", i));
+            REQUIRE((*w)->create_file(s).has_value());
+        }
+        auto rec = (*w)->load(readme->record());
+        REQUIRE(rec.has_value());
+        rec->link_count = 5;
+        REQUIRE((*w)->store(*rec).has_value());
+        // No free cluster for the new index blocks.
+        for (u64 c = 0; c < (*w)->volume().cluster_count(); ++c) {
+            (*w)->set_cluster_bits(c, 1, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    // The first pass cannot rebuild the index, but it corrects the link count. The bitmap fix at
+    // the end of the pass frees the clusters, and the next pass rebuilds the index.
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Did not rebuild index"); }));
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Rebuilt index"); }));
+    CHECK(r->after.count(Code::link_count_mismatch) == 0);
+    CHECK(r->clean);
+}

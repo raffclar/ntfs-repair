@@ -67,6 +67,7 @@ Result<MftRecord> VolumeWriter::load(u64 number) {
 
 Status VolumeWriter::write_raw_record(u64 number, ByteSpan raw) {
     const u32 rs = vol_->record_size();
+    ++device_writes_;
     if (auto off = vol_->record_offset(number); off) {
         if (auto s = dev_.write(*off, raw); !s) {
             return s;
@@ -151,6 +152,7 @@ void VolumeWriter::set_mft_bit(u64 n, bool used) {
     const auto mask = static_cast<std::byte>(1U << (n % 8));
     b = used ? (b | mask) : (b & ~mask);
     mft_bitmap_dirty_ = true;
+    ++bitmap_changes_;
 }
 
 Result<FileRef> VolumeWriter::allocate_record() {
@@ -277,6 +279,7 @@ void VolumeWriter::set_cluster_bits(u64 lcn, u64 len, bool used) {
         b = used ? (b | mask) : (b & ~mask);
     }
     cluster_bitmap_dirty_ = true;
+    ++bitmap_changes_;
 }
 
 void VolumeWriter::replace_cluster_bitmap(const std::vector<u64>& words) {
@@ -288,6 +291,7 @@ void VolumeWriter::replace_cluster_bitmap(const std::vector<u64>& words) {
         b = used ? (b | mask) : (b & ~mask);
     }
     cluster_bitmap_dirty_ = true;
+    ++bitmap_changes_;
 }
 
 Result<RunList> VolumeWriter::allocate_clusters(u64 count) {
@@ -342,6 +346,7 @@ Result<RunList> VolumeWriter::allocate_clusters(u64 count) {
 }
 
 Status VolumeWriter::write_stream(std::span<const Run> runs, u64 off, ByteSpan data) {
+    ++device_writes_;
     const u64 cs = vol_->cluster_size();
     std::size_t done = 0;
     while (done < data.size()) {
@@ -397,9 +402,11 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
     // cluster bitmap goes back to its old state, so the old index stays as it was.
     const Bytes bitmap_before = cluster_bitmap_;
     const bool dirty_before = cluster_bitmap_dirty_;
+    const u64 bitmap_changes_before = bitmap_changes_;
     auto give_up = [&](Error e) -> Status {
         cluster_bitmap_ = bitmap_before;
         cluster_bitmap_dirty_ = dirty_before;
+        bitmap_changes_ = bitmap_changes_before;
         return std::unexpected(std::move(e));
     };
     RunList block_runs;

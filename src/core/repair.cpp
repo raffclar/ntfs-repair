@@ -75,18 +75,10 @@ public:
         writer_->reserve_clusters(m.computed_bitmap);
         files_ = m.files;
 
-        // A step that fails stops the repair. The repair writes to an overlay, so nothing of a
-        // stopped repair reaches the volume, and no change can get past the data-loss gate.
-        auto stop = [](std::string_view what, const Error& e) -> Status {
-            return failf(e.code, "{}: {}", what, e.message);
-        };
         for (u64 n : m.records_to_free) {
-            if (auto s = writer_->free_record(n); !s) {
+            if (auto s = attempt(std::format("delete file record segment {}", n), [&] { return free_record(n); }); !s) {
                 return s;
             }
-            files_[n] = FileInfo{};
-            ++out_.data_loss.records_freed;
-            log(std::format("Deleted corrupt file record segment {}.", n));
         }
         // Separate the cross-linked clusters before any other step writes. Otherwise a step can
         // write the data of one owner into the clusters of the other owner.
@@ -94,18 +86,26 @@ public:
             if (m.records_to_free.contains(n)) {
                 continue;
             }
-            if (auto s = unshare_clusters(n, m); !s) {
-                return stop(std::format("cannot separate the cross-linked clusters of file {}", n), s.error());
+            if (auto s = attempt(std::format("separate the cross-linked clusters of file {}", n),
+                                 [&] { return unshare_clusters(n, m); });
+                !s) {
+                return s;
             }
         }
+        // A record that still shares clusters (because a step above was skipped) keeps them.
         const auto shared = records_sharing_clusters(files_, writer_->volume().cluster_count());
         writer_->keep_runs_of(shared);
         if (m.mftmirr_wrong) {
-            if (shared.contains(sysfile::mft) || shared.contains(sysfile::mftmirr)) {
-                return fail(Errc::unsupported, "$MFT or $MFTMirr shares clusters with another file, so the repair "
-                                               "cannot write the mirror without damage to that file");
-            }
-            if (auto s = fix_mirror(); !s) {
+            if (auto s = attempt("correct $MFTMirr",
+                                 [&]() -> Status {
+                                     if (shared.contains(sysfile::mft) || shared.contains(sysfile::mftmirr)) {
+                                         return fail(Errc::unsupported,
+                                                     "$MFT or $MFTMirr shares clusters with another file, so the "
+                                                     "repair cannot write the mirror without damage to that file");
+                                     }
+                                     return fix_mirror();
+                                 });
+                !s) {
                 return s;
             }
         }
@@ -113,18 +113,23 @@ public:
             if (m.records_to_free.contains(n)) {
                 continue;
             }
-            if (auto s = rewrite_record(n, state); !s) {
-                return stop(std::format("cannot rewrite file record segment {}", n), s.error());
+            if (auto s =
+                    attempt(std::format("rewrite file record segment {}", n), [&] { return rewrite_record(n, state); });
+                !s) {
+                return s;
             }
         }
         for (u64 n : m.records_bad_security_id) {
-            if (auto s = fix_security_id(n, m.default_security_id); !s) {
-                return stop(std::format("cannot correct the security id of file {}", n), s.error());
+            if (auto s = attempt(std::format("correct the security id of file {}", n),
+                                 [&] { return fix_security_id(n, m.default_security_id); });
+                !s) {
+                return s;
             }
         }
         if (!m.orphans_to_lost_found.empty()) {
-            if (auto s = recover_orphans(m.orphans_to_lost_found); !s) {
-                return stop("cannot recover the orphan files", s.error());
+            if (auto s = attempt("recover the orphan files", [&] { return recover_orphans(m.orphans_to_lost_found); });
+                !s) {
+                return s;
             }
         }
         std::set<u64> dirs = m.dirs_to_rebuild;
@@ -135,8 +140,8 @@ public:
             }
         }
         if (m.security_indexes_wrong) {
-            if (auto s = rebuild_security(); !s) {
-                return stop("cannot rebuild the security indexes", s.error());
+            if (auto s = attempt("rebuild the security indexes", [&] { return rebuild_security(); }); !s) {
+                return s;
             }
         }
         if (auto s = writer_->flush(); !s) {
@@ -230,7 +235,8 @@ private:
         // wrong volume size, and that place can be inside the volume.
         const u64 off = bs->total_sectors * bs->bytes_per_sector;
         if (off != sectors->backup_offset || off + BootSector::size > dev_.size()) {
-            log("The primary boot sector names a backup place where no backup was found; the backup was not written.");
+            log("The primary boot sector names a backup place where no backup was found; the backup was not "
+                "written.");
             return {};
         }
         log("Replaced the backup boot sector with a copy of the primary boot sector.");
@@ -654,6 +660,37 @@ private:
         return true;
     }
 
+    // Runs one step of a pass. A step that fails after it changed something stops the repair: the
+    // repair works on an overlay, so nothing of a stopped repair reaches the volume. A step that
+    // fails before it changes anything (for example a layout that the writer does not support) is
+    // skipped, and the other steps go on. A later pass can try the step again. If the problem
+    // stays, the check after the repair reports it.
+    template <typename F>
+    Status attempt(std::string_view what, F&& step) {
+        const u64 changes = writer_->changes();
+        const DataLoss loss = out_.data_loss;
+        auto s = step();
+        if (s) {
+            return s;
+        }
+        if (writer_->changes() != changes) {
+            return failf(s.error().code, "cannot {}: {}", what, s.error().message);
+        }
+        out_.data_loss = loss;
+        log(std::format("Did not {} in this pass: {}.", what, s.error().message));
+        return {};
+    }
+
+    Status free_record(u64 n) {
+        if (auto s = writer_->free_record(n); !s) {
+            return s;
+        }
+        files_[n] = FileInfo{};
+        ++out_.data_loss.records_freed;
+        log(std::format("Deleted corrupt file record segment {}.", n));
+        return {};
+    }
+
     // The writer can grow the $MFT, so a new record can be past the end of files_.
     FileInfo& file_info(u64 n) {
         if (n >= files_.size()) {
@@ -1002,8 +1039,20 @@ private:
             h.block_size = boot.index_block_size;
             h.clusters_per_block = static_cast<u8>(h.block_size >= boot.cluster_size ? h.block_size / boot.cluster_size
                                                                                      : h.block_size / 512);
-            if (auto s = writer_->rebuild_index(d, u"$I30", h, unique); !s) {
-                return failf(s.error().code, "cannot rebuild index $I30 of file {:#x}: {}", d, s.error().message);
+            bool rebuilt = false;
+            if (auto s = attempt(std::format("rebuild index $I30 of file {:#x}", d),
+                                 [&]() -> Status {
+                                     if (auto r = writer_->rebuild_index(d, u"$I30", h, unique); !r) {
+                                         return r;
+                                     }
+                                     rebuilt = true;
+                                     return {};
+                                 });
+                !s) {
+                return s;
+            }
+            if (!rebuilt) {
+                continue;
             }
             log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
             // Count a drop only after the rebuild is written. A later pass can rebuild the same
