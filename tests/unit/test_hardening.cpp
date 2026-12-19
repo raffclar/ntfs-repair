@@ -1271,6 +1271,36 @@ TEST_CASE("a hibernated Windows volume is reported and not repaired", "[hardenin
     }
 }
 
+TEST_CASE("a crafted $MFT size and boot sector cannot make the record count large", "[hardening]") {
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto mft = (*w)->load(sysfile::mft);
+        REQUIRE(mft.has_value());
+        auto* d = mft->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        // A sparse run of 2^28 clusters after the real runs, and a size to match.
+        const u64 end = d->runs.back().vcn + d->runs.back().length;
+        d->runs.push_back(Run{end, -1, u64{1} << 28});
+        d->highest_vcn = end + (u64{1} << 28) - 1;
+        d->allocated_size = d->data_size = d->initialized_size = (end + (u64{1} << 28)) * 4096;
+        REQUIRE((*w)->store(*mft).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    // Both boot sectors claim a volume of 2^34 sectors (8 TiB).
+    Bytes sectors(8);
+    put<u64>(sectors, 0, u64{1} << 34);
+    REQUIRE(dev->write(0x28, sectors).has_value());
+    REQUIRE(dev->write(dev->size() - 512 + 0x28, sectors).has_value());
+    auto vol = Volume::open(*dev);
+    INFO((vol ? std::string() : vol.error().message));
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->mft_record_count() <= dev->size() / 1024);
+    auto r = check_volume(*dev);
+    CHECK(r.has_value());
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

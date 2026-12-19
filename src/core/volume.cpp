@@ -410,23 +410,34 @@ Status Volume::bootstrap_mft() {
 }
 
 // The record count comes from the $DATA size, and damage can make that size very large. Use only
-// the records that the runs map and that fit in the volume. Then a bad size cannot use all memory.
-// The bytes that the $MFT runs map, but not more than the volume. A crafted run cannot make the
-// sum or the product wrap.
+// the records that the runs map. A run counts only when it is not sparse and is in the volume and
+// on the device. So a small crafted image cannot make the checker allocate memory for millions of
+// records. A crafted run cannot make the sum or the product wrap.
 u64 Volume::mapped_mft_bytes() const {
     if (mft_runs_.empty()) {
         return 0;
     }
+    const u64 cs = boot_.cluster_size;
+    const u64 limit = std::min(boot_.total_clusters(), dev_.size() / cs);
     const Run& last = mft_runs_.back();
-    const u64 limit = boot_.total_clusters();
     const u64 end = last.length > limit || last.vcn > limit - last.length ? limit : last.vcn + last.length;
-    return end * boot_.cluster_size;
+    u64 real = 0;
+    for (const auto& r : mft_runs_) {
+        if (r.sparse() || r.lcn < 0 || static_cast<u64>(r.lcn) >= limit || r.length > limit - static_cast<u64>(r.lcn)) {
+            continue;
+        }
+        real += r.length;
+        if (real >= limit) {
+            real = limit;
+            break;
+        }
+    }
+    return std::min(end, real) * cs;
 }
 
 u64 Volume::limit_mft_records() {
     const u64 rs = boot_.mft_record_size;
-    const u64 mapped = mapped_mft_bytes();
-    const u64 limit = std::min(mapped, boot_.volume_size());
+    const u64 limit = mapped_mft_bytes();
     if (mft_data_.data_size > limit) {
         open_findings_.push_back(make_finding(
             Code::mft_system_record_bad, 0,
