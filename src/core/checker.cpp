@@ -704,6 +704,29 @@ private:
                                     n, t, attr_type_name(e.type)));
                 }
             }
+            // Each attribute in an extension record must have an entry. NTFS finds an attribute in an
+            // extension record only through the list.
+            for (u64 t : f.extensions) {
+                if (!files[t].attrs_complete) {
+                    continue;
+                }
+                auto ext = vol_->read_record(t);
+                if (!ext) {
+                    continue;
+                }
+                for (const auto& a : ext->record.attrs) {
+                    const bool in_list = std::ranges::any_of(*entries, [&](const AttrListEntry& e) {
+                        return e.ref.record() == t && e.type == a.type && e.name == a.name && e.instance == a.instance;
+                    });
+                    if (!in_list) {
+                        add(Code::attr_not_listed, n,
+                            std::format("extension record {} has a {} attribute (instance {}) that the "
+                                        "$ATTRIBUTE_LIST of record {} does not list",
+                                        t, attr_type_name(a.type), a.instance, n),
+                            false, t);
+                    }
+                }
+            }
         }
     }
 

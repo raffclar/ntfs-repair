@@ -62,6 +62,7 @@ enum class Stage : u8 {
     X(record_missing_file_name, error, records)                                                                        \
     X(attr_list_invalid, error, records)                                                                               \
     X(attr_list_entry_dangling, error, records)                                                                        \
+    X(attr_not_listed, error, records)                                                                                 \
     X(extension_record_orphan, cleanup, records)                                                                       \
     X(directory_flag_mismatch, error, records)                                                                         \
     X(mft_bitmap_mismatch_used, error, records)                                                                        \

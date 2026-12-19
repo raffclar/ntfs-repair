@@ -1666,6 +1666,14 @@ void add_attribute(MftRecord& rec, Attribute a) {
     rec.attrs.insert(at, std::move(a));
 }
 
+Attribute resident(AttrType type, Bytes value, std::u16string name = {}) {
+    Attribute a;
+    a.type = type;
+    a.resident = true;
+    a.name = std::move(name);
+    a.value = std::move(value);
+    return a;
+}
 } // namespace
 
 TEST_CASE("a directory with two names is found", "[hardening]") {
@@ -1687,6 +1695,31 @@ TEST_CASE("a directory with two names is found", "[hardening]") {
     auto r = check_volume(*dev);
     REQUIRE(r.has_value());
     CHECK(r->count(Code::directory_hard_link) == 1);
+}
+
+TEST_CASE("an attribute in an extension record that the list does not list is found", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(ref.has_value());
+    const u64 ext = move_to_extension(*dev, ref->record(), AttrType::data);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_not_listed) == 0);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ext);
+        REQUIRE(rec.has_value());
+        add_attribute(*rec, resident(AttrType::data, Bytes(8, std::byte{1}), u"hidden"));
+        // store() refuses this record, so write its bytes.
+        auto raw = serialize_record(*rec, static_cast<u32>((*w)->volume().record_size()));
+        REQUIRE(raw.has_value());
+        REQUIRE((*w)->write_raw_record(ext, *raw).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::attr_not_listed) == 1);
 }
 
 TEST_CASE("two Win32 names that differ only in case are found, and POSIX names are not", "[hardening]") {
