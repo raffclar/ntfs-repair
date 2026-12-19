@@ -2,9 +2,9 @@
 
 A cross-platform Windows and Linux tool for checking and repairing NTFS volumes.
 
-It mirrors `chkdsk` and `chkdsk /f`, amd does three additional things for extra safety:
+It mirrors `chkdsk` and `chkdsk /f`, and does three additional things for extra safety:
 
-- It never writes to the volume before the repaired volume passes a full check in memory. This is extra safety against a bad repair.
+- It never writes to the volume before the repaired volume passes a full check in memory. It refuses a repair that leaves any problem worse, or that deletes data, unless you allow it. This is extra safety against a bad repair.
 - It writes an undo file before it change bytes, so if everything goes horribly wrong you can put the volume back the way it was (assuming you haven't remounted with writes enabled).
 - It reports the damage patterns it's seeing and has some extra handling for Linux NTFS driver issues.
 
@@ -24,7 +24,7 @@ ntfs-chkdsk repair /dev/sdb1
 - [Usage](#usage)
 - [Exit codes](#exit-codes)
 - [What does it check](#what-does-it-check)
-- [How does a repair stay safe](#how-does-a-repair-stay-safe)
+- [Bad repair defenses](#bad-repair-defenses)
 - [Build from source](#build-from-source)
 - [Tests](#tests)
 - [Releases and versions](#releases-and-versions)
@@ -88,7 +88,11 @@ Other options:
   stops. Windows applies them when it mounts the volume, so mount it in Windows once if you can.
   This option throws the transactions away, which is also what the `ntfsfix` does as well but be extremely 
   careful if you believe there are valuable uncommitted changes.
-- `--force` (repair): write the repair even if the tool reports that it will cause more damage.
+- `--force` (repair): write the repair even if the check after the repair finds a problem that the
+  volume did not have before, more of a problem, or a worse one.
+- `--allow-data-loss` (repair): write a repair that deletes data. Without it, the tool refuses a
+  repair that frees file records, deletes attributes or cuts them short, or fills ranges with zeros.
+  The report lists what the repair deletes, so run `repair --dry-run` first and read it.
 - `--force` (undo): restore even when the volume changed after the repair; this will undoubtedly cause corrupted data
   if you have written to the same files that the undo changes.
 
@@ -102,7 +106,7 @@ The codes are the same as the codes of
 | 0 | No problems were found. |
 | 1 | Problems were found and fixed. |
 | 2 | Only cleanup was necessary (for example free space marked as in use), or the cleanup was done. |
-| 3 | Problems remain: the check found errors, or a repair could not fix all of them, or the volume could not be checked. A dry run returns 3 when it finds errors. |
+| 3 | Problems remain: the check found errors, or a repair could not fix all of them, or the volume could not be checked. A repair that the tool refuses (see [Bad repair defenses](#bad-repair-defenses)) and a `--report` file that cannot be written also return 3. A dry run returns 3 when it finds errors. |
 | 64 | The command line is not correct, or a repair or undo needs `--yes` because no terminal can ask for the required confirmation. |
 
 ## What does it check
@@ -121,21 +125,25 @@ The stages follow the stages of Windows chkdsk.
 A repair rebuilds directory indexes from the file records, frees records that are damaged beyond
 repair, recovers files that no directory lists into `found.000` (as chkdsk does), corrects link
 counts, instance tags, security ids, both bitmaps, `$MFTMirr` and the boot sectors, and rebuilds
-`$SII` and `$SDH`. It does not yet move cross-linked clusters to a new place; it reports them.
+`$SII` and `$SDH`. It gives each file that shares cross-linked clusters its own copy of the data.
 
 ## Bad repair defenses
 
 1. The tool will ensure the volume is unmounted. On Linux it refuses a mounted volume (it
-   reads `/proc/self/mountinfo`, loop devices included) and opens block devices with `O_EXCL`.
+   reads `/proc/self/mountinfo`, loop devices and partitions included) and opens block devices with `O_EXCL`.
    On Windows it locks and dismounts the volume ([FSCTL_LOCK_VOLUME](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_lock_volume)).
 2. It checks the volume.
 3. It repairs a copy-on-write overlay in memory, and checks the overlay again after each pass
    (at most four passes, and it stops when a pass makes no progress).
-4. It writes nothing unless the repaired overlay checks cleaner than the volume did.
+4. It writes nothing if the repaired overlay has a problem that the volume did not have, more of
+   a problem, or a worse one (`--force` overrides this). It writes nothing if the repair deletes
+   data (`--allow-data-loss` overrides this).
 5. It writes the undo file (the old bytes of every range that will change, with CRC-32
    checksums) and flushes it to disk. Only then does it write to the volume.
 6. `undo` restores the old bytes only when every range still holds the bytes that the repair
-   wrote, so it cannot damage a volume that changed after the repair.
+   wrote, so it cannot damage a volume that changed after the repair. A range that a crash left
+   half written is also accepted: each 512-byte block must hold the old bytes or the new bytes.
+   `undo` also checks that the volume serial number is the one in the undo file.
 
 ## Build from source
 
