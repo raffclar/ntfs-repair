@@ -201,8 +201,9 @@ private:
             return false;
         }
         std::vector<BootProblem> problems;
-        auto primary = parse_boot_sector(sectors->primary, &problems);
-        auto backup = parse_boot_sector(sectors->backup);
+        auto choice = choose_boot_sector(dev_, *sectors, &problems);
+        const auto& primary = choice.primary;
+        const auto& backup = choice.backup;
         for (const auto& p : problems) {
             add(Code::boot_field_unusual, std::nullopt, p.message);
         }
@@ -212,6 +213,9 @@ private:
                 std::format("the primary boot sector is invalid: {}{}", primary.error().message,
                             backup ? "; the backup boot sector is valid" : ""),
                 backup.has_value());
+        } else if (choice.use_backup) {
+            // Volume::open reports this finding.
+            res_.model.boot_primary_wrong = true;
         }
         if (!backup) {
             res_.model.boot_backup_wrong = primary.has_value();
@@ -219,7 +223,7 @@ private:
                 std::format("the backup boot sector (offset {}) is invalid: {}", sectors->backup_offset,
                             backup.error().message),
                 primary.has_value());
-        } else if (primary && sectors->primary != sectors->backup) {
+        } else if (primary && !choice.use_backup && !boot_fields_equal(sectors->primary, sectors->backup)) {
             res_.model.boot_backup_wrong = true;
             add(Code::boot_backup_mismatch, std::nullopt, "the backup boot sector differs from the primary boot sector",
                 true);
@@ -232,8 +236,11 @@ private:
             return false;
         }
         vol_ = std::move(*vol);
-        for (const auto& f : vol_->open_findings()) {
-            sink_.add(f);
+        for (auto f : vol_->open_findings()) {
+            if (f.code == Code::boot_primary_invalid && res_.model.boot_primary_wrong) {
+                f.repairable = true;
+            }
+            sink_.add(std::move(f));
         }
         res_.volume.boot = vol_->boot();
         res_.stats.total_clusters = vol_->cluster_count();

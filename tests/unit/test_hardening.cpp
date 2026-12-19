@@ -325,6 +325,38 @@ TEST_CASE("wrong attribute sizes are corrected, not deleted", "[hardening]") {
     CHECK(data->size() == 200 * 1024);
 }
 
+TEST_CASE("a primary boot sector with a smaller volume size loses to the backup", "[hardening]") {
+    auto dev = volume();
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    const u64 total = (*vol)->boot().total_sectors;
+    const u64 half = total / 2 * 512;
+    vol->reset();
+    Bytes sectors(8);
+    put<u64>(sectors, 0, total / 2);
+    REQUIRE(dev->write(0x28, sectors).has_value());
+    const Bytes user(dev->data().begin() + static_cast<std::ptrdiff_t>(half),
+                     dev->data().begin() + static_cast<std::ptrdiff_t>(half + 512));
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(get<u64>(dev->data(), 0x28) == total);
+    // Before the fix, the repair wrote a backup boot sector over this sector in the middle of the volume.
+    CHECK(Bytes(dev->data().begin() + static_cast<std::ptrdiff_t>(half),
+                dev->data().begin() + static_cast<std::ptrdiff_t>(half + 512)) == user);
+}
+
+TEST_CASE("a backup boot sector with other boot code is not a mismatch", "[hardening]") {
+    auto dev = volume();
+    auto vol = Volume::open(*dev);
+    const u64 backup = (*vol)->boot().total_sectors * 512;
+    vol->reset();
+    REQUIRE(dev->write(backup + 0x100, Bytes(16, std::byte{0x90})).has_value());
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::boot_backup_mismatch) == 0);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

@@ -97,4 +97,25 @@ struct BootSectors {
 };
 [[nodiscard]] Result<BootSectors> read_boot_sectors(Device& dev);
 
+// Selects the boot sector to use. When both copies are valid but do not agree, the copy that
+// agrees with the device size and with the $MFT and $MFTMirr locations wins. On a tie, the
+// primary wins.
+struct BootChoice {
+    Result<BootSector> primary;
+    Result<BootSector> backup;
+    bool use_backup = false;
+    std::string reason; // why the backup was selected over a valid primary
+    [[nodiscard]] const BootSector* chosen() const noexcept {
+        if (use_backup) {
+            return backup ? &*backup : nullptr;
+        }
+        return primary ? &*primary : nullptr;
+    }
+};
+[[nodiscard]] BootChoice choose_boot_sector(Device& dev, const BootSectors& s,
+                                            std::vector<BootProblem>* problems = nullptr);
+
+// Compares the fields that NTFS uses (the OEM name and the BIOS parameter block), not the boot code.
+[[nodiscard]] bool boot_fields_equal(ByteSpan a, ByteSpan b) noexcept;
+
 } // namespace ntfs

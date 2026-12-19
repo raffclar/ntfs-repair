@@ -15,22 +15,90 @@ Result<BootSectors> read_boot_sectors(Device& dev) {
         return std::unexpected(p.error());
     }
     b.primary = std::move(*p);
-    // The backup is in the last sector of the volume. Use the position from the primary if it is
-    // valid. If not, use the last sector of the device.
-    u64 sector = dev.sector_size();
-    u64 off = dev.size() >= sector ? dev.size() - sector : 0;
+    // The backup is in the last sector of the volume. A damaged primary can give a wrong volume
+    // size, so also try the last sector of the device, and use the first copy that is valid.
+    std::vector<u64> places;
     if (auto bs = parse_boot_sector(b.primary); bs) {
-        sector = bs->bytes_per_sector;
-        off = bs->total_sectors * bs->bytes_per_sector;
-        if (off + BootSector::size > dev.size()) {
-            off = dev.size() - sector;
+        const u64 off = bs->total_sectors * bs->bytes_per_sector;
+        if (off + BootSector::size <= dev.size()) {
+            places.push_back(off);
         }
     }
-    b.backup_offset = off;
-    if (auto q = dev.read_bytes(off, BootSector::size); q) {
-        b.backup = std::move(*q);
+    for (u64 sector : {u64{dev.sector_size()}, u64{512}, u64{4096}}) {
+        if (dev.size() >= sector && std::ranges::find(places, dev.size() - sector) == places.end()) {
+            places.push_back(dev.size() - sector);
+        }
+    }
+    for (u64 off : places) {
+        auto q = dev.read_bytes(off, BootSector::size);
+        if (!q) {
+            continue;
+        }
+        if (b.backup.empty() || parse_boot_sector(*q)) {
+            b.backup = std::move(*q);
+            b.backup_offset = off;
+        }
+        if (parse_boot_sector(b.backup)) {
+            break;
+        }
     }
     return b;
+}
+
+namespace {
+bool file_record_at(Device& dev, const BootSector& bs, u64 lcn) {
+    auto r = dev.read_bytes(lcn * bs.cluster_size, 4);
+    return r && get<u32>(*r, 0) == magic_file;
+}
+
+int plausibility(Device& dev, const BootSector& bs) {
+    int score = 0;
+    if (bs.volume_size() <= dev.size()) {
+        score += 4;
+    }
+    if (bs.mft_lcn < bs.total_clusters() && file_record_at(dev, bs, bs.mft_lcn)) {
+        score += 2;
+    }
+    if (bs.mftmirr_lcn < bs.total_clusters() && file_record_at(dev, bs, bs.mftmirr_lcn)) {
+        score += 1;
+    }
+    return score;
+}
+} // namespace
+
+bool boot_fields_equal(ByteSpan a, ByteSpan b) noexcept {
+    constexpr std::size_t first = 0x03;
+    constexpr std::size_t end = 0x54;
+    return a.size() >= end && b.size() >= end &&
+           std::ranges::equal(a.subspan(first, end - first), b.subspan(first, end - first));
+}
+
+BootChoice choose_boot_sector(Device& dev, const BootSectors& s, std::vector<BootProblem>* problems) {
+    BootChoice c{parse_boot_sector(s.primary, problems),
+                 s.backup.empty() ? Result<BootSector>(fail(Errc::corrupt, "no backup boot sector"))
+                                  : parse_boot_sector(s.backup),
+                 false,
+                 {}};
+    if (!c.backup) {
+        return c;
+    }
+    if (!c.primary) {
+        c.use_backup = true;
+        return c;
+    }
+    if (boot_fields_equal(s.primary, s.backup)) {
+        return c;
+    }
+    const int p = plausibility(dev, *c.primary);
+    const int b = plausibility(dev, *c.backup);
+    if (b > p) {
+        c.use_backup = true;
+        c.reason = c.primary->volume_size() > dev.size()
+                       ? std::format("the boot sector describes {} bytes but the device has only {}",
+                                     c.primary->volume_size(), dev.size())
+                       : std::string("the boot sector does not agree with the $MFT location, but the backup does");
+    }
+    return c;
 }
 
 Result<std::unique_ptr<Volume>> Volume::open(Device& dev, VolumeOpenOptions opts) {
@@ -39,30 +107,19 @@ Result<std::unique_ptr<Volume>> Volume::open(Device& dev, VolumeOpenOptions opts
     if (!sectors) {
         return std::unexpected(sectors.error());
     }
-    std::vector<BootProblem> problems;
-    auto primary = parse_boot_sector(sectors->primary, &problems);
-    auto backup = sectors->backup.empty() ? Result<BootSector>(fail(Errc::corrupt, "no backup boot sector"))
-                                          : parse_boot_sector(sectors->backup);
-    // A primary for a volume larger than the device is probably wrong. A backup that fits is better.
-    const bool primary_fits = primary && primary->volume_size() <= dev.size();
-    const bool backup_fits = backup && backup->volume_size() <= dev.size();
-    if (primary && !primary_fits && backup_fits) {
-        v->open_findings_.push_back(make_finding(
-            Code::boot_primary_invalid, std::nullopt,
-            std::format("the boot sector describes {} bytes but the device has only {}; using the backup boot sector",
-                        primary->volume_size(), dev.size())));
-        primary = fail(Errc::corrupt, "the primary boot sector describes a volume larger than the device");
+    auto choice = choose_boot_sector(dev, *sectors);
+    if (choice.use_backup && choice.primary) {
+        v->open_findings_.push_back(make_finding(Code::boot_primary_invalid, std::nullopt,
+                                                 std::format("{}; using the backup boot sector", choice.reason)));
     }
-    if (opts.prefer_backup_boot && backup) {
-        v->boot_ = *backup;
+    if (opts.prefer_backup_boot && choice.backup) {
+        v->boot_ = *choice.backup;
         v->used_backup_boot_ = true;
-    } else if (primary) {
-        v->boot_ = *primary;
-    } else if (backup) {
-        v->boot_ = *backup;
-        v->used_backup_boot_ = true;
+    } else if (const auto* bs = choice.chosen(); bs != nullptr) {
+        v->boot_ = *bs;
+        v->used_backup_boot_ = choice.use_backup;
     } else {
-        return failf(Errc::corrupt, "no valid NTFS boot sector: {}", primary.error().message);
+        return failf(Errc::corrupt, "no valid NTFS boot sector: {}", choice.primary.error().message);
     }
     if (v->boot_.volume_size() > dev.size()) {
         v->open_findings_.push_back(
