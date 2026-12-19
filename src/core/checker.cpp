@@ -10,6 +10,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <queue>
 #include <thread>
 #include <unordered_set>
 
@@ -56,14 +57,25 @@ class Sink {
 public:
     Sink(CheckResult& res, std::size_t cap) : res_(res), cap_(cap) {}
 
+    // Over the limit, keep the findings with the lowest record numbers (then messages). Threads
+    // add findings in any order, so this keeps the output the same for each -j value.
     void add(Finding f) {
         std::scoped_lock lock(mutex_);
-        auto& n = counts_[f.code];
-        if (++n > cap_) {
-            ++res_.suppressed[f.code];
+        auto& kept = kept_[f.code];
+        Key key{f.record.value_or(0), f.message};
+        if (kept.size() < cap_) {
+            kept.emplace(std::move(key), res_.findings.size());
+            res_.findings.push_back(std::move(f));
             return;
         }
-        res_.findings.push_back(std::move(f));
+        ++res_.suppressed[f.code];
+        if (cap_ == 0 || !(key < kept.top().first)) {
+            return;
+        }
+        const std::size_t slot = kept.top().second;
+        kept.pop();
+        res_.findings[slot] = std::move(f);
+        kept.emplace(std::move(key), slot);
     }
     void add_all(std::vector<Finding>& fs) {
         for (auto& f : fs) {
@@ -73,10 +85,11 @@ public:
     }
 
 private:
+    using Key = std::pair<u64, std::string>;
     CheckResult& res_;
     std::size_t cap_;
     std::mutex mutex_;
-    std::map<Code, u64> counts_;
+    std::map<Code, std::priority_queue<std::pair<Key, std::size_t>>> kept_;
 };
 
 template <typename F>

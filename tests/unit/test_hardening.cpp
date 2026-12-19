@@ -581,6 +581,39 @@ TEST_CASE("the gate finds a repair that makes the volume worse", "[hardening]") 
     CHECK(describe(loss) == "deletes 2 file record segments");
 }
 
+TEST_CASE("the findings under the limit are the same for each thread count", "[hardening]") {
+    auto dev = volume(4096, 8ULL << 20, 120);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        for (int i = 0; i < 60; ++i) {
+            auto ref = test::find_path(*dev, std::format("/many/file-{:04}.txt", i));
+            REQUIRE(ref.has_value());
+            auto rec = (*w)->load(ref->record());
+            rec->next_instance = 1;
+            REQUIRE((*w)->store(*rec).has_value());
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    // The record scan runs in threads. Each record gives an attr_instance_too_large finding.
+    auto run = [&](unsigned threads) {
+        CheckOptions o;
+        o.threads = threads;
+        o.max_findings_per_code = 5;
+        auto r = check_volume(*dev, o);
+        REQUIRE(r.has_value());
+        std::vector<std::string> m;
+        for (const auto& f : r->findings) {
+            m.push_back(f.message);
+        }
+        return m;
+    };
+    const auto one = run(1);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(run(8) == one);
+    }
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
