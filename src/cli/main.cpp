@@ -296,22 +296,23 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
     if (ro.undo_file.empty()) {
         ro.undo_file = default_undo_path();
     }
+#ifdef __linux__
+    // An undo file in memory (tmpfs or ramfs) is lost at a power failure or a restart. Warn before
+    // the confirmation, so that the user can stop and choose another place.
+    if (struct statfs sf{}; ::statfs(std::filesystem::absolute(ro.undo_file).parent_path().c_str(), &sf) == 0 &&
+                            (sf.f_type == TMPFS_MAGIC || sf.f_type == RAMFS_MAGIC)) {
+        std::println(stderr,
+                     "warning: the undo file {} is in memory (tmpfs or ramfs). A restart loses it. Use --undo-file "
+                     "to put it on a disk.",
+                     ro.undo_file);
+    }
+#endif
     if (!ro.yes &&
         !confirm(std::format("Write {} changed bytes to {}? The undo file will be {}.", bytes, t.path, ro.undo_file))) {
         std::println(stderr, "Nothing was written (use --yes to skip this question).");
         in.exit_code = exit_code_for_check(r->before);
         return emit(in, out);
     }
-#ifdef __linux__
-    // An undo file in memory (tmpfs) is lost at a power failure or a restart.
-    if (struct statfs sf{};
-        ::statfs(std::filesystem::absolute(ro.undo_file).parent_path().c_str(), &sf) == 0 && sf.f_type == TMPFS_MAGIC) {
-        std::println(stderr,
-                     "warning: the undo file {} is on tmpfs (in memory). A restart loses it. Use --undo-file "
-                     "to put it on a disk.",
-                     ro.undo_file);
-    }
-#endif
     // The confirmation can wait for a long time. Look for a mount again just before the write.
     if (is_mounted(t.path, &where)) {
         std::println(stderr, "error: {} was mounted at {} during the repair. Nothing was written.", t.path, where);
