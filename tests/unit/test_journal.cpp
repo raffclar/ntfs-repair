@@ -111,6 +111,30 @@ TEST_CASE("undo restores a range that a crash left half written", "[journal]") {
     std::filesystem::remove(undo);
 }
 
+TEST_CASE("undo aligns the torn-write blocks to the device, not to the volume", "[journal]") {
+    MemoryDevice disk(64 * 1024);
+    for (std::size_t i = 0; i < disk.data().size(); ++i) {
+        disk.data()[i] = static_cast<std::byte>((i * 7) & 0xFF);
+    }
+    const Bytes original = disk.data();
+    // A volume that starts 100 bytes into the device (an --offset that is not a multiple of 512).
+    const u64 start = 100;
+    SubDevice vol(disk, start, disk.size() - start);
+    OverlayDevice ov(vol);
+    REQUIRE(ov.write(1000, Bytes(3000, std::byte{1})).has_value());
+    auto changes = ov.changes();
+    REQUIRE(changes.has_value());
+    const auto undo = temp_undo("torn-offset");
+    REQUIRE(commit_changes(vol, *changes, undo, 1).has_value());
+    // The device tears the write at its sector 4 (byte 2048 of the device).
+    const std::size_t tear = 2048;
+    std::copy(original.begin() + static_cast<std::ptrdiff_t>(tear), original.begin() + 4100,
+              disk.data().begin() + static_cast<std::ptrdiff_t>(tear));
+    REQUIRE(apply_undo(vol, undo, false).has_value());
+    CHECK(disk.data() == original);
+    std::filesystem::remove(undo);
+}
+
 TEST_CASE("undo reads a version 1 undo file from 0.1.0", "[journal]") {
     MemoryDevice dev(16 * 1024);
     const Bytes original(dev.data().size(), std::byte{0x11});

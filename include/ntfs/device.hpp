@@ -25,6 +25,8 @@ public:
 
     [[nodiscard]] virtual u64 size() const noexcept = 0;
     [[nodiscard]] virtual u32 sector_size() const noexcept { return 512; }
+    // The byte offset of this device on the physical device (not 0 for a partition or --offset).
+    [[nodiscard]] virtual u64 start() const noexcept { return 0; }
     [[nodiscard]] virtual bool writable() const noexcept = 0;
     [[nodiscard]] virtual std::string describe() const = 0;
 
@@ -108,6 +110,7 @@ public:
     SubDevice(Device& base, u64 offset, u64 length) : base_(base), offset_(offset), length_(length) {}
     [[nodiscard]] u64 size() const noexcept override { return length_; }
     [[nodiscard]] u32 sector_size() const noexcept override { return base_.sector_size(); }
+    [[nodiscard]] u64 start() const noexcept override { return base_.start() + offset_; }
     [[nodiscard]] bool writable() const noexcept override { return base_.writable(); }
     [[nodiscard]] std::string describe() const override {
         return std::format("{} @ offset {}", base_.describe(), offset_);
@@ -129,6 +132,7 @@ public:
     static constexpr u32 block_size = 4096;
 
     explicit OverlayDevice(Device& base) : base_(base) {}
+    [[nodiscard]] u64 start() const noexcept override { return base_.start(); }
     [[nodiscard]] u64 size() const noexcept override { return base_.size(); }
     [[nodiscard]] u32 sector_size() const noexcept override { return base_.sector_size(); }
     [[nodiscard]] bool writable() const noexcept override { return true; }

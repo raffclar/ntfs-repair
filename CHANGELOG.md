@@ -13,8 +13,8 @@ All notable changes to this project are in this file. The format follows
   recorded size, fills ranges with zeros, leaves a directory entry out of a rebuilt index, or gives
   a file the default security. The report lists this data loss.
 - `undo` accepts a range that a crash left half written, and checks the volume serial number.
-  The undo file format is now version 2 (with a CRC for each sector). `undo` still reads the
-  version 1 files of 0.1.0.
+  The undo file format is now version 3 (with a CRC for each 512-byte block of the device, also when
+  the volume does not start on a sector boundary). `undo` still reads versions 1 and 2.
 - `check` reads `$BadClus`, and the surface scan skips the clusters that it lists.
 - `check` reports a Windows volume that is hibernated or that Fast Startup shut down
   (`volume_hibernated`), and `repair` refuses it: Windows writes its cached data back over a repair.
