@@ -49,6 +49,43 @@ jobs:
             exit 1
           fi
 
+  commits:
+    name: Commit types
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Each commit must have a type (bug, feat or misc)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          if [[ "$EVENT" == pull_request ]]; then
+            range="$PR_BASE..$PR_HEAD"
+          elif [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            # A new branch, or a history that a force push replaced: check all of it.
+            range="$PUSH_AFTER"
+          else
+            range="$PUSH_BEFORE..$PUSH_AFTER"
+          fi
+          scripts/commit-types.sh check "$range"
+      - name: The pull request title must have a type (a squash merge uses it)
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/commit-types.sh subject "$TITLE"
+      - name: Show the next version
+        run: |
+          next=$(scripts/commit-types.sh next HEAD 2>&1) || true
+          echo "Next version from the commit types: $next" | tee -a "$GITHUB_STEP_SUMMARY"
+
   format:
     name: clang-format
     runs-on: ubuntu-24.04

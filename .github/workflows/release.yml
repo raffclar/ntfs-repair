@@ -4,6 +4,8 @@
 # - The tag must point to a commit on main. A tag on any other commit fails the "verify" job.
 # - CI must have passed on that commit. CI also builds the linux-dist and windows-dist presets.
 # - The tag must match the version in CMakeLists.txt and vcpkg.json (semantic versioning).
+# - The tag must be the version that the commit types after the last release give
+#   (scripts/commit-types.sh: bug increments PATCH, feat MINOR, "type!" MAJOR).
 # - Only the "publish" job can write: it creates the release and the build provenance
 #   attestations (actions/attest-build-provenance, which uses the OIDC token).
 # - "publish" runs in the "release" environment. Protect that environment so that only tags
@@ -70,6 +72,15 @@ jobs:
           grep -q "^## \[$version$suffix\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $version$suffix"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+      - name: The tag must be the version that the commit types give
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          expected=$(scripts/commit-types.sh next "$GITHUB_SHA")
+          if [[ "$expected" != "$VERSION" ]]; then
+            echo "::error::The commits after the last release give $expected (bug: PATCH, feat: MINOR, type!: MAJOR), not $VERSION."
+            exit 1
+          fi
 
   build:
     name: Build ${{ matrix.os }}

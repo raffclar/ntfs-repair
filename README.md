@@ -171,6 +171,20 @@ git ls-files -z -- '*.cpp' '*.hpp' | xargs -0 clang-format -i
 
 The project uses [semantic versioning](https://semver.org). All releases are built on GitHub for signing by GitHub.
 
+Each commit subject starts with a type. The types of the commits after the last release give the
+next version:
+
+| Type | Use it for | Next release |
+|---|---|---|
+| `bug: ` | A correction | Increments PATCH |
+| `feat: ` | A new function or a change in behaviour | Increments MINOR |
+| `misc: ` | Tests, CI, documents and formatting | No change |
+| `bug!: `, `feat!: ` | A change that is not compatible with the previous release | Increments MAJOR |
+
+CI fails a push or a pull request with a commit (or a pull request title) that has no type. The
+release workflow accepts a tag only when it is the version that the types give.
+`scripts/commit-types.sh next` shows that version.
+
 ## Licence
 
 ntfs-chkdsk is under the [MIT licence](LICENSE).
