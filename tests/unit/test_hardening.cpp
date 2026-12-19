@@ -34,12 +34,10 @@ Bytes record_bytes(MemoryDevice& dev, u64 n) {
 
 // Moves one attribute of the file at path into a new extension record, and gives the base record
 // an $ATTRIBUTE_LIST. Gives the number of the extension record.
-u64 move_to_extension(MemoryDevice& dev, std::string_view path, AttrType type, std::u16string_view name = {}) {
-    auto ref = test::find_path(dev, path);
-    REQUIRE(ref.has_value());
+u64 move_to_extension(MemoryDevice& dev, u64 number, AttrType type, std::u16string_view name = {}) {
     auto w = VolumeWriter::open(dev);
     REQUIRE(w.has_value());
-    auto base = (*w)->load(ref->record());
+    auto base = (*w)->load(number);
     REQUIRE(base.has_value());
     auto er = (*w)->allocate_record();
     REQUIRE(er.has_value());
@@ -74,6 +72,12 @@ u64 move_to_extension(MemoryDevice& dev, std::string_view path, AttrType type, s
     REQUIRE((*w)->store(*base).has_value());
     REQUIRE((*w)->flush().has_value());
     return ext.number;
+}
+
+u64 move_to_extension(MemoryDevice& dev, std::string_view path, AttrType type, std::u16string_view name = {}) {
+    auto ref = test::find_path(dev, path);
+    REQUIRE(ref.has_value());
+    return move_to_extension(dev, ref->record(), type, name);
 }
 } // namespace
 
@@ -355,6 +359,61 @@ TEST_CASE("a backup boot sector with other boot code is not a mismatch", "[harde
     auto r = check_volume(*dev);
     REQUIRE(r.has_value());
     CHECK(r->count(Code::boot_backup_mismatch) == 0);
+}
+
+TEST_CASE("a $MFT with an attribute list opens", "[hardening]") {
+    auto dev = volume();
+    {
+        // Split the $MFT $DATA: record 0 keeps the first k clusters, an extension record holds the rest.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(sysfile::mft);
+        REQUIRE(base.has_value());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        const u64 k = div_ceil((er->record() + 1) * (*w)->volume().record_size(), (*w)->volume().cluster_size());
+        REQUIRE(all.length > k);
+        MftRecord ext;
+        ext.number = er->record();
+        ext.sequence = er->sequence();
+        ext.flags = record_flags::in_use;
+        ext.base = base->ref();
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        tail.instance = ext.next_instance++;
+        ext.attrs.push_back(tail);
+        d->runs = {Run{0, all.lcn, k}};
+        d->highest_vcn = k - 1;
+        std::vector<AttrListEntry> list;
+        for (const auto& a : base->attrs) {
+            list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
+        }
+        list.push_back({AttrType::data, 0, k, ext.ref(), tail.instance, {}});
+        std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+            return a.type != b.type ? a.type < b.type : a.lowest_vcn < b.lowest_vcn;
+        });
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = serialize_attribute_list(list);
+        al.instance = base->next_instance++;
+        base->attrs.push_back(al);
+        std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(ext).has_value());
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->mft_record_count() >= sysfile::first_normal);
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->completed);
 }
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {

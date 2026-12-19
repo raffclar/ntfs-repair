@@ -353,8 +353,10 @@ Status Volume::bootstrap_mft() {
     }
     mft_data_ = *data;
     mft_runs_ = data->runs;
-    // A fragmented $MFT can have an $ATTRIBUTE_LIST. Follow it.
+    // A fragmented $MFT can have an $ATTRIBUTE_LIST. Follow it. Its extension records must be
+    // in the part of the $MFT that record 0 maps, so allow reads of that part first.
     if (rec->record.find(AttrType::attribute_list) != nullptr) {
+        mft_records_ = (mft_runs_.back().vcn + mft_runs_.back().length) * boot_.cluster_size / rs;
         auto view = attribute(rec->record, AttrType::data);
         if (!view) {
             return failf(Errc::corrupt, "cannot assemble $MFT runs from its attribute list: {}", view.error().message);
