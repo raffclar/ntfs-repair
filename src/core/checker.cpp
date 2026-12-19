@@ -274,7 +274,7 @@ private:
             return;
         }
         const u32 rs = vol_->record_size();
-        const u64 count = std::max<u64>(1, std::min<u64>(data->data_size / rs, 64));
+        const u64 count = std::max<u64>(1, std::min<u64>(data->data_size / rs, mirror_records));
         auto mirror = vol_->read_runs(data->runs, 0, static_cast<std::size_t>(count * rs));
         if (!mirror) {
             add(Code::mftmirr_unreadable, sysfile::mftmirr,

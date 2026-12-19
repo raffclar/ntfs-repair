@@ -212,6 +212,8 @@ public:
     }
 
 private:
+    // Windows keeps only records 0 to 3 of the mirror current. For each record, keep the copy
+    // that passes the fixups and parses, and prefer the $MFT copy when both are good.
     Status fix_mirror() {
         auto& vol = writer_->volume();
         auto rec = vol.read_record(sysfile::mftmirr);
@@ -223,32 +225,39 @@ private:
             return fail(Errc::corrupt, "$MFTMirr has no non-resident $DATA");
         }
         const u32 rs = vol.record_size();
-        const u64 count = d->data_size / rs;
+        const u64 count = std::min<u64>(mirror_records, d->data_size / rs);
+        const u64 clusters = vol.cluster_count();
+        auto good = [&](const Bytes& raw, u64 i) {
+            Bytes copy = raw;
+            if (!apply_fixups(copy)) {
+                return false;
+            }
+            auto p = parse_record(copy, i, clusters);
+            return p && p->record.in_use() && p->record.attrs_complete;
+        };
         for (u64 i = 0; i < count; ++i) {
-            if (vol.used_mft_mirror()) {
-                auto raw = vol.read_runs(d->runs, i * rs, rs);
-                if (!raw) {
-                    return std::unexpected(raw.error());
+            auto primary = vol.read_record_raw(i);
+            auto mirror = vol.read_runs(d->runs, i * rs, rs);
+            const bool p_ok = primary && good(*primary, i);
+            const bool m_ok = mirror && good(*mirror, i);
+            if (p_ok) {
+                if (auto s = writer_->write_stream(d->runs, i * rs, *primary); !s) {
+                    return s;
                 }
+                log(std::format("Copied $MFT record {} to $MFTMirr.", i));
+            } else if (m_ok) {
                 auto off = vol.record_offset(i);
                 if (!off) {
                     return fail(Errc::corrupt, "cannot locate $MFT record for the mirror copy");
                 }
-                if (auto s = dev_.write(*off, *raw); !s) {
+                if (auto s = dev_.write(*off, *mirror); !s) {
                     return s;
                 }
+                log(std::format("Restored $MFT record {} from $MFTMirr.", i));
             } else {
-                auto raw = vol.read_record_raw(i);
-                if (!raw) {
-                    return std::unexpected(raw.error());
-                }
-                if (auto s = writer_->write_stream(d->runs, i * rs, *raw); !s) {
-                    return s;
-                }
+                log(std::format("Both copies of $MFT record {} are corrupt; neither copy was written.", i));
             }
         }
-        log(vol.used_mft_mirror() ? "Restored the first $MFT records from $MFTMirr."
-                                  : "Copied the first $MFT records to $MFTMirr.");
         return {};
     }
 

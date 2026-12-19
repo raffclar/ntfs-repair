@@ -25,6 +25,9 @@ inline constexpr u64 first_user = 16;
 inline constexpr u64 first_normal = 24;
 } // namespace sysfile
 
+// $MFTMirr holds copies of records 0 to 3 ($MFT, $MFTMirr, $LogFile, $Volume).
+inline constexpr u64 mirror_records = 4;
+
 enum class AttrType : u32 {
     unused = 0,
     standard_information = 0x10,
