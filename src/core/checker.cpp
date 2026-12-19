@@ -852,6 +852,7 @@ private:
         }
         u64 used_free = 0;
         u64 free_used = 0;
+        u64 kept_unowned = 0;
         u64 free_bitmap = 0;
         u64 free_computed = 0;
         std::vector<std::pair<u64, u64>> used_free_ranges;
@@ -874,6 +875,7 @@ private:
                 }
                 const bool disk = ((static_cast<unsigned>((*data)[i / 8]) >> (i % 8)) & 1U) != 0;
                 if (disk && keep_disk_bits) {
+                    kept_unowned += ((words[c / 64] >> (c % 64)) & 1U) == 0 ? 1U : 0U;
                     words[c / 64] |= u64{1} << (c % 64);
                 }
                 const bool real = ((words[c / 64] >> (c % 64)) & 1U) != 0;
@@ -894,6 +896,14 @@ private:
         }
         res_.stats.free_clusters_bitmap = free_bitmap;
         res_.stats.free_clusters_computed = free_computed;
+        // Some clusters have no known owner, because a record or a runlist cannot be read. They
+        // stay in use, so that no data can be lost. Say so, because lost free space is then hidden.
+        if (kept_unowned > 0) {
+            add(Code::bitmap_free_space_unchecked, sysfile::bitmap,
+                std::format("{} clusters marked in use have no known owner. They stay in use, because a file "
+                            "record or a runlist that cannot be read can own them.",
+                            kept_unowned));
+        }
         if (used_free > 0) {
             std::string ranges;
             for (const auto& [s, l] : used_free_ranges) {

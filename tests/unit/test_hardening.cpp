@@ -866,6 +866,8 @@ TEST_CASE("the clusters of a system file with a bad runlist stay in use", "[hard
     OverlayDevice ov(*dev);
     auto rep = repair_volume(ov, {});
     REQUIRE(rep.has_value());
+    // The check says that the free space check could not free these clusters, and why.
+    CHECK(rep->before.count(Code::bitmap_free_space_unchecked) == 1);
     auto vol = Volume::open(ov);
     REQUIRE(vol.has_value());
     auto bm = (*vol)->read_record(sysfile::bitmap);

@@ -94,6 +94,7 @@ enum class Stage : u8 {
     X(bitmap_size_invalid, error, space)                                                                               \
     X(bad_cluster_list_invalid, error, space)                                                                          \
     X(bad_clusters_present, info, space)                                                                               \
+    X(bitmap_free_space_unchecked, info, space)                                                                        \
     X(cluster_unreadable, error, surface)                                                                              \
     X(check_aborted, critical, boot)
 
