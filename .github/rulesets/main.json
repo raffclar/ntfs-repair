@@ -56,6 +56,10 @@
             "integration_id": 15368
           },
           {
+            "context": "The pull request title must have a type",
+            "integration_id": 15368
+          },
+          {
             "context": "clang-format",
             "integration_id": 15368
           },

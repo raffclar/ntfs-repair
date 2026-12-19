@@ -14,8 +14,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # "edited": a new pull request title must be checked too (a squash merge uses it).
-    types: [opened, synchronize, reopened, edited]
+    # pr-title.yml checks the pull request title, also when it is edited.
 
 permissions: {}
 
@@ -78,11 +77,6 @@ jobs:
             range="$PUSH_BEFORE..$PUSH_AFTER"
           fi
           scripts/commit-types.sh check "$range"
-      - name: The pull request title must have a type (a squash merge uses it)
-        if: github.event_name == 'pull_request'
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-        run: scripts/commit-types.sh subject "$TITLE"
       - name: Show the next version
         run: |
           next=$(scripts/commit-types.sh next HEAD 2>&1) || true

@@ -1,0 +1,34 @@
+# Check the type of a pull request title. A squash merge uses the title as the commit subject.
+#
+# This is a separate workflow because it must run when the title changes ("edited"). In ci.yml,
+# "edited" would cancel and start the full build matrix again for each change of the description.
+#
+# Lockdown: as in ci.yml. The default token has no permissions, the action is pinned to a full
+# commit SHA, and checkout does not keep credentials.
+name: PR title
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: The pull request title must have a type
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the title (bug, feat or misc)
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/commit-types.sh subject "$TITLE"
