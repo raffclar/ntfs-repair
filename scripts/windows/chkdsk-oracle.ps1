@@ -59,7 +59,9 @@ foreach ($base in $manifest.bases) {
     $img = Join-Path $Work "$($base.name).img"
     & $fixture materialize $Fixtures $base.name $img
     $code = Invoke-WindowsChkdsk $img $base.name
-    $ok = ($code -eq 0) -eq [bool]$base.expect_clean
+    # A base without expect_clean must check clean, as in tests/unit/test_fixtures.cpp.
+    $expectClean = if ($null -eq $base.expect_clean) { $true } else { [bool]$base.expect_clean }
+    $ok = ($code -eq 0) -eq $expectClean
     $rows.Add("| $($base.name) | base | $code | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
     if (-not $ok) { $failures.Add("base $($base.name): chkdsk exit $code") }
     Remove-Item $img
@@ -70,7 +72,7 @@ foreach ($case in $manifest.cases) {
     & $fixture materialize $Fixtures $case.name $img
     $damaged = Invoke-WindowsChkdsk $img "$($case.name).damaged"
 
-    $repairArgs = @('repair', '--yes', '--quiet', '--no-progress', '--undo-file', "$img.undo")
+    $repairArgs = @('repair', '--yes', '--quiet', '--no-progress', '--allow-data-loss', '--undo-file', "$img.undo")
     if ($case.expect.needs_discard_log) { $repairArgs += '--discard-log' }
     & $chkdsk @repairArgs $img | Out-Null
     $ours = $LASTEXITCODE
