@@ -2,6 +2,9 @@
 // Copyright (c) 2026 raffclar
 #include "ntfs/partition.hpp"
 
+#include <algorithm>
+#include <bit>
+
 namespace ntfs {
 
 namespace {
@@ -13,6 +16,72 @@ bool ntfs_at(Device& dev, u64 off) {
 // The GUID of a Microsoft basic data partition, in the byte order on the disk.
 constexpr std::array<u8, 16> basic_data_guid = {0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
                                                 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7};
+Result<std::vector<PartitionInfo>> no_overlap(std::vector<PartitionInfo> parts) {
+    auto sorted = parts;
+    std::ranges::sort(sorted, {}, &PartitionInfo::offset);
+    for (std::size_t i = 1; i < sorted.size(); ++i) {
+        if (sorted[i].offset < sorted[i - 1].offset + sorted[i - 1].size) {
+            return failf(Errc::corrupt, "partitions {} and {} overlap", sorted[i - 1].index, sorted[i].index);
+        }
+    }
+    return parts;
+}
+
+// See the UEFI specification, chapter 5 "GUID Partition Table (GPT) Disk Layout".
+Result<std::vector<PartitionInfo>> read_gpt(Device& dev, u64 sector) {
+    auto hdr = dev.read_bytes(sector, 512);
+    if (!hdr || std::memcmp(hdr->data(), "EFI PART", 8) != 0) {
+        return fail(Errc::corrupt, "protective MBR found but the GPT header is missing");
+    }
+    const u32 header_size = get<u32>(*hdr, 0x0C);
+    if (header_size < 92 || header_size > 512) {
+        return fail(Errc::corrupt, "the GPT header size is invalid");
+    }
+    Bytes h(hdr->begin(), hdr->begin() + header_size);
+    put<u32>(h, 0x10, 0);
+    if (crc32(h) != get<u32>(*hdr, 0x10)) {
+        return fail(Errc::corrupt, "the CRC of the GPT header is incorrect");
+    }
+    const u64 entries_lba = get<u64>(*hdr, 0x48);
+    const u32 count = get<u32>(*hdr, 0x50);
+    const u32 esize = get<u32>(*hdr, 0x54);
+    const u64 disk_sectors = dev.size() / sector;
+    if (esize < 128 || esize > 4096 || !std::has_single_bit(esize) || count == 0 || count > 1024 ||
+        entries_lba >= disk_sectors) {
+        return fail(Errc::corrupt, "GPT header has invalid partition entry fields");
+    }
+    auto table = dev.read_bytes(entries_lba * sector, static_cast<std::size_t>(count) * esize);
+    if (!table) {
+        return std::unexpected(table.error());
+    }
+    if (crc32(*table) != get<u32>(*hdr, 0x58)) {
+        return fail(Errc::corrupt, "the CRC of the GPT partition entries is incorrect");
+    }
+    std::vector<PartitionInfo> out;
+    for (u32 i = 0; i < count; ++i) {
+        const std::size_t e = static_cast<std::size_t>(i) * esize;
+        bool empty = true;
+        for (std::size_t k = 0; k < 16; ++k) {
+            empty = empty && (*table)[e + k] == std::byte{0};
+        }
+        if (empty) {
+            continue;
+        }
+        const u64 first = get<u64>(*table, e + 0x20);
+        const u64 last = get<u64>(*table, e + 0x28);
+        if (last < first || last >= disk_sectors) {
+            continue;
+        }
+        // last < disk_sectors, so these products are below the device size and cannot wrap.
+        PartitionInfo p{i + 1, first * sector, (last - first + 1) * sector, "gpt", false};
+        const bool basic = std::memcmp(table->data() + e, basic_data_guid.data(), 16) == 0;
+        p.has_ntfs_signature = ntfs_at(dev, p.offset);
+        if (basic || p.has_ntfs_signature) {
+            out.push_back(p);
+        }
+    }
+    return no_overlap(std::move(out));
+}
 } // namespace
 
 Result<std::vector<PartitionInfo>> list_partitions(Device& dev) {
@@ -45,47 +114,18 @@ Result<std::vector<PartitionInfo>> list_partitions(Device& dev) {
         }
     }
     if (!gpt) {
-        return out;
+        return no_overlap(std::move(out));
     }
-    auto hdr = dev.read_bytes(sector, 512);
-    if (!hdr || std::memcmp(hdr->data(), "EFI PART", 8) != 0) {
-        return fail(Errc::corrupt, "protective MBR found but the GPT header is missing");
+    // An image file reports 512-byte sectors, but a 4Kn disk image has its GPT at 4096.
+    const u64 other = dev.sector_size() == 512 ? 4096 : 512;
+    auto first = read_gpt(dev, dev.sector_size());
+    if (first) {
+        return first;
     }
-    const u64 entries_lba = get<u64>(*hdr, 0x48);
-    const u32 count = get<u32>(*hdr, 0x50);
-    const u32 esize = get<u32>(*hdr, 0x54);
-    if (esize < 128 || count > 1024) {
-        return fail(Errc::corrupt, "GPT header has invalid partition entry fields");
+    if (auto second = read_gpt(dev, other); second) {
+        return second;
     }
-    auto table = dev.read_bytes(entries_lba * sector, static_cast<std::size_t>(count) * esize);
-    if (!table) {
-        return std::unexpected(table.error());
-    }
-    for (u32 i = 0; i < count; ++i) {
-        const std::size_t e = static_cast<std::size_t>(i) * esize;
-        bool empty = true;
-        for (std::size_t k = 0; k < 16; ++k) {
-            empty = empty && (*table)[e + k] == std::byte{0};
-        }
-        if (empty) {
-            continue;
-        }
-        const u64 first = get<u64>(*table, e + 0x20);
-        const u64 last = get<u64>(*table, e + 0x28);
-        if (last < first) {
-            continue;
-        }
-        PartitionInfo p{i + 1, first * sector, (last - first + 1) * sector, "gpt", false};
-        if (p.offset + p.size > dev.size()) {
-            continue;
-        }
-        const bool basic = std::memcmp(table->data() + e, basic_data_guid.data(), 16) == 0;
-        p.has_ntfs_signature = ntfs_at(dev, p.offset);
-        if (basic || p.has_ntfs_signature) {
-            out.push_back(p);
-        }
-    }
-    return out;
+    return first;
 }
 
 } // namespace ntfs

@@ -5,6 +5,7 @@
 
 #include "ntfs/fixup.hpp"
 #include "ntfs/logfile.hpp"
+#include "ntfs/partition.hpp"
 #include "ntfs/repair.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -75,6 +76,57 @@ TEST_CASE("the newer $LogFile restart page decides", "[hardening]") {
     CHECK(log_state(restart_page(2, false), restart_page(1, true)) == LogFileState::unclean);
     CHECK(log_state(restart_page(2, true), restart_page(1, false)) == LogFileState::clean);
     CHECK(log_state(restart_page(5, true), restart_page(5, false)) == LogFileState::unclean);
+}
+
+namespace {
+// A disk with a protective MBR and a GPT with one basic data partition at LBA 2048.
+std::unique_ptr<MemoryDevice> gpt_disk(u32 sector, u32 esize = 128, u32 count = 128) {
+    auto owner = std::make_unique<MemoryDevice>(8ULL << 20);
+    auto& disk = *owner;
+    Bytes mbr(512);
+    put<u8>(mbr, 0x1BE + 4, 0xEE);
+    put<u32>(mbr, 0x1BE + 8, 1);
+    put<u32>(mbr, 0x1BE + 12, 0xFFFFFFFF);
+    put<u16>(mbr, 510, 0xAA55);
+    REQUIRE(disk.write(0, mbr).has_value());
+    const bool small = u64{count} * esize <= 1ULL << 20;
+    Bytes table(small ? std::size_t{count} * esize : 4096);
+    const std::array<u8, 16> basic = {0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
+                                      0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7};
+    std::memcpy(table.data(), basic.data(), 16);
+    put<u64>(table, 0x20, 2048 * 512 / sector);
+    put<u64>(table, 0x28, (4096 * 512 / sector) - 1);
+    REQUIRE(disk.write(2ULL * sector, table).has_value());
+    Bytes h(512);
+    std::memcpy(h.data(), "EFI PART", 8);
+    put<u32>(h, 0x0C, 92);
+    put<u64>(h, 0x48, 2);
+    put<u32>(h, 0x50, count);
+    put<u32>(h, 0x54, esize);
+    put<u32>(h, 0x58, small ? crc32(table) : 0);
+    put<u32>(h, 0x10, crc32(ByteSpan(h).first(92)));
+    REQUIRE(disk.write(sector, h).has_value());
+    return owner;
+}
+} // namespace
+
+TEST_CASE("the GPT reader checks the header and finds 4Kn tables", "[hardening]") {
+    auto d512 = gpt_disk(512);
+    auto p = list_partitions(*d512);
+    REQUIRE(p.has_value());
+    REQUIRE(p->size() == 1);
+    CHECK(p->front().offset == 1ULL << 20);
+    auto d4k = gpt_disk(4096);
+    auto q = list_partitions(*d4k);
+    REQUIRE(q.has_value());
+    REQUIRE(q->size() == 1);
+    CHECK(q->front().offset == 1ULL << 20);
+    // Before the fix, this entry size made the tool try to allocate about 4 TiB.
+    auto huge = gpt_disk(512, 0xFFFFFFF8, 1024);
+    CHECK_FALSE(list_partitions(*huge).has_value());
+    auto bad_crc = gpt_disk(512);
+    REQUIRE(bad_crc->write(512 + 0x50, Bytes{std::byte{1}}).has_value());
+    CHECK_FALSE(list_partitions(*bad_crc).has_value());
 }
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
