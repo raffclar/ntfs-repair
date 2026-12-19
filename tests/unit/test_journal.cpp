@@ -110,3 +110,47 @@ TEST_CASE("undo restores a range that a crash left half written", "[journal]") {
     CHECK(dev.data() == original);
     std::filesystem::remove(undo);
 }
+
+TEST_CASE("undo reads a version 1 undo file from 0.1.0", "[journal]") {
+    MemoryDevice dev(16 * 1024);
+    const Bytes original(dev.data().size(), std::byte{0x11});
+    dev.data() = original;
+    const u64 offset = 4096;
+    const Bytes old(600, std::byte{0x11});
+    const Bytes now(600, std::byte{0x22});
+    std::copy(now.begin(), now.end(), dev.data().begin() + static_cast<std::ptrdiff_t>(offset));
+
+    // Version 1 layout: a 64-byte header, then each extent (24-byte header, old bytes), then "END!".
+    Bytes file(64);
+    const std::string_view magic("NTFSCHKUNDO", 12);
+    std::memcpy(file.data(), magic.data(), magic.size());
+    put<u32>(file, 12, 1);
+    put<u32>(file, 16, 1); // applied
+    put<u64>(file, 24, dev.size());
+    put<u64>(file, 32, 7);
+    put<u64>(file, 48, 1);
+    Bytes ext(24);
+    put<u64>(ext, 0, offset);
+    put<u32>(ext, 8, static_cast<u32>(old.size()));
+    put<u32>(ext, 12, crc32(old));
+    put<u32>(ext, 16, crc32(now));
+    file.insert(file.end(), ext.begin(), ext.end());
+    file.insert(file.end(), old.begin(), old.end());
+    for (char ch : {'E', 'N', 'D', '!'}) {
+        file.push_back(static_cast<std::byte>(ch));
+    }
+    put<u32>(file, 20, crc32(ByteSpan(file).subspan(64)));
+    Bytes h(file.begin(), file.begin() + 56);
+    put<u32>(h, 16, 0);
+    put<u32>(file, 56, crc32(h));
+    const auto undo = temp_undo("version-1");
+    {
+        std::ofstream out(undo, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    }
+    auto r = apply_undo(dev, undo, false);
+    INFO((r ? std::string("ok") : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(dev.data() == original);
+    std::filesystem::remove(undo);
+}

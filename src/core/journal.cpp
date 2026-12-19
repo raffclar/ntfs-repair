@@ -25,6 +25,8 @@ namespace {
 
 constexpr std::array<char, 12> magic = {'N', 'T', 'F', 'S', 'C', 'H', 'K', 'U', 'N', 'D', 'O', '\0'};
 constexpr u32 version = 2;
+// Version 1 (0.1.0) has no block CRCs. Undo still reads it.
+constexpr u32 version_without_blocks = 1;
 // Each extent also holds a CRC of the new bytes of each block of this size. A crash can tear a
 // write, so that some blocks of a range hold new bytes and some hold old bytes. The block CRCs let
 // undo accept such a range without --force.
@@ -170,7 +172,8 @@ Result<ParsedUndo> parse_undo(ByteSpan d) {
     if (d.size() < header_size + 8 || std::memcmp(d.data(), magic.data(), magic.size()) != 0) {
         return fail(Errc::corrupt, "this is not an ntfs-chkdsk undo file");
     }
-    if (get<u32>(d, 12) != version) {
+    const u32 file_version = get<u32>(d, 12);
+    if (file_version != version && file_version != version_without_blocks) {
         return failf(Errc::unsupported, "undo file version {} is not supported", get<u32>(d, 12));
     }
     if (header_crc(d) != get<u32>(d, 56)) {
@@ -199,7 +202,7 @@ Result<ParsedUndo> parse_undo(ByteSpan d) {
         if (crc32(it.old) != it.crc_old) {
             return failf(Errc::corrupt, "the undo data for offset {} is damaged (CRC mismatch)", it.offset);
         }
-        const std::size_t crcs = block_count(it.offset, len) * 4;
+        const std::size_t crcs = file_version == version ? block_count(it.offset, len) * 4 : 0;
         if (!in_bounds(d.size(), pos + extent_header_size + len, crcs)) {
             return fail(Errc::corrupt, "the undo file is truncated");
         }
@@ -217,6 +220,9 @@ Result<ParsedUndo> parse_undo(ByteSpan d) {
 // True when each block of cur holds either the old bytes or the new bytes: the state that a
 // crash during the write leaves.
 bool torn_write(const ParsedUndo::Item& it, ByteSpan cur) {
+    if (it.block_crcs.empty()) {
+        return false; // a version 1 file
+    }
     bool ok = true;
     std::size_t i = 0;
     for_each_block(it.offset, cur.size(), [&](std::size_t start, std::size_t n) {
