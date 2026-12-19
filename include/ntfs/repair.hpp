@@ -35,6 +35,14 @@ struct RepairResult {
     bool clean = false;
 };
 
+// Gives the ways in which the state after the repair is worse than the state before it. Empty when
+// it is not worse. The repair must complete, must not add a finding code, must not raise the worst
+// severity, and must not raise the count of any finding code.
+[[nodiscard]] std::vector<std::string> repair_regressions(const RepairResult& r);
+
+// Describes the data loss of a repair in one sentence, for example "deletes 2 file records".
+[[nodiscard]] std::string describe(const DataLoss& loss);
+
 // Repairs the volume on dev. Use an OverlayDevice (or a copy) for dev. The caller looks at the
 // result, and then writes the changes with the undo journal.
 [[nodiscard]] Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts);

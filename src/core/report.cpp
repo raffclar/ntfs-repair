@@ -192,6 +192,9 @@ std::string render_text(const ReportInput& in) {
         for (const auto& a : in.repair->actions) {
             o += std::format("  {}\n", a);
         }
+        if (in.repair->data_loss.any()) {
+            o += std::format("\nData loss: this repair {}.\n", describe(in.repair->data_loss));
+        }
         if (!in.repair->after.findings.empty()) {
             o += "\nAfter the repair:\n";
             findings_text(o, in.repair->after, in.verbose);
@@ -258,6 +261,11 @@ nlohmann::json render_json(const ReportInput& in) {
                        {"committed", in.committed},
                        {"changed_bytes", in.changed_bytes},
                        {"undo_file", in.undo_file},
+                       {"data_loss",
+                        {{"records_freed", in.repair->data_loss.records_freed},
+                         {"attributes_deleted", in.repair->data_loss.attributes_deleted},
+                         {"attribute_tails_cut", in.repair->data_loss.attribute_tails_cut},
+                         {"ranges_zeroed", in.repair->data_loss.ranges_zeroed}}},
                        {"after", check_json(in.repair->after)}};
     }
     return j;

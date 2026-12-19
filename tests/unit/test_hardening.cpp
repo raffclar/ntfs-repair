@@ -563,6 +563,24 @@ TEST_CASE("a rebuilt $STANDARD_INFORMATION keeps the sparse flag and the times",
     CHECK(si->creation_time == test::fixed_time);
 }
 
+TEST_CASE("the gate finds a repair that makes the volume worse", "[hardening]") {
+    RepairResult r;
+    r.before.completed = true;
+    r.after.completed = true;
+    r.before.findings.push_back(make_finding(Code::link_count_mismatch, 30, "a"));
+    r.after.findings.push_back(make_finding(Code::index_entry_target_free, 30, "b"));
+    // Before the fix, one error for another counted as no change, and the repair was written.
+    CHECK_FALSE(repair_regressions(r).empty());
+    r.after.findings.clear();
+    CHECK(repair_regressions(r).empty());
+    r.after.completed = false;
+    CHECK_FALSE(repair_regressions(r).empty());
+    DataLoss loss;
+    CHECK_FALSE(loss.any());
+    loss.records_freed = 2;
+    CHECK(describe(loss) == "deletes 2 file record segments");
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

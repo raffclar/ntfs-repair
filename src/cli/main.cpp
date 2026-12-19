@@ -150,12 +150,15 @@ private:
     std::chrono::steady_clock::time_point last_{};
 };
 
-int emit(const ReportInput& in, const OutputOptions& out) {
+int emit(ReportInput in, const OutputOptions& out) {
     if (!out.report_file.empty()) {
         std::ofstream f(out.report_file);
         f << render_json(in).dump(2) << '\n';
+        f.close();
         if (!f) {
+            // A script that asked for the report must not see success without it.
             std::println(stderr, "error: cannot write the report file {}", out.report_file);
+            in.exit_code = std::max(in.exit_code, exit_code::errors);
         }
     }
     if (out.json) {
@@ -218,6 +221,7 @@ struct RepairCliOptions {
     bool yes = false;
     bool discard_log = false;
     bool force = false;
+    bool allow_data_loss = false;
     std::string undo_file;
 };
 
@@ -266,16 +270,24 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
         return emit(in, out);
     }
     in.mode = Mode::repair;
-    const u64 before_bad = r->before.count_at_least(Severity::minor);
-    const u64 after_bad = r->after.count_at_least(Severity::minor);
-    if (after_bad > before_bad && !ro.force) {
-        std::println(stderr,
-                     "error: the repair would leave more problems ({}) than it found ({}); nothing was written. Use "
-                     "--force to write it anyway.",
-                     after_bad, before_bad);
+    if (auto worse = repair_regressions(*r); !worse.empty() && !ro.force) {
+        std::println(stderr, "error: the volume would be worse after the repair, so nothing was written:");
+        for (const auto& w : worse) {
+            std::println(stderr, "  {}", w);
+        }
+        std::println(stderr, "Use --force to write it anyway.");
         in.exit_code = exit_code::errors;
         return emit(in, out);
     }
+    if (r->data_loss.any() && !ro.allow_data_loss) {
+        std::println(stderr,
+                     "error: this repair {}. Nothing was written. Copy the volume first, then use --allow-data-loss "
+                     "to write it.",
+                     describe(r->data_loss));
+        in.exit_code = exit_code::errors;
+        return emit(in, out);
+    }
+    const u64 after_bad = r->after.count_at_least(Severity::minor);
     if (ro.undo_file.empty()) {
         ro.undo_file = default_undo_path();
     }
@@ -290,11 +302,19 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
     }
     in.committed = true;
     in.undo_file = ro.undo_file;
-    auto verify = check_volume(*o->dev, base);
-    if (verify && verify->count_at_least(Severity::minor) > after_bad) {
-        std::println(stderr, "warning: the check after the write found more problems than expected. Consider 'undo'.");
-    }
     in.exit_code = exit_code_for_repair(*r);
+    auto verify = check_volume(*o->dev, base);
+    if (!verify || !verify->completed) {
+        std::println(stderr, "error: the check after the write did not complete{}. Consider 'undo'.",
+                     verify ? "" : std::format(" ({})", verify.error().message));
+        in.exit_code = exit_code::errors;
+    } else if (verify->count_at_least(Severity::minor) > after_bad) {
+        std::println(stderr,
+                     "error: the check after the write found {} problems, but the repair expected {}. Consider "
+                     "'undo'.",
+                     verify->count_at_least(Severity::minor), after_bad);
+        in.exit_code = exit_code::errors;
+    }
     return emit(in, out);
 }
 
@@ -440,7 +460,9 @@ int main(int argc, char** argv) {
     r->add_option("--undo-file", ro.undo_file, "Where to save the undo file (default: in the current directory)");
     r->add_flag("-y,--yes", ro.yes, "Do not ask for confirmation");
     r->add_flag("--discard-log", ro.discard_log, "Repair even when $LogFile holds transactions that were not applied");
-    r->add_flag("--force", ro.force, "Write the repair even when the result does not check cleaner");
+    r->add_flag("--force", ro.force, "Write the repair even when the volume would be worse after it");
+    r->add_flag("--allow-data-loss", ro.allow_data_loss,
+                "Write a repair that deletes file records or attributes, or replaces data with zeros");
 
     auto* u = app.add_subcommand("undo", "Restore a volume from an undo file");
     add_target(u);

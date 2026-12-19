@@ -60,4 +60,21 @@ if(NOT after_undo STREQUAL bad_hash)
     message(FATAL_ERROR "undo did not restore the original bytes")
 endif()
 
+# A repair that deletes a file record needs --allow-data-loss. Without it, nothing is written.
+set(torn "${WORK_DIR}/torn.img")
+run(0 "${FIXTURE}" materialize "${FIXTURES_DIR}" fmt-4k-tree--torn-record "${torn}")
+file(SHA256 "${torn}" torn_hash)
+run(3 "${CHKDSK}" repair --dry-run --no-progress "${torn}")
+expect_contains("Data loss: this repair deletes 1 file record segments.")
+run(3 "${CHKDSK}" repair --yes --no-progress --undo-file "${WORK_DIR}/torn.undo" "${torn}")
+file(SHA256 "${torn}" torn_after)
+if(NOT torn_after STREQUAL torn_hash)
+    message(FATAL_ERROR "a repair with data loss was written without --allow-data-loss")
+endif()
+run(1 "${CHKDSK}" repair --yes --allow-data-loss --no-progress --undo-file "${WORK_DIR}/torn.undo" "${torn}")
+run(0 "${CHKDSK}" check --no-progress "${torn}")
+
+# A report file that cannot be written gives exit 3, also on a clean volume.
+run(3 "${CHKDSK}" check --no-progress --report "${WORK_DIR}/no-such-dir/report.json" "${clean}")
+
 message(STATUS "CLI end-to-end test passed")

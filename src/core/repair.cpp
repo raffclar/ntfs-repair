@@ -866,6 +866,63 @@ private:
 
 } // namespace
 
+std::vector<std::string> repair_regressions(const RepairResult& r) {
+    std::vector<std::string> out;
+    if (!r.after.completed) {
+        out.emplace_back("the check after the repair did not complete");
+        return out;
+    }
+    auto counts = [](const CheckResult& c) {
+        std::map<Code, u64> m;
+        for (const auto& f : c.findings) {
+            if (f.severity >= Severity::minor) {
+                ++m[f.code];
+            }
+        }
+        for (const auto& [code, n] : c.suppressed) {
+            if (default_severity(code) >= Severity::minor) {
+                m[code] += n;
+            }
+        }
+        return m;
+    };
+    const auto before = counts(r.before);
+    for (const auto& [code, n] : counts(r.after)) {
+        const auto it = before.find(code);
+        const u64 old = it == before.end() ? 0 : it->second;
+        if (n > old) {
+            out.push_back(std::format("{} {} after the repair, {} before", n, code_name(code), old));
+        }
+    }
+    if (r.after.worst() > r.before.worst()) {
+        out.push_back(std::format("the worst problem is {} after the repair, {} before", severity_name(r.after.worst()),
+                                  severity_name(r.before.worst())));
+    }
+    return out;
+}
+
+std::string describe(const DataLoss& loss) {
+    std::vector<std::string> parts;
+    if (loss.records_freed > 0) {
+        parts.push_back(std::format("deletes {} file record segments", loss.records_freed));
+    }
+    if (loss.attributes_deleted > 0) {
+        parts.push_back(std::format("deletes {} attributes", loss.attributes_deleted));
+    }
+    if (loss.attribute_tails_cut > 0) {
+        parts.push_back(
+            std::format("removes the attributes after a corrupt attribute in {} records", loss.attribute_tails_cut));
+    }
+    if (loss.ranges_zeroed > 0) {
+        parts.push_back(std::format("replaces {} runs outside the volume with zeros", loss.ranges_zeroed));
+    }
+    std::string s;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        s += (i == 0 ? "" : (i + 1 == parts.size() ? " and " : ", ")) + parts[i];
+    }
+    return s;
+}
+
 Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     if (!dev.writable()) {
         return fail(Errc::permission, "the device is not writable");
