@@ -743,6 +743,11 @@ private:
             for (const auto& nl : f.names) {
                 expected = static_cast<u16>(expected + (nl.name_space == FileNameSpace::dos ? 0 : 1));
             }
+            if (f.is_directory() && expected > 1) {
+                add(Code::directory_hard_link, n,
+                    std::format("directory {} has {} names; a directory can have only one name (and its DOS name)", n,
+                                expected));
+            }
             if (!f.names.empty() && f.link_count != expected) {
                 add(Code::link_count_mismatch, n,
                     std::format("file {} has link count {} but {} names", n, f.link_count, expected), true, expected);

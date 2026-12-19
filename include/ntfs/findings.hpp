@@ -68,6 +68,7 @@ enum class Stage : u8 {
     X(mft_bitmap_mismatch_free, cleanup, records)                                                                      \
     X(record_unreadable, error, records)                                                                               \
     X(link_count_mismatch, minor, names)                                                                               \
+    X(directory_hard_link, error, names)                                                                               \
     X(index_root_invalid, error, names)                                                                                \
     X(index_block_invalid, error, names)                                                                               \
     X(index_block_unreadable, error, names)                                                                            \

@@ -1658,6 +1658,37 @@ TEST_CASE("the MBR reader finds logical partitions and stops at a loop in the EB
     CHECK(q->size() == 2);
 }
 
+namespace {
+// Adds attr to the record, in the order of the attribute types, with a new instance tag.
+void add_attribute(MftRecord& rec, Attribute a) {
+    a.instance = rec.next_instance++;
+    auto at = std::ranges::find_if(rec.attrs, [&](const Attribute& b) { return b.type > a.type; });
+    rec.attrs.insert(at, std::move(a));
+}
+
+} // namespace
+
+TEST_CASE("a directory with two names is found", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ref->record());
+        REQUIRE(rec.has_value());
+        const Attribute* fn = rec->find(AttrType::file_name);
+        REQUIRE(fn != nullptr);
+        add_attribute(*rec, *fn);
+        rec->link_count = 2;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::directory_hard_link) == 1);
+}
+
 TEST_CASE("two Win32 names that differ only in case are found, and POSIX names are not", "[hardening]") {
     const auto ns = GENERATE(FileNameSpace::win32, FileNameSpace::posix);
     auto dev = volume();
