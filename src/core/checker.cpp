@@ -1028,6 +1028,9 @@ private:
             bool rebuild = false;
             auto rec = vol_->read_record(d);
             if (!rec) {
+                add(Code::record_unreadable, d,
+                    std::format("cannot read directory {} to check its index: {}", d, rec.error().message));
+                progress(Stage::names, ++done, dirs.size());
                 return;
             }
             auto walk = walk_index(*vol_, rec->record, u"$I30");
