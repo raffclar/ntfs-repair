@@ -4,6 +4,7 @@
 #include "support.hpp"
 
 #include "ntfs/attrs.hpp"
+#include "ntfs/boot.hpp"
 #include "ntfs/fixup.hpp"
 #include "ntfs/logfile.hpp"
 #include "ntfs/partition.hpp"
@@ -645,6 +646,40 @@ TEST_CASE("parsers reject overlaps and keys that do not parse", "[hardening]") {
     auto bad = parse_record(raw, ref->record(), (*vol)->cluster_count());
     REQUIRE(bad.has_value());
     CHECK_FALSE(bad->record.attrs_complete);
+}
+
+TEST_CASE("a large record or block size uses the power-of-two form", "[hardening]") {
+    CHECK(encode_cluster_count(1024, 512) == 2);
+    CHECK(encode_cluster_count(65536, 512) == -16);
+    CHECK(encode_cluster_count(1024, 4096) == -10);
+}
+
+TEST_CASE("a resident $Bitmap is read at its real size", "[hardening]") {
+    FormatOptions o;
+    o.cluster_size = 512;
+    auto dev = test::make_volume(o, 1ULL << 20, false);
+    REQUIRE(dev.has_value());
+    {
+        auto w = VolumeWriter::open(**dev);
+        auto rec = (*w)->load(sysfile::bitmap);
+        auto* d = rec->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        if (!d->resident) {
+            auto bytes = (*w)->volume().read_attribute(*rec, AttrType::data, u"");
+            REQUIRE(bytes.has_value());
+            for (const auto& r : d->runs) {
+                (*w)->set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+            }
+            d->resident = true;
+            d->runs.clear();
+            d->value = *bytes;
+            d->value.resize(div_ceil((*w)->volume().cluster_count(), 8));
+            REQUIRE((*w)->store(*rec).has_value());
+        }
+    }
+    auto r = check_volume(**dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::bitmap_size_invalid) == 0);
 }
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {

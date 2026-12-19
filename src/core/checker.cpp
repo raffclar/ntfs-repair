@@ -838,9 +838,11 @@ private:
             return;
         }
         const u64 needed = div_ceil(clusters, 8);
-        if (view->first.data_size < needed) {
+        // The parser fills data_size only for a non-resident attribute.
+        const u64 have = view->first.resident ? view->first.value.size() : view->first.data_size;
+        if (have < needed) {
             add(Code::bitmap_size_invalid, sysfile::bitmap,
-                std::format("$Bitmap holds {} bytes; the volume needs {}", view->first.data_size, needed));
+                std::format("$Bitmap holds {} bytes; the volume needs {}", have, needed));
             return;
         }
         u64 used_free = 0;

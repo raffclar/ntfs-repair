@@ -22,7 +22,8 @@ std::optional<u32> decode_cluster_count(i8 v, u32 cluster_size) {
 } // namespace
 
 i8 encode_cluster_count(u32 bytes, u32 cluster_size) noexcept {
-    if (bytes >= cluster_size) {
+    // A count of clusters must fit in an i8. Above 127 clusters, use the 2^n bytes form.
+    if (bytes >= cluster_size && bytes / cluster_size <= 127) {
         return static_cast<i8>(bytes / cluster_size);
     }
     return static_cast<i8>(-std::countr_zero(bytes));
