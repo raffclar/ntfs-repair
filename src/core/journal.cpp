@@ -29,6 +29,26 @@ constexpr u32 version = 2;
 // write, so that some blocks of a range hold new bytes and some hold old bytes. The block CRCs let
 // undo accept such a range without --force.
 constexpr std::size_t crc_block = 512;
+
+// Calls fn(start, size) for each part of the range [offset, offset + len) that is in one block of
+// crc_block bytes of the device. The blocks start at multiples of crc_block from the start of the
+// device, because a device tears a write at a sector boundary, not at a boundary of the range.
+template <typename F>
+void for_each_block(u64 offset, std::size_t len, F&& fn) {
+    std::size_t start = 0;
+    while (start < len) {
+        const u64 in_block = (offset + start) % crc_block;
+        const std::size_t n = std::min<std::size_t>(len - start, crc_block - in_block);
+        fn(start, n);
+        start += n;
+    }
+}
+
+std::size_t block_count(u64 offset, std::size_t len) {
+    std::size_t n = 0;
+    for_each_block(offset, len, [&](std::size_t, std::size_t) { ++n; });
+    return n;
+}
 constexpr std::size_t header_size = 64;
 constexpr std::size_t extent_header_size = 24;
 constexpr std::size_t state_offset = 16;
@@ -179,7 +199,7 @@ Result<ParsedUndo> parse_undo(ByteSpan d) {
         if (crc32(it.old) != it.crc_old) {
             return failf(Errc::corrupt, "the undo data for offset {} is damaged (CRC mismatch)", it.offset);
         }
-        const std::size_t crcs = div_ceil(len, crc_block) * 4;
+        const std::size_t crcs = block_count(it.offset, len) * 4;
         if (!in_bounds(d.size(), pos + extent_header_size + len, crcs)) {
             return fail(Errc::corrupt, "the undo file is truncated");
         }
@@ -197,14 +217,14 @@ Result<ParsedUndo> parse_undo(ByteSpan d) {
 // True when each block of cur holds either the old bytes or the new bytes: the state that a
 // crash during the write leaves.
 bool torn_write(const ParsedUndo::Item& it, ByteSpan cur) {
-    for (std::size_t b = 0, i = 0; b < cur.size(); b += crc_block, ++i) {
-        const std::size_t n = std::min(crc_block, cur.size() - b);
-        const u32 c = crc32(cur.subspan(b, n));
-        if (c != get<u32>(it.block_crcs, i * 4) && c != crc32(it.old.subspan(b, n))) {
-            return false;
-        }
-    }
-    return true;
+    bool ok = true;
+    std::size_t i = 0;
+    for_each_block(it.offset, cur.size(), [&](std::size_t start, std::size_t n) {
+        const u32 c = crc32(cur.subspan(start, n));
+        ok = ok && (c == get<u32>(it.block_crcs, i * 4) || c == crc32(it.old.subspan(start, n)));
+        ++i;
+    });
+    return ok;
 }
 
 } // namespace
@@ -234,11 +254,11 @@ Status commit_changes(Device& target, std::span<const OverlayDevice::Extent> cha
         put<u32>(file, at + 12, crc32(*old));
         put<u32>(file, at + 16, crc32(c.data));
         file.insert(file.end(), old->begin(), old->end());
-        for (std::size_t b = 0; b < c.data.size(); b += crc_block) {
+        for_each_block(c.offset, c.data.size(), [&](std::size_t start, std::size_t n) {
             Bytes crc(4);
-            put<u32>(crc, 0, crc32(ByteSpan(c.data).subspan(b, std::min(crc_block, c.data.size() - b))));
+            put<u32>(crc, 0, crc32(ByteSpan(c.data).subspan(start, n)));
             file.insert(file.end(), crc.begin(), crc.end());
-        }
+        });
     }
     for (char ch : {'E', 'N', 'D', '!'}) {
         file.push_back(static_cast<std::byte>(ch));

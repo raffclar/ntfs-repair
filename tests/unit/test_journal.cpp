@@ -5,8 +5,11 @@
 #include "ntfs/journal.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 
 using namespace ntfs;
 
@@ -92,11 +95,15 @@ TEST_CASE("undo restores a range that a crash left half written", "[journal]") {
     REQUIRE(changes.has_value());
     const auto undo = temp_undo("torn");
     REQUIRE(commit_changes(dev, *changes, undo, 1).has_value());
-    // The first two blocks of 512 bytes hold the old bytes again, as after a crash in the write.
-    std::copy_n(original.begin() + 1000, 1024, dev.data().begin() + 1000);
+    // A crash tears the write at a sector boundary of the device: the sectors before the tear
+    // hold the new bytes, the sectors after it hold the old bytes.
+    const std::size_t tear = GENERATE(1024U, 1536U, 2048U, 3584U);
+    CAPTURE(tear);
+    std::copy(original.begin() + static_cast<std::ptrdiff_t>(tear), original.begin() + 4000,
+              dev.data().begin() + static_cast<std::ptrdiff_t>(tear));
     auto mixed = dev.data();
     // One byte inside a block that is neither old nor new is still a change after the repair.
-    dev.data()[2500] = std::byte{0x77};
+    dev.data()[1000 + (tear - 1000) / 2] = std::byte{0x77};
     CHECK_FALSE(apply_undo(dev, undo, false).has_value());
     dev.data() = mixed;
     REQUIRE(apply_undo(dev, undo, false).has_value());
