@@ -1093,12 +1093,37 @@ private:
 
 } // namespace
 
+std::vector<std::string> new_problems(const CheckResult& before, const CheckResult& after) {
+    // A problem is its code and its record. A repair that fixes a problem in one place and makes
+    // the same kind of problem in another place has the same count, but a new key.
+    using Key = std::pair<Code, u64>;
+    auto keys = [](const CheckResult& c) {
+        std::set<Key> s;
+        for (const auto& f : c.findings) {
+            if (f.severity >= Severity::cleanup) {
+                s.emplace(f.code, f.record.value_or(~u64{0}));
+            }
+        }
+        return s;
+    };
+    const auto old = keys(before);
+    std::vector<std::string> out;
+    for (const auto& f : after.findings) {
+        if (f.severity >= Severity::cleanup && !old.contains({f.code, f.record.value_or(~u64{0})})) {
+            out.push_back(std::format("new {}{}: {}", code_name(f.code),
+                                      f.record ? std::format(" in record {}", *f.record) : std::string(), f.message));
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> repair_regressions(const RepairResult& r) {
     std::vector<std::string> out;
     if (!r.after.completed) {
         out.emplace_back("the check after the repair did not complete");
         return out;
     }
+    out = new_problems(r.before, r.after);
     auto counts = [](const CheckResult& c) {
         std::map<Code, u64> m;
         for (const auto& f : c.findings) {

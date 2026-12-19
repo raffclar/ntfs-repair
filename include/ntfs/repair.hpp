@@ -51,6 +51,8 @@ struct RepairResult {
 // it is not worse. The repair must complete, must not add a finding code, must not raise the worst
 // severity, and must not raise the count of any finding code.
 [[nodiscard]] std::vector<std::string> repair_regressions(const RepairResult& r);
+// The findings (cleanup or worse) in after whose code and record are not in before.
+[[nodiscard]] std::vector<std::string> new_problems(const CheckResult& before, const CheckResult& after);
 
 // Describes the data loss of a repair in one sentence, for example "deletes 2 file records".
 [[nodiscard]] std::string describe(const DataLoss& loss);

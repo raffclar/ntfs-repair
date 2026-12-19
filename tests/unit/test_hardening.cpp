@@ -1362,6 +1362,24 @@ TEST_CASE("an attribute piece must come from a real extension record", "[hardeni
     CHECK(view.has_value() == (variant == 0));
 }
 
+TEST_CASE("the gate finds a problem that moves to another record", "[hardening]") {
+    RepairResult r;
+    r.before.completed = r.after.completed = true;
+    r.before.findings.push_back(make_finding(Code::link_count_mismatch, 30, "before"));
+    r.after.findings.push_back(make_finding(Code::link_count_mismatch, 40, "after"));
+    // A new cleanup problem (lost free space) counts too.
+    r.after.findings.push_back(make_finding(Code::bitmap_free_marked_used, sysfile::bitmap, "leak", 7));
+    const auto regressions = repair_regressions(r);
+    REQUIRE(regressions.size() == 2);
+    CHECK(regressions[0].find("record 40") != std::string::npos);
+    CHECK(regressions[1].find("bitmap_free_marked_used") != std::string::npos);
+    // The same problem in the same record is not a regression.
+    r.after.findings.erase(r.after.findings.begin());
+    r.after.findings.pop_back();
+    r.after.findings.push_back(make_finding(Code::link_count_mismatch, 30, "after"));
+    CHECK(repair_regressions(r).empty());
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

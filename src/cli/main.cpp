@@ -314,11 +314,15 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
         std::println(stderr, "error: the check after the write did not complete{}. Consider 'undo'.",
                      verify ? "" : std::format(" ({})", verify.error().message));
         in.exit_code = exit_code::errors;
-    } else if (verify->count_at_least(Severity::minor) > after_bad) {
+    } else if (auto extra = new_problems(r->after, *verify);
+               verify->count_at_least(Severity::minor) > after_bad || !extra.empty()) {
         std::println(stderr,
                      "error: the check after the write found {} problems, but the repair expected {}. Consider "
                      "'undo'.",
                      verify->count_at_least(Severity::minor), after_bad);
+        for (const auto& e : extra) {
+            std::println(stderr, "  {}", e);
+        }
         in.exit_code = exit_code::errors;
     }
     return emit(in, out);
