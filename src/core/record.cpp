@@ -90,6 +90,7 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
     std::size_t pos = r.attrs_offset;
     std::set<u16> instances;
     u32 prev_type = 0;
+    bool prev_named = false;
     bool saw_end = false;
     while (pos + 4 <= r.bytes_in_use) {
         const u32 type = get<u32>(raw, pos);
@@ -136,6 +137,15 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
                             prev_type),
                 pos, type);
         }
+        // Within one type, the unnamed attribute comes first. The full order of names needs $UpCase,
+        // which the parser does not have.
+        if (type == prev_type && prev_named && name_len == 0) {
+            add(Code::attr_order_invalid,
+                std::format("an unnamed attribute of type 0x{:x} comes after a named one; attributes must be sorted",
+                            type),
+                pos, type);
+        }
+        prev_named = type == prev_type ? (prev_named || name_len > 0) : name_len > 0;
         prev_type = type;
         if (a.instance >= r.next_instance) {
             add(Code::attr_instance_too_large,

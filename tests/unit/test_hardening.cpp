@@ -682,6 +682,36 @@ TEST_CASE("a resident $Bitmap is read at its real size", "[hardening]") {
     CHECK(r->count(Code::bitmap_size_invalid) == 0);
 }
 
+TEST_CASE("an unnamed attribute after a named one of the same type is found and sorted", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ref->record());
+        REQUIRE(rec.has_value());
+        auto unnamed = std::ranges::find_if(
+            rec->attrs, [](const Attribute& a) { return a.type == AttrType::data && a.name.empty(); });
+        auto named = std::ranges::find_if(
+            rec->attrs, [](const Attribute& a) { return a.type == AttrType::data && !a.name.empty(); });
+        REQUIRE(unnamed != rec->attrs.end());
+        REQUIRE(named != rec->attrs.end());
+        std::iter_swap(unnamed, named);
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::attr_order_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    auto after = check_volume(ov);
+    REQUIRE(after.has_value());
+    CHECK(after->count_at_least(Severity::minor) == 0);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
