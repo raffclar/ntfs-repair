@@ -1663,6 +1663,15 @@ TEST_CASE("the MBR reader finds logical partitions and stops at a loop in the EB
     CHECK((*p)[0].has_ntfs_signature);
     CHECK((*p)[1].index == 6);
     CHECK((*p)[1].offset == 4159ULL * 512);
+    // An EBR with an empty entry does not use a number, as in Linux.
+    REQUIRE(disk.write(2048ULL * 512, sector_with({{0, 0, 0}, {0x05, 2048, 2000}})).has_value());
+    REQUIRE(disk.write(4096ULL * 512, sector_with({{0x07, 63, 1000}})).has_value());
+    auto e = list_partitions(disk);
+    REQUIRE(e.has_value());
+    REQUIRE(e->size() == 1);
+    CHECK((*e)[0].index == 5);
+    CHECK((*e)[0].offset == 4159ULL * 512);
+    REQUIRE(disk.write(2048ULL * 512, sector_with({{0x07, 63, 1000}, {0x05, 2048, 2000}})).has_value());
     // A link to the same EBR is a loop too.
     REQUIRE(disk.write(4096ULL * 512, sector_with({{0x07, 63, 1000}, {0x05, 2048, 2000}})).has_value());
     auto q = list_partitions(disk);

@@ -55,7 +55,11 @@ void logical_partitions(Device& dev, u64 sector, u64 ext_start, u64 ext_count, s
             p.has_ntfs_signature = ntfs_at(dev, p.offset);
             out.push_back(p);
         }
-        ++index;
+        // Linux gives a number only to an entry with a size (block/partitions/msdos.c,
+        // parse_extended), so an EBR with an empty entry does not use a number.
+        if (count != 0 && !is_extended(type)) {
+            ++index;
+        }
         const u8 next_type = get<u8>(*b, 0x1CE + 4);
         const u64 next = get<u32>(*b, 0x1CE + 8);
         if (!is_extended(next_type) || next == 0 || next >= ext_count) {
