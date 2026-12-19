@@ -1,2 +1,3 @@
-# Commits on main that have no valid type (full SHA, one on each line, a comment after it).
+# Commits on main that have no valid type (a SHA of 7 to 40 characters at the start of each line,
+# then an optional comment).
 # scripts/commit-types.sh skips them. Add a commit only when it is on main and cannot change.

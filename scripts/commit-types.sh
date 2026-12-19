@@ -9,7 +9,8 @@
 # previous release (a removed option, a changed exit code or report format). The next release then
 # increments MAJOR. "misc!" is not valid: misc never changes the version.
 #
-# scripts/commit-types-skip.txt lists commits (full SHA, one on each line) that have no valid type
+# scripts/commit-types-skip.txt lists commits (a SHA of 7 to 40 characters at the start of each
+# line, then an optional comment; a line that starts with # is a comment) that have no valid type
 # but are on main already. check and bump ignore them, so that one bad subject (for example from a
 # squash merge) cannot block every later release.
 #
@@ -29,13 +30,34 @@ readonly skip_file="$(dirname "$0")/commit-types-skip.txt"
 # The commits as "SHA subject" lines, without the commits in the skip file. A failure of git log
 # stops the script (set -e), so a bad range cannot check zero commits and pass.
 subjects() {
-    local out skip=""
+    local out line word prefixes=()
     out=$(git log --no-merges --format='%H %s' "$@")
-    [[ -f $skip_file ]] && skip=$(grep -Eo '^[0-9a-f]{40}' "$skip_file" || true)
-    if [[ -n $skip ]]; then
-        grep -vF -f <(printf '%s\n' "$skip") <<<"$out" || true
-    elif [[ -n $out ]]; then
-        printf '%s\n' "$out"
+    if [[ -f $skip_file ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            read -r word _ <<<"$line" # this also removes the indentation
+            [[ -z $word || $word == \#* ]] && continue
+            word=${word,,}
+            if [[ $word =~ ^[0-9a-f]{7,40}$ ]]; then
+                prefixes+=("$word")
+            else
+                echo "::warning::${skip_file##*/}: \"$line\" does not start with a commit SHA, so it is ignored." >&2
+            fi
+        done <"$skip_file"
+    fi
+    # Compare each SHA in the skip file with the start of the full SHA of each commit.
+    printf '%s\n' "$out" | awk -v list="${prefixes[*]}" '
+        BEGIN { n = split(list, p, " ") }
+        NF { for (i = 1; i <= n; i++) if (index($1, p[i]) == 1) next; print }'
+}
+
+# Prints a hint for a subject (or a pull request title) that has no valid type.
+hint() {
+    if [[ "$1" =~ ^[^\ ]+\ -\  ]]; then
+        echo "  The subject starts with a branch prefix (a prepare-commit-msg hook can add it). Remove it."
+    elif [[ "$1" == Revert* ]]; then
+        echo "  Give a revert the type of the change that it makes, for example: bug: Revert \"...\"."
+    elif [[ "$1" == misc!* ]]; then
+        echo "  misc never changes the version, so it cannot have \"!\"."
     fi
 }
 
@@ -46,13 +68,8 @@ check() {
         [[ -n $sha ]] || continue
         if [[ ! "$subject" =~ $type_re ]]; then
             echo "::error::${sha:0:12} \"$subject\" has no type. Start the subject with bug: , feat: or misc: ."
-            if [[ "$subject" =~ ^[^\ ]+\ -\  ]]; then
-                echo "  The subject starts with a branch prefix (a prepare-commit-msg hook can add it). Remove it."
-            elif [[ "$subject" == Revert* ]]; then
-                echo "  Give a revert the type of the change that it makes, for example: bug: Revert \"...\"."
-            elif [[ "$subject" == misc!* ]]; then
-                echo "  misc never changes the version, so it cannot have \"!\"."
-            fi
+            echo "  If the commit is on main already, add ${sha:0:12} to ${skip_file##*/}."
+            hint "$subject"
             bad=1
         fi
     done <<<"$list"
@@ -111,7 +128,11 @@ next() {
 case "${1:-}" in
 check) shift; check "$@" ;;
 subject)
-    [[ "${2:-}" =~ $type_re ]] || { echo "::error::\"${2:-}\" has no type. Start it with bug: , feat: or misc: ."; exit 1; }
+    if [[ ! "${2:-}" =~ $type_re ]]; then
+        echo "::error::\"${2:-}\" has no type. Start it with bug: , feat: or misc: ."
+        hint "${2:-}"
+        exit 1
+    fi
     ;;
 bump) shift; bump "$@" ;;
 next) shift; next "$@" ;;
