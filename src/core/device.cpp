@@ -25,6 +25,7 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <linux/fs.h>
+#include <linux/loop.h>
 #include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 #endif
@@ -491,6 +492,46 @@ void add_with_partitions(const std::filesystem::path& sys, std::vector<dev_t>& o
         }
     }
 }
+// Mountinfo writes a space, a tab, a newline and a backslash in a path as an octal escape
+// (for example \040). See proc_pid_mountinfo(5).
+std::string unescape_mount_field(std::string_view s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && s.size() - i >= 4) {
+            const auto oct = [](char c) { return c >= '0' && c <= '7'; };
+            if (oct(s[i + 1]) && oct(s[i + 2]) && oct(s[i + 3])) {
+                out += static_cast<char>(((s[i + 1] - '0') << 6) | ((s[i + 2] - '0') << 3) | (s[i + 3] - '0'));
+                i += 3;
+                continue;
+            }
+        }
+        out += s[i];
+    }
+    return out;
+}
+
+// True when the loop device uses the file with this device and inode. LOOP_GET_STATUS64 gives
+// them also when the backing file is in another mount namespace or is deleted. When the loop
+// device cannot be opened, compare the backing_file path instead.
+bool loop_uses(const std::filesystem::path& sys, const struct stat& target) {
+    const std::string dev_path = "/dev/" + sys.filename().string();
+    const int fd = ::open(dev_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        loop_info64 info{};
+        const int rc = ::ioctl(fd, LOOP_GET_STATUS64, &info);
+        ::close(fd);
+        if (rc == 0) {
+            return info.lo_device == target.st_dev && info.lo_inode == target.st_ino;
+        }
+    }
+    std::ifstream bf(sys / "loop" / "backing_file");
+    std::string backing;
+    if (!std::getline(bf, backing)) {
+        return false;
+    }
+    struct stat bst{};
+    return ::stat(backing.c_str(), &bst) == 0 && bst.st_dev == target.st_dev && bst.st_ino == target.st_ino;
+}
 } // namespace
 #endif
 
@@ -517,13 +558,10 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
             if (!name.starts_with("loop")) {
                 continue;
             }
-            std::ifstream bf(e.path() / "loop" / "backing_file");
-            std::string backing;
-            if (!std::getline(bf, backing)) {
-                continue;
+            if (!std::filesystem::exists(e.path() / "loop", ec)) {
+                continue; // no file is attached
             }
-            struct stat bst{};
-            if (::stat(backing.c_str(), &bst) == 0 && bst.st_dev == target.st_dev && bst.st_ino == target.st_ino) {
+            if (loop_uses(e.path(), target)) {
                 add_with_partitions(e.path(), devices);
                 loop_users.push_back(name);
             }
@@ -559,6 +597,7 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
         std::string root;
         std::string mnt;
         ss >> id >> parent >> majmin >> root >> mnt;
+        mnt = unescape_mount_field(mnt);
         // After the optional fields and " - " come the file system type and the source. A FUSE
         // mount of the image itself (ntfs-3g) has the image as its source.
         if (const auto dash = line.find(" - "); dash != std::string::npos) {
@@ -566,6 +605,7 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
             std::string fstype;
             std::string source;
             tail >> fstype >> source;
+            source = unescape_mount_field(source);
             struct stat sst{};
             if (source.starts_with('/') && ::stat(source.c_str(), &sst) == 0 && sst.st_dev == target.st_dev &&
                 sst.st_ino == target.st_ino && S_ISREG(sst.st_mode)) {
