@@ -1,0 +1,20 @@
+# A push to the "release" branch runs this workflow. When it completes, release.yml (the copy on
+# main) starts and makes the release. This workflow does not build or write anything: a change to it
+# on "release" cannot change the release.
+name: Release request
+
+on:
+  push:
+    branches: [release]
+
+permissions: {}
+
+jobs:
+  request:
+    name: Request a release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Request
+        env:
+          SHA: ${{ github.sha }}
+        run: echo "Release requested for $SHA. The Release workflow on main does the checks and the release."

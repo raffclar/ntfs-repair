@@ -181,9 +181,24 @@ next version:
 | `misc: ` | Tests, CI, documents and formatting | No change |
 | `bug!: `, `feat!: ` | A change that is not compatible with the previous release | Increments MAJOR |
 
-CI fails a push or a pull request with a commit (or a pull request title) that has no type. The
-release workflow accepts a tag only when it is the version that the types give.
-`scripts/commit-types.sh next` shows that version.
+CI fails a push or a pull request with a commit (or a pull request title) that has no type.
+`scripts/commit-types.sh next` shows the next version.
+
+### How to make a release
+
+1. On main, set the next version in `CMakeLists.txt` and `vcpkg.json`, and add its section to
+   `CHANGELOG.md`. Merge this change. A merge into main does not make a release.
+2. When CI has passed on that commit on main, move the `release` branch to it:
+   `git push origin <commit>:release`.
+3. The Release workflow checks that the commit is on main and passed CI, and that the commit types
+   give the version in the files. Then it builds, attests, creates the tag `vX.Y.Z` and publishes
+   the release.
+
+The release steps always come from main: GitHub takes a `workflow_run` workflow from the default
+branch. The rulesets in `.github/rulesets` let only an admin move `release` (fast-forward only)
+and let only GitHub Actions create `v*` tags. They also refuse a push that changes
+`.github/workflows` or `.github/actions`, except by an admin, so the workflows change only on
+main. Import them in the repository settings (Rules, Rulesets, Import a ruleset).
 
 ## Licence
 

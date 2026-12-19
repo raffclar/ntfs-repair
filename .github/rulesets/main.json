@@ -52,6 +52,10 @@
             "integration_id": 15368
           },
           {
+            "context": "Commit types",
+            "integration_id": 15368
+          },
+          {
             "context": "clang-format",
             "integration_id": 15368
           },
