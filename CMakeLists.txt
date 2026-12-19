@@ -63,6 +63,17 @@ ntfschk_set_options(ntfs-chkdsk)
 include(GNUInstallDirs)
 install(TARGETS ntfs-chkdsk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES README.md CHANGELOG.md LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
+# The binary contains CLI11 (BSD-3-Clause) and nlohmann-json (MIT). Their licences ask for their
+# notices in a binary package. vcpkg puts each notice in share/<port>/copyright.
+if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+    foreach(port IN ITEMS cli11 nlohmann-json)
+        set(notice "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${port}/copyright")
+        if(NOT EXISTS "${notice}")
+            message(FATAL_ERROR "The licence notice of ${port} is missing: ${notice}")
+        endif()
+        install(FILES "${notice}" DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses RENAME "${port}.txt")
+    endforeach()
+endif()
 
 if(NTFSCHK_BUILD_TESTS)
     enable_testing()
