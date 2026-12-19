@@ -176,7 +176,13 @@ int Collator::compare(ByteSpan a, ByteSpan b) const {
         auto fa = FileNameAttr::parse(a);
         auto fb = FileNameAttr::parse(b);
         if (!fa || !fb) {
-            return fa ? 1 : (fb ? -1 : 0);
+            // Keys that do not parse sort after keys that do. Two such keys sort by their bytes,
+            // so that two different keys are never equal.
+            if (fa || fb) {
+                return fa ? -1 : 1;
+            }
+            const auto c = std::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end());
+            return c < 0 ? -1 : (c > 0 ? 1 : 0);
         }
         return upcase_ != nullptr               ? upcase_->compare_names(fa->name, fb->name)
                : fa->name.compare(fb->name) < 0 ? -1

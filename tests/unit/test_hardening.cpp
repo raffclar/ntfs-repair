@@ -8,6 +8,7 @@
 #include "ntfs/logfile.hpp"
 #include "ntfs/partition.hpp"
 #include "ntfs/repair.hpp"
+#include "ntfs/security.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -612,6 +613,38 @@ TEST_CASE("the findings under the limit are the same for each thread count", "[h
     for (int i = 0; i < 5; ++i) {
         CHECK(run(8) == one);
     }
+}
+
+TEST_CASE("parsers reject overlaps and keys that do not parse", "[hardening]") {
+    const Collator coll(Collation::file_name, nullptr);
+    const Bytes a{std::byte{1}};
+    const Bytes b{std::byte{2}};
+    CHECK(coll.compare(a, b) != 0);
+    CHECK(coll.compare(a, a) == 0);
+
+    // A descriptor whose owner offset points into its own header.
+    Bytes sd(64);
+    put<u8>(sd, 0, 1);
+    put<u16>(sd, 2, 0x8000);
+    put<u32>(sd, 4, 4);
+    CHECK_FALSE(validate_security_descriptor(sd).has_value());
+
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(ref.has_value());
+    auto vol = Volume::open(*dev);
+    Bytes raw = *(*vol)->read_record_raw(ref->record());
+    REQUIRE(apply_fixups(raw).has_value());
+    auto p = parse_record(raw, ref->record(), (*vol)->cluster_count());
+    REQUIRE(p.has_value());
+    // The Zone.Identifier stream is a named resident $DATA. Move its name onto its value.
+    const Attribute* ads = p->record.find(AttrType::data, u"Zone.Identifier");
+    REQUIRE(ads != nullptr);
+    const std::size_t at = ads->offset_in_record;
+    put<u16>(raw, at + 0x0A, get<u16>(raw, at + 0x14));
+    auto bad = parse_record(raw, ref->record(), (*vol)->cluster_count());
+    REQUIRE(bad.has_value());
+    CHECK_FALSE(bad->record.attrs_complete);
 }
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {

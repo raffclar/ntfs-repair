@@ -157,6 +157,10 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
                 bad(std::format("resident value (offset 0x{:x}, length {}) lies outside the attribute", voff, vlen));
                 break;
             }
+            if (name_len > 0 && vlen > 0 && name_off < voff + vlen && voff < name_off + name_len * 2U) {
+                bad("the name overlaps the value");
+                break;
+            }
             a.value.assign(attr.begin() + voff, attr.begin() + voff + vlen);
         } else {
             if (len < 0x40) {
@@ -175,6 +179,10 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
             }
             if (mp_off < 0x40 || mp_off >= len) {
                 bad(std::format("mapping pairs offset 0x{:x} is invalid", mp_off));
+                break;
+            }
+            if (name_len > 0 && name_off + name_len * 2U > mp_off) {
+                bad("the name overlaps the mapping pairs");
                 break;
             }
             auto runs = decode_runlist(attr.subspan(mp_off), a.lowest_vcn);

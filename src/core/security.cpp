@@ -14,7 +14,13 @@ u32 security_hash(ByteSpan sd) noexcept {
 }
 
 namespace {
+// The self-relative header is 20 bytes. An offset into it is damage.
+constexpr u32 sd_header_size = 20;
+
 Status validate_sid(ByteSpan sd, u32 off, const char* what) {
+    if (off < sd_header_size) {
+        return failf(Errc::corrupt, "{} SID offset {} points into the descriptor header", what, off);
+    }
     if (!in_bounds(sd.size(), off, 8)) {
         return failf(Errc::corrupt, "{} SID lies outside the descriptor", what);
     }
@@ -27,6 +33,9 @@ Status validate_sid(ByteSpan sd, u32 off, const char* what) {
 }
 
 Status validate_acl(ByteSpan sd, u32 off, const char* what) {
+    if (off < sd_header_size) {
+        return failf(Errc::corrupt, "{} offset {} points into the descriptor header", what, off);
+    }
     if (!in_bounds(sd.size(), off, 8)) {
         return failf(Errc::corrupt, "{} lies outside the descriptor", what);
     }
