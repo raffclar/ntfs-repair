@@ -13,23 +13,48 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 
+# A repair that discards the log keeps the volume dirty, so that Windows checks it again.
+# ntfs-3g refuses a dirty volume, so for such a volume skip ntfsfix and use --force.
 ntfs3g_accepts() {
-    local img=$1
-    ntfsfix -n "$img" >"$work/log" 2>&1 || { cat "$work/log"; return 1; }
-    ntfsls -R -p / "$img" >/dev/null 2>"$work/log" || { cat "$work/log"; return 1; }
-    ntfsinfo -m "$img" >/dev/null 2>"$work/log" || { cat "$work/log"; return 1; }
+    local img=$1 dirty=${2:-false}
+    local force=()
+    if [[ $dirty == true ]]; then
+        force=(--force)
+    else
+        ntfsfix -n "$img" >"$work/log" 2>&1 || { cat "$work/log"; return 1; }
+    fi
+    ntfsls "${force[@]}" -R -p / "$img" >/dev/null 2>"$work/log" || { cat "$work/log"; return 1; }
+    ntfsinfo "${force[@]}" -m "$img" >/dev/null 2>"$work/log" || { cat "$work/log"; return 1; }
 }
 
+manifest="$root/tests/fixtures/manifest.json"
 while read -r kind name; do
     img="$work/$name.img"
+    dirty=false
     "$fixture" materialize "$root/tests/fixtures" "$name" "$img"
     if [[ $kind == case ]]; then
+        expect=$(jq -c --arg n "$name" '.cases[] | select(.name == $n) | .expect' "$manifest")
+        dirty=$(jq -r .needs_discard_log <<<"$expect")
+        args=(repair --yes --quiet --no-progress --allow-data-loss --undo-file "$work/$name.undo")
+        [[ $dirty == true ]] && args+=(--discard-log)
         status=0
-        "$chkdsk" repair --yes --quiet --no-progress --discard-log --undo-file "$work/$name.undo" "$img" || status=$?
-        # Exit 3 means "not every problem was fixed"; such cases are allowed to stay damaged.
-        [[ $status == 3 ]] && { echo "skip  $name (not fully repairable)"; continue; }
+        "$chkdsk" "${args[@]}" "$img" || status=$?
+        if ((status > 3)); then
+            echo "FAIL  $name (ntfs-chkdsk exit $status)"
+            failures=$((failures + 1))
+            continue
+        fi
+        if [[ $(jq -r .clean_after_repair <<<"$expect") != true ]]; then
+            echo "skip  $name (the manifest does not expect a clean volume after the repair)"
+            continue
+        fi
+        if ((status == 3)); then
+            echo "FAIL  $name (the repair left problems, but the manifest expects a clean volume)"
+            failures=$((failures + 1))
+            continue
+        fi
     fi
-    if ntfs3g_accepts "$img"; then
+    if ntfs3g_accepts "$img" "$dirty"; then
         echo "ok    $name"
     else
         echo "FAIL  $name"
