@@ -18,6 +18,12 @@
 #include <algorithm>
 #include <fstream>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 using namespace ntfs;
 
 namespace {
@@ -2078,3 +2084,26 @@ TEST_CASE("the gate compares only counts for a code over the findings cap", "[ha
     r.after.suppressed[Code::index_entry_target_free] = 50;
     CHECK_FALSE(repair_regressions(r).empty());
 }
+
+#ifndef _WIN32
+TEST_CASE("a write open of an image file that another program holds with flock is refused", "[hardening]") {
+    const auto path = test::temp_path("flock.img");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << std::string(4096, '\0');
+    }
+    const int other = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(other >= 0);
+    REQUIRE(::flock(other, LOCK_EX | LOCK_NB) == 0);
+    auto dev = FileDevice::open(path, OpenMode::read_write);
+    CHECK_FALSE(dev.has_value());
+    if (!dev) {
+        CHECK(dev.error().code == Errc::busy);
+    }
+    // --no-lock does not skip a lock that another program holds.
+    CHECK_FALSE(FileDevice::open(path, OpenMode::read_write, ImageLock::optional).has_value());
+    ::close(other);
+    CHECK(FileDevice::open(path, OpenMode::read_write).has_value());
+    std::filesystem::remove(path);
+}
+#endif

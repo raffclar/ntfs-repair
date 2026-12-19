@@ -19,6 +19,7 @@
 #include <winioctl.h>
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -44,7 +45,8 @@ std::string errno_text(int e) {
 #endif
 } // namespace
 
-Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path& path, OpenMode mode) {
+Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path& path, OpenMode mode,
+                                                     [[maybe_unused]] ImageLock lock) {
     std::unique_ptr<FileDevice> dev(new FileDevice());
     dev->path_ = path;
     dev->mode_ = mode;
@@ -118,7 +120,8 @@ Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path
     dev->block_ = is_block;
     if (!is_block && mode == OpenMode::read_write) {
         // Lock the whole image for this session. A virtual machine (qemu) or ntfs-3g that has the
-        // image open holds such a lock, and then the repair must not write.
+        // image open holds an fcntl lock. Other programs use flock(), and on Linux the two kinds of
+        // lock are independent, so take both. When one is held, the repair must not write.
         struct flock lk{};
         lk.l_type = F_WRLCK;
         lk.l_whence = SEEK_SET;
@@ -127,11 +130,28 @@ Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path
 #else
         const int cmd = F_SETLK;
 #endif
+        auto lock_error = [&](int e) -> Status {
+            if (e == EAGAIN || e == EACCES || e == EWOULDBLOCK) {
+                return failf(Errc::busy, "cannot lock {}: {}. Another program (for example a virtual machine) uses it",
+                             path.string(), errno_text(e));
+            }
+            if (lock == ImageLock::optional) {
+                return {}; // the file system cannot lock; the user accepted that
+            }
+            return failf(Errc::io,
+                         "cannot lock {}: {}. The file system of the image cannot lock files. Make sure that no "
+                         "other program uses the image, then use --no-lock",
+                         path.string(), errno_text(e));
+        };
         if (::fcntl(fd, cmd, &lk) != 0) {
-            const int e = errno;
-            return failf(e == EAGAIN || e == EACCES ? Errc::busy : Errc::io,
-                         "cannot lock {}: {}. Another program (for example a virtual machine) uses it", path.string(),
-                         errno_text(e));
+            if (auto s = lock_error(errno); !s) {
+                return std::unexpected(s.error());
+            }
+        }
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            if (auto s = lock_error(errno); !s) {
+                return std::unexpected(s.error());
+            }
         }
     }
     if (is_block) {

@@ -39,6 +39,7 @@ struct TargetOptions {
     std::string path;
     std::optional<unsigned> partition;
     std::optional<u64> offset;
+    bool no_lock = false;
 };
 
 struct OutputOptions {
@@ -61,7 +62,7 @@ bool is_tty(std::FILE* f) {
 
 Result<Opened> open_target(const TargetOptions& t, OpenMode mode, bool quiet) {
     Opened o;
-    auto f = FileDevice::open(t.path, mode);
+    auto f = FileDevice::open(t.path, mode, t.no_lock ? ImageLock::optional : ImageLock::required);
     if (!f) {
         return std::unexpected(f.error());
     }
@@ -504,6 +505,8 @@ int main(int argc, char** argv) {
     r->add_flag("-n,--dry-run", ro.dry_run, "Show the repair but write nothing");
     r->add_option("--undo-file", ro.undo_file, "Where to save the undo file (default: in the current directory)");
     r->add_flag("-y,--yes", ro.yes, "Do not ask for confirmation");
+    r->add_flag("--no-lock", target.no_lock,
+                "Write to an image file on a file system that cannot lock files (for example NFS without lockd)");
     r->add_flag("--discard-log", ro.discard_log, "Repair even when $LogFile holds transactions that were not applied");
     r->add_flag("--force", ro.force, "Write the repair even when the volume would be worse after it");
     r->add_flag("--allow-data-loss", ro.allow_data_loss,
@@ -517,6 +520,8 @@ int main(int argc, char** argv) {
                 "differs");
     u->add_flag("--reapply", undo_reapply, "Apply an undo file that was applied already");
     u->add_flag("-y,--yes", undo_yes, "Do not ask for confirmation");
+    u->add_flag("--no-lock", target.no_lock,
+                "Write to an image file on a file system that cannot lock files (for example NFS without lockd)");
 
     auto* i = app.add_subcommand("info", "Show the volume geometry from the boot sector and $MFT");
     add_target(i);

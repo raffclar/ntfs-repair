@@ -129,7 +129,9 @@ Status durable_create(const std::filesystem::path& path, ByteSpan data) {
 }
 
 Status durable_patch(const std::filesystem::path& path, u64 offset, ByteSpan data) {
-    auto dev = FileDevice::open(path, OpenMode::read_write);
+    // The undo file belongs to this tool, and the lock of the target protects it. Do not refuse
+    // when its file system cannot lock files.
+    auto dev = FileDevice::open(path, OpenMode::read_write, ImageLock::optional);
     if (!dev) {
         return std::unexpected(dev.error());
     }

@@ -45,13 +45,19 @@ public:
 
 enum class OpenMode : u8 { read_only, read_write };
 
+// For a write to an image file, open() locks the file. required: refuse when the lock fails for any
+// reason. optional: refuse only when another program holds a lock; when the file system cannot
+// lock (for example NFS without lockd), continue without a lock.
+enum class ImageLock : u8 { required, optional };
+
 // An image file or a raw device. For writes, open() uses O_EXCL on a Linux block device. The
 // kernel then refuses the device while a mounted file system uses it. On Windows, open() locks
 // and dismounts a volume for writes, and fails when Windows cannot lock it. See
 // https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_lock_volume
 class FileDevice final : public Device {
 public:
-    static Result<std::unique_ptr<FileDevice>> open(const std::filesystem::path& path, OpenMode mode);
+    static Result<std::unique_ptr<FileDevice>> open(const std::filesystem::path& path, OpenMode mode,
+                                                    ImageLock lock = ImageLock::required);
     ~FileDevice() override;
 
     [[nodiscard]] u64 size() const noexcept override { return size_; }
