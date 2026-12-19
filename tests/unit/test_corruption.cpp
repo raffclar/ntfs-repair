@@ -51,7 +51,9 @@ TEST_CASE("every kind of damage is found, repaired and undone", "[corruption][sl
     for (auto name : exp->codes) {
         if (!name.empty()) {
             CAPTURE(name);
-            CHECK(before->count(*code_from_name(name)) > 0);
+            const auto code = code_from_name(name);
+            REQUIRE(code.has_value());
+            CHECK(before->count(*code) > 0);
         }
     }
     CHECK(exit_code_for_check(*before) == exp->check_exit);
