@@ -452,6 +452,31 @@ TEST_CASE("the repair keeps the attribute list of a file correct", "[hardening]"
     CHECK_FALSE((*w)->store(*rec).has_value());
 }
 
+TEST_CASE("a failed index rebuild writes nothing", "[hardening]") {
+    auto dev = volume(4096, 16ULL << 20);
+    auto ref = test::find_path(*dev, "/many");
+    REQUIRE(ref.has_value());
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    // Leave only every second cluster free, so that the new index blocks need hundreds of runs.
+    for (u64 c = 0; c < (*w)->volume().cluster_count(); c += 2) {
+        (*w)->set_cluster_bits(c, 1, true);
+    }
+    std::vector<IndexEntry> entries;
+    for (u64 i = 0; i < 6000; ++i) {
+        FileNameAttr fn;
+        fn.parent = *ref;
+        fn.name = from_utf8(std::format("F{:05}", i));
+        entries.push_back(make_file_name_entry(FileRef(100, 1), fn.serialize()));
+    }
+    const Bytes before = dev->data();
+    IndexRootHeader h;
+    h.block_size = (*w)->volume().boot().index_block_size;
+    h.clusters_per_block = 1;
+    CHECK_FALSE((*w)->rebuild_index(ref->record(), u"$I30", h, entries).has_value());
+    CHECK(dev->data() == before);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

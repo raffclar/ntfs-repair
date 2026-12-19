@@ -378,6 +378,16 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
         return std::unexpected(loaded.error());
     }
     MftRecord rec = std::move(*loaded);
+    // Nothing goes to the device before the new record is known to fit. On a failure, the
+    // cluster bitmap goes back to its old state, so the old index stays as it was.
+    const Bytes bitmap_before = cluster_bitmap_;
+    const bool dirty_before = cluster_bitmap_dirty_;
+    auto give_up = [&](Error e) -> Status {
+        cluster_bitmap_ = bitmap_before;
+        cluster_bitmap_dirty_ = dirty_before;
+        return std::unexpected(std::move(e));
+    };
+    RunList block_runs;
     std::optional<u16> inst_root;
     std::optional<u16> inst_alloc;
     std::optional<u16> inst_bitmap;
@@ -464,15 +474,11 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
             }
             auto fresh = allocate_clusters(need);
             if (!fresh) {
-                return std::unexpected(fresh.error());
+                return give_up(fresh.error());
             }
             runs = std::move(*fresh);
         }
-        for (std::size_t i = 0; i < built->blocks.size(); ++i) {
-            if (auto s = write_stream(runs, i * u64{bs}, built->blocks[i]); !s) {
-                return s;
-            }
-        }
+        block_runs = runs;
         Attribute alloc;
         alloc.type = AttrType::index_allocation;
         alloc.name = std::u16string(name);
@@ -506,6 +512,17 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
     rec.attrs = std::move(keep);
     if (name == u"$I30") {
         rec.flags |= record_flags::directory;
+    }
+    if (auto s = check_attribute_set(rec); !s) {
+        return give_up(s.error());
+    }
+    if (auto raw = serialize_record(rec, rs); !raw) {
+        return give_up(raw.error());
+    }
+    for (std::size_t i = 0; built && i < built->blocks.size(); ++i) {
+        if (auto s = write_stream(block_runs, i * u64{bs}, built->blocks[i]); !s) {
+            return s;
+        }
     }
     return store(rec);
 }
