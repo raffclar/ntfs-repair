@@ -28,8 +28,9 @@ Result<std::vector<PartitionInfo>> no_overlap(std::vector<PartitionInfo> parts) 
 }
 
 // See the UEFI specification, chapter 5 "GUID Partition Table (GPT) Disk Layout".
-Result<std::vector<PartitionInfo>> read_gpt(Device& dev, u64 sector) {
-    auto hdr = dev.read_bytes(sector, 512);
+// header_lba is 1 for the primary header, and the last sector of the disk for the backup header.
+Result<std::vector<PartitionInfo>> read_gpt(Device& dev, u64 sector, u64 header_lba) {
+    auto hdr = dev.read_bytes(header_lba * sector, 512);
     if (!hdr || std::memcmp(hdr->data(), "EFI PART", 8) != 0) {
         return fail(Errc::corrupt, "protective MBR found but the GPT header is missing");
     }
@@ -46,8 +47,10 @@ Result<std::vector<PartitionInfo>> read_gpt(Device& dev, u64 sector) {
     const u32 count = get<u32>(*hdr, 0x50);
     const u32 esize = get<u32>(*hdr, 0x54);
     const u64 disk_sectors = dev.size() / sector;
-    if (esize < 128 || esize > 4096 || !std::has_single_bit(esize) || count == 0 || count > 1024 ||
-        entries_lba >= disk_sectors) {
+    // The specification sets no maximum count. Limit the table to 1 MiB, so that a bad count
+    // cannot cause a very large allocation.
+    if (esize < 128 || esize > 4096 || !std::has_single_bit(esize) || count == 0 ||
+        u64{count} * esize > (u64{1} << 20) || entries_lba >= disk_sectors) {
         return fail(Errc::corrupt, "GPT header has invalid partition entry fields");
     }
     auto table = dev.read_bytes(entries_lba * sector, static_cast<std::size_t>(count) * esize);
@@ -93,37 +96,55 @@ Result<std::vector<PartitionInfo>> list_partitions(Device& dev) {
     if (std::memcmp(s0->data() + 3, "NTFS    ", 8) == 0 || get<u16>(*s0, 510) != 0xAA55) {
         return out;
     }
-    const u64 sector = dev.sector_size();
     bool gpt = false;
-    for (unsigned i = 0; i < 4; ++i) {
-        const std::size_t e = 0x1BE + i * 16U;
-        const u8 type = get<u8>(*s0, e + 4);
-        const u64 start = get<u32>(*s0, e + 8);
-        const u64 count = get<u32>(*s0, e + 12);
-        if (type == 0xEE) {
-            gpt = true;
-            break;
+    auto mbr_entries = [&](u64 sector) {
+        std::vector<PartitionInfo> found;
+        for (unsigned i = 0; i < 4; ++i) {
+            const std::size_t e = 0x1BE + i * 16U;
+            const u8 type = get<u8>(*s0, e + 4);
+            const u64 start = get<u32>(*s0, e + 8);
+            const u64 count = get<u32>(*s0, e + 12);
+            if (type == 0xEE) {
+                gpt = true;
+                break;
+            }
+            if (type == 0 || count == 0) {
+                continue;
+            }
+            PartitionInfo p{i + 1, start * sector, count * sector, "mbr", false};
+            if (p.offset + p.size <= dev.size()) {
+                p.has_ntfs_signature = ntfs_at(dev, p.offset);
+                found.push_back(p);
+            }
         }
-        if (type == 0 || count == 0) {
-            continue;
-        }
-        PartitionInfo p{i + 1, start * sector, count * sector, "mbr", false};
-        if (p.offset + p.size <= dev.size()) {
-            p.has_ntfs_signature = ntfs_at(dev, p.offset);
-            out.push_back(p);
-        }
-    }
+        return found;
+    };
+    // An image file reports 512-byte sectors, but a 4Kn disk image uses 4096. Use the other size
+    // only when it finds NTFS and the reported size does not.
+    const u64 other = dev.sector_size() == 512 ? 4096 : 512;
+    out = mbr_entries(dev.sector_size());
     if (!gpt) {
+        auto has_ntfs = [](const std::vector<PartitionInfo>& v) {
+            return std::ranges::any_of(v, [](const PartitionInfo& p) { return p.has_ntfs_signature; });
+        };
+        if (!has_ntfs(out)) {
+            if (auto alt = mbr_entries(other); has_ntfs(alt)) {
+                out = std::move(alt);
+            }
+        }
         return no_overlap(std::move(out));
     }
-    // An image file reports 512-byte sectors, but a 4Kn disk image has its GPT at 4096.
-    const u64 other = dev.sector_size() == 512 ? 4096 : 512;
-    auto first = read_gpt(dev, dev.sector_size());
+    // Try the primary header, then the backup header in the last sector, at both sector sizes.
+    auto first = read_gpt(dev, dev.sector_size(), 1);
     if (first) {
         return first;
     }
-    if (auto second = read_gpt(dev, other); second) {
-        return second;
+    for (u64 s : {other, u64{dev.sector_size()}}) {
+        for (u64 lba : {u64{1}, dev.size() / s - 1}) {
+            if (auto next = read_gpt(dev, s, lba); next) {
+                return next;
+            }
+        }
     }
     return first;
 }

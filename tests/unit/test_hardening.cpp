@@ -946,6 +946,40 @@ TEST_CASE("a later piece of an attribute with no runs is found", "[hardening]") 
     CHECK(std::ranges::any_of(p->findings, [](const Finding& f) { return f.code == Code::attr_runlist_invalid; }));
 }
 
+TEST_CASE("the GPT reader uses the backup header when the primary is bad", "[hardening]") {
+    auto disk = gpt_disk(512);
+    const u64 last = disk->size() - 512;
+    auto primary = disk->read_bytes(512, 512);
+    REQUIRE(primary.has_value());
+    REQUIRE(disk->write(last, *primary).has_value());
+    REQUIRE(disk->write(512 + 0x50, Bytes{std::byte{1}}).has_value());
+    auto p = list_partitions(*disk);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 1);
+    // A table of 2048 entries of 128 bytes (256 KiB) is allowed.
+    auto many = gpt_disk(512, 128, 2048);
+    CHECK(list_partitions(*many).has_value());
+}
+
+TEST_CASE("an MBR on a 4Kn disk image is read with 4096-byte sectors", "[hardening]") {
+    MemoryDevice disk(4ULL << 20);
+    Bytes mbr(512);
+    put<u8>(mbr, 0x1BE + 4, 0x07);
+    put<u32>(mbr, 0x1BE + 8, 256);  // 1 MiB in 4096-byte sectors
+    put<u32>(mbr, 0x1BE + 12, 512); // 2 MiB
+    put<u16>(mbr, 510, 0xAA55);
+    REQUIRE(disk.write(0, mbr).has_value());
+    Bytes boot(512);
+    std::memcpy(boot.data() + 3, "NTFS    ", 8);
+    put<u16>(boot, 510, 0xAA55);
+    REQUIRE(disk.write(1ULL << 20, boot).has_value());
+    auto p = list_partitions(disk);
+    REQUIRE(p.has_value());
+    REQUIRE(p->size() == 1);
+    CHECK(p->front().offset == 1ULL << 20);
+    CHECK(p->front().has_ntfs_signature);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
