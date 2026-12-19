@@ -116,6 +116,24 @@ Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path
     }
     dev->fd_ = fd;
     dev->block_ = is_block;
+    if (!is_block && mode == OpenMode::read_write) {
+        // Lock the whole image for this session. A virtual machine (qemu) or ntfs-3g that has the
+        // image open holds such a lock, and then the repair must not write.
+        struct flock lk{};
+        lk.l_type = F_WRLCK;
+        lk.l_whence = SEEK_SET;
+#ifdef F_OFD_SETLK
+        const int cmd = F_OFD_SETLK;
+#else
+        const int cmd = F_SETLK;
+#endif
+        if (::fcntl(fd, cmd, &lk) != 0) {
+            const int e = errno;
+            return failf(e == EAGAIN || e == EACCES ? Errc::busy : Errc::io,
+                         "cannot lock {}: {}. Another program (for example a virtual machine) uses it", path.string(),
+                         errno_text(e));
+        }
+    }
     if (is_block) {
 #ifdef __linux__
         u64 bytes = 0;
@@ -463,6 +481,7 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
         return false;
     }
     std::vector<dev_t> devices;
+    std::vector<std::string> loop_users; // the loop devices on the image file
     if (S_ISBLK(target.st_mode)) {
         devices.push_back(target.st_rdev);
         std::error_code ec;
@@ -486,6 +505,7 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
             struct stat bst{};
             if (::stat(backing.c_str(), &bst) == 0 && bst.st_dev == target.st_dev && bst.st_ino == target.st_ino) {
                 add_with_partitions(e.path(), devices);
+                loop_users.push_back(name);
             }
         }
     }
@@ -505,7 +525,7 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
             }
         }
     }
-    if (devices.empty()) {
+    if (devices.empty() && !S_ISREG(target.st_mode)) {
         return false;
     }
     std::ifstream mi("/proc/self/mountinfo");
@@ -519,6 +539,22 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
         std::string root;
         std::string mnt;
         ss >> id >> parent >> majmin >> root >> mnt;
+        // After the optional fields and " - " come the file system type and the source. A FUSE
+        // mount of the image itself (ntfs-3g) has the image as its source.
+        if (const auto dash = line.find(" - "); dash != std::string::npos) {
+            std::istringstream tail(line.substr(dash + 3));
+            std::string fstype;
+            std::string source;
+            tail >> fstype >> source;
+            struct stat sst{};
+            if (source.starts_with('/') && ::stat(source.c_str(), &sst) == 0 && sst.st_dev == target.st_dev &&
+                sst.st_ino == target.st_ino && S_ISREG(sst.st_mode)) {
+                if (where != nullptr) {
+                    *where = mnt;
+                }
+                return true;
+            }
+        }
         unsigned maj = 0;
         unsigned min = 0;
         if (std::sscanf(majmin.c_str(), "%u:%u", &maj, &min) != 2) {
@@ -532,6 +568,15 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
                 return true;
             }
         }
+    }
+    // A loop device on the image can be mounted in another mount namespace (for example in a
+    // container), where this process cannot see the mount. So a loop device on the image is
+    // enough to refuse.
+    if (!loop_users.empty()) {
+        if (where != nullptr) {
+            *where = std::format("/dev/{} (a loop device uses the image)", loop_users.front());
+        }
+        return true;
     }
     return false;
 #else

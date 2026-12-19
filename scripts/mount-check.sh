@@ -2,7 +2,8 @@
 # Checks that a repair refuses a volume that is mounted. The script puts an NTFS volume in an
 # MBR disk image, attaches the image to a loop device with its partitions, and mounts the
 # partition. Then a repair of the loop device, of the partition and of the image file must stop
-# with "is mounted". After the unmount, the same repair must start.
+# with "is mounted". After the unmount, the same repair must start. An image file with a loop
+# device, and an image file that ntfs-3g mounts directly, must also stop the repair.
 # It needs root (sudo) for losetup and mount. Use it only on a CI runner or a test machine.
 # Usage: scripts/mount-check.sh <build dir>
 set -euo pipefail
@@ -45,11 +46,14 @@ failures=0
 # The repair must exit 3 and name the mount, so that the refusal is the mount check and not an
 # open that failed for another reason (for example O_EXCL).
 expect_refused() {
-    local what=$1
-    shift
+    expect_refused_with "is mounted at $mnt" "$@"
+}
+expect_refused_with() {
+    local text=$1 what=$2
+    shift 2
     local status=0
     sudo "$chkdsk" repair --yes --no-progress --undo-file "$work/u-$RANDOM.undo" "$@" >"$work/out" 2>&1 || status=$?
-    if [[ $status == 3 ]] && grep -q "is mounted at $mnt" "$work/out"; then
+    if [[ $status == 3 ]] && grep -qF "$text" "$work/out"; then
         echo "ok    $what"
     else
         echo "FAIL  $what (exit $status)"
@@ -96,5 +100,17 @@ if grep -q "is mounted" "$work/out" || ((status > 2)); then
 else
     echo "ok    the unmounted partition is repaired (exit $status)"
 fi
+
+# A loop device on the image can be mounted in another mount namespace. So the loop device alone
+# stops a repair of the image file.
+expect_refused_with "a loop device uses the image" "the image file with a loop device and no mount" "$disk"
+sudo losetup -d "$loop"
+loop=""
+
+# ntfs-3g can mount the image file itself (FUSE, with no loop device). The source of the mount
+# is the image, so the repair must stop.
+sudo mount -t ntfs-3g -o ro "$work/vol.img" "$mnt"
+expect_refused "the image file that ntfs-3g mounts directly" "$work/vol.img"
+sudo umount "$mnt"
 
 [[ $failures == 0 ]] || { echo "$failures mount check(s) failed"; exit 1; }

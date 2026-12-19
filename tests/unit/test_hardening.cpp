@@ -15,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <fstream>
 
 using namespace ntfs;
 
@@ -1218,6 +1219,28 @@ TEST_CASE("a file that shares clusters with $MFTMirr keeps its data", "[hardenin
     // The file got its own copy before the mirror was written.
     CHECK(*d == data);
 }
+
+#ifndef _WIN32
+TEST_CASE("a second write open of an image file is refused", "[hardening]") {
+    const auto path = test::temp_path("lock.img");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << std::string(4096, '\0');
+    }
+    {
+        auto a = FileDevice::open(path, OpenMode::read_write);
+        REQUIRE(a.has_value());
+        auto b = FileDevice::open(path, OpenMode::read_write);
+        REQUIRE_FALSE(b.has_value());
+        CHECK(b.error().code == Errc::busy);
+        // A read-only open (check, --dry-run) still works.
+        CHECK(FileDevice::open(path, OpenMode::read_only).has_value());
+    }
+    // The lock goes away with the device.
+    CHECK(FileDevice::open(path, OpenMode::read_write).has_value());
+    std::filesystem::remove(path);
+}
+#endif
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);

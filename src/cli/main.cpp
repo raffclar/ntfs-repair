@@ -297,6 +297,12 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
         in.exit_code = exit_code_for_check(r->before);
         return emit(in, out);
     }
+    // The confirmation can wait for a long time. Look for a mount again just before the write.
+    if (is_mounted(t.path, &where)) {
+        std::println(stderr, "error: {} was mounted at {} during the repair. Nothing was written.", t.path, where);
+        in.exit_code = exit_code::errors;
+        return emit(in, out);
+    }
     if (auto s = commit_changes(*o->dev, *changes, ro.undo_file, r->before.volume.serial); !s) {
         return fail_with(s.error());
     }
@@ -343,6 +349,11 @@ int cmd_undo(const TargetOptions& t, const std::string& undo_file, bool force, b
     auto o = open_target(t, OpenMode::read_write, false);
     if (!o) {
         return fail_with(o.error());
+    }
+    // The confirmation can wait for a long time. Look for a mount again just before the write.
+    if (is_mounted(t.path, &where)) {
+        std::println(stderr, "error: {} is mounted at {}. Unmount it first.", t.path, where);
+        return exit_code::errors;
     }
     // The undo file is for one volume. Both boot sectors can change in a repair, so either one
     // can hold the serial number.
