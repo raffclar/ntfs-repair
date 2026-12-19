@@ -108,6 +108,8 @@ Other options:
   default security because its security descriptor is lost.
   The report lists what the repair deletes, so run `repair --dry-run` first and read it.
 - `--reapply` (undo): apply an undo file that was applied already.
+- `--no-lock` (repair, undo): write to an image file on a file system that cannot lock files (for
+  example NFS without lockd). The tool then cannot see if another program uses the image.
 - `--force` (undo): restore even when the volume changed after the repair, or when its serial number or
   size is not the one in the undo file; this will undoubtedly cause corrupted data
   if you have written to the same files that the undo changes.
@@ -148,6 +150,9 @@ counts, instance tags, security ids, both bitmaps, `$MFTMirr` and the boot secto
 1. The tool will ensure the volume is unmounted. On Linux it refuses a mounted volume (it
    reads `/proc/self/mountinfo`, loop devices and partitions included) and opens block devices with `O_EXCL`.
    On Windows it locks and dismounts the volume ([FSCTL_LOCK_VOLUME](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_lock_volume)).
+   For an image file on Linux, it takes an `fcntl` lock and a `flock` lock, and refuses when another
+   program holds one. On Windows, an image file gets no lock and no mount check, so make sure that
+   no other program (for example a virtual machine) uses it.
 2. It checks the volume.
 3. It repairs a copy-on-write overlay in memory, and checks the overlay again after each pass
    (at most four passes, and it stops when a pass makes no progress).
