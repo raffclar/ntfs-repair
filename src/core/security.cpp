@@ -110,6 +110,12 @@ SdsScan scan_sds(ByteSpan sds) {
             pos = (pos / sds_block_size + 1) * sds_block_size;
             continue;
         }
+        // A header never crosses into the mirror block. Less than a header to the block end is
+        // free space.
+        if (const u64 end = (pos / sds_block_size + 1) * sds_block_size; pos + 20 > end) {
+            pos = end;
+            continue;
+        }
         SdsEntry e;
         e.hash = get<u32>(sds, pos);
         e.security_id = get<u32>(sds, pos + 4);

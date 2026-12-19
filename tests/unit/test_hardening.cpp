@@ -1408,6 +1408,27 @@ TEST_CASE("normalizing a runlist with a huge length does not overflow", "[harden
     CHECK(runs.size() == 2);
 }
 
+TEST_CASE("an $SDS entry that ends 16 bytes before the block end is valid", "[hardening]") {
+    // One entry fills the block up to 16 bytes before its end. The bytes after it are not zero,
+    // and the mirror block starts with data that is not a header.
+    Bytes sds(2 * sds_block_size, std::byte{0});
+    const u32 length = static_cast<u32>(sds_block_size - 16);
+    SdsEntry e;
+    e.security_id = 0x100;
+    e.offset = 0;
+    e.length = length;
+    const auto hdr = sds_header_bytes(e);
+    std::ranges::copy(hdr, sds.begin());
+    std::fill(sds.begin() + length, sds.begin() + sds_block_size, std::byte{0xAB});
+    std::copy(sds.begin(), sds.begin() + length, sds.begin() + sds_block_size);
+    auto scan = scan_sds(sds);
+    REQUIRE(scan.entries.size() == 1);
+    for (const auto& p : scan.problems) {
+        UNSCOPED_INFO(p);
+    }
+    CHECK(scan.problems.empty());
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
