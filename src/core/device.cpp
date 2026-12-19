@@ -427,6 +427,31 @@ Result<std::vector<OverlayDevice::Extent>> OverlayDevice::changes() const {
     return out;
 }
 
+#ifdef __linux__
+namespace {
+// Adds the device of a /sys/block entry and the devices of its partitions (for example
+// /sys/block/loop0/loop0p1), because a mount can use a partition of the target.
+void add_with_partitions(const std::filesystem::path& sys, std::vector<dev_t>& out) {
+    auto read_dev = [&](const std::filesystem::path& p) {
+        std::ifstream df(p / "dev");
+        unsigned maj = 0;
+        unsigned min = 0;
+        char colon = 0;
+        if (df >> maj >> colon >> min) {
+            out.push_back(makedev(maj, min));
+        }
+    };
+    read_dev(sys);
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(sys, ec)) {
+        if (std::filesystem::exists(e.path() / "partition", ec)) {
+            read_dev(e.path());
+        }
+    }
+}
+} // namespace
+#endif
+
 bool is_mounted(const std::filesystem::path& path, std::string* where) {
 #ifdef __linux__
     struct stat target{};
@@ -436,6 +461,12 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
     std::vector<dev_t> devices;
     if (S_ISBLK(target.st_mode)) {
         devices.push_back(target.st_rdev);
+        std::error_code ec;
+        const std::filesystem::path sys =
+            std::format("/sys/dev/block/{}:{}", major(target.st_rdev), minor(target.st_rdev));
+        if (!std::filesystem::exists(sys / "partition", ec)) {
+            add_with_partitions(std::filesystem::canonical(sys, ec), devices);
+        }
     } else if (S_ISREG(target.st_mode)) {
         std::error_code ec;
         for (const auto& e : std::filesystem::directory_iterator("/sys/block", ec)) {
@@ -450,13 +481,7 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
             }
             struct stat bst{};
             if (::stat(backing.c_str(), &bst) == 0 && bst.st_dev == target.st_dev && bst.st_ino == target.st_ino) {
-                std::ifstream df(e.path() / "dev");
-                unsigned maj = 0;
-                unsigned min = 0;
-                char colon = 0;
-                if (df >> maj >> colon >> min) {
-                    devices.push_back(makedev(maj, min));
-                }
+                add_with_partitions(e.path(), devices);
             }
         }
     }
