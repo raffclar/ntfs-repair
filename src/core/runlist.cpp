@@ -2,6 +2,8 @@
 // Copyright (c) 2026 raffclar
 #include "ntfs/runlist.hpp"
 
+#include <algorithm>
+#include <iterator>
 #include <limits>
 #include <optional>
 
@@ -115,20 +117,29 @@ u64 runlist_clusters(std::span<const Run> runs) noexcept {
     return n;
 }
 
-std::optional<i64> runlist_lookup(std::span<const Run> runs, u64 vcn) noexcept {
-    for (const auto& r : runs) {
-        if (vcn >= r.vcn && vcn - r.vcn < r.length) {
-            if (r.sparse()) {
-                return -1;
-            }
-            const u64 delta = vcn - r.vcn;
-            if (r.lcn < 0 || delta > static_cast<u64>(std::numeric_limits<i64>::max() - r.lcn)) {
-                return std::nullopt;
-            }
-            return r.lcn + static_cast<i64>(delta);
-        }
+const Run* runlist_find(std::span<const Run> runs, u64 vcn) noexcept {
+    // The first run that starts after vcn. The run before it is the only one that can hold vcn.
+    auto it = std::ranges::upper_bound(runs, vcn, {}, &Run::vcn);
+    if (it == runs.begin()) {
+        return nullptr;
     }
-    return std::nullopt;
+    const Run& r = *std::prev(it);
+    return vcn - r.vcn < r.length ? &r : nullptr;
+}
+
+std::optional<i64> runlist_lookup(std::span<const Run> runs, u64 vcn) noexcept {
+    const Run* r = runlist_find(runs, vcn);
+    if (r == nullptr) {
+        return std::nullopt;
+    }
+    if (r->sparse()) {
+        return -1;
+    }
+    const u64 delta = vcn - r->vcn;
+    if (r->lcn < 0 || delta > static_cast<u64>(std::numeric_limits<i64>::max() - r->lcn)) {
+        return std::nullopt;
+    }
+    return r->lcn + static_cast<i64>(delta);
 }
 
 void runlist_normalize(RunList& runs) {

@@ -1301,6 +1301,67 @@ TEST_CASE("a crafted $MFT size and boot sector cannot make the record count larg
     CHECK(r.has_value());
 }
 
+TEST_CASE("an attribute piece must come from a real extension record", "[hardening]") {
+    // 0: a valid split. 1: a wrong sequence number in the list. 2: an extension record that is not
+    // in use. 3: the list names the piece twice. 4: the piece ends before it starts.
+    const int variant = GENERATE(0, 1, 2, 3, 4);
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(ref->record());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        const u64 k = 10;
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        MftRecord ext;
+        ext.number = er->record();
+        ext.sequence = er->sequence();
+        ext.flags = variant == 2 ? u16{0} : record_flags::in_use;
+        ext.base = base->ref();
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = variant == 4 ? k - 1 : all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        tail.instance = ext.next_instance++;
+        ext.attrs.push_back(tail);
+        d->runs = {Run{0, all.lcn, k}};
+        d->highest_vcn = k - 1;
+        std::vector<AttrListEntry> list;
+        for (const auto& a : base->attrs) {
+            list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
+        }
+        const FileRef listed(ext.number, static_cast<u16>(variant == 1 ? ext.sequence + 1 : ext.sequence));
+        list.push_back({AttrType::data, 0, k, listed, tail.instance, {}});
+        if (variant == 3) {
+            list.push_back({AttrType::data, 0, k, listed, tail.instance, {}});
+        }
+        std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+            return a.type != b.type ? a.type < b.type : a.lowest_vcn < b.lowest_vcn;
+        });
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = serialize_attribute_list(list);
+        al.instance = base->next_instance++;
+        base->attrs.push_back(al);
+        std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(ext).has_value());
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto base = (*vol)->read_record(ref->record());
+    REQUIRE(base.has_value());
+    auto view = (*vol)->attribute(base->record, AttrType::data);
+    CHECK(view.has_value() == (variant == 0));
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

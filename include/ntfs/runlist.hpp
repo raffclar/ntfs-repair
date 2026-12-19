@@ -32,6 +32,9 @@ using RunList = std::vector<Run>;
 
 // Gives the LCN of a VCN: -1 in a sparse run, nullopt when no run contains the VCN.
 [[nodiscard]] std::optional<i64> runlist_lookup(std::span<const Run> runs, u64 vcn) noexcept;
+// The run that holds vcn, or nullptr. The runs must be in VCN order (as the decoder and the
+// attribute views give them). The search is binary, so a long runlist stays fast.
+[[nodiscard]] const Run* runlist_find(std::span<const Run> runs, u64 vcn) noexcept;
 
 // Joins adjacent runs that are also contiguous on the disk.
 void runlist_normalize(RunList& runs);

@@ -6,6 +6,7 @@
 #include "ntfs/record.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace ntfs {
 
@@ -224,13 +225,7 @@ Result<Bytes> Volume::read_runs(std::span<const Run> runs, u64 off, std::size_t 
         const u64 pos = off + done;
         const u64 vcn = pos / cs;
         const u64 in_cluster = pos % cs;
-        const Run* run = nullptr;
-        for (const auto& r : runs) {
-            if (vcn >= r.vcn && vcn - r.vcn < r.length) {
-                run = &r;
-                break;
-            }
-        }
+        const Run* run = runlist_find(runs, vcn);
         if (run == nullptr || run->sparse()) {
             // Fill with zeros to the next cluster boundary, or to the next run.
             const std::size_t n = std::min<std::size_t>(len - done, static_cast<std::size_t>(cs - in_cluster));
@@ -263,6 +258,9 @@ Result<Volume::RunPosition> Volume::map_run(const Run& r, u64 vcn, u64 in_cluste
                        (r.vcn + r.length - vcn) * cs - in_cluster};
 }
 
+// More runs than any real attribute has. A 16 MiB attribute list of pieces can name millions.
+constexpr std::size_t max_attribute_runs = std::size_t{1} << 22;
+
 Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type, std::u16string_view name) {
     AttrView view;
     std::vector<Attribute> extents;
@@ -286,17 +284,27 @@ Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type,
         if (!entries) {
             return std::unexpected(entries.error());
         }
+        std::set<std::pair<u64, u16>> seen;
         for (const auto& e : *entries) {
             if (e.type != type || e.name != name || e.ref.record() == base.number) {
                 continue;
+            }
+            // A crafted list can name the same piece many times, which costs memory and time.
+            if (!seen.emplace(e.ref.record(), e.instance).second) {
+                return failf(Errc::corrupt, "the attribute list of record {} names piece {} of record {} twice",
+                             base.number, e.instance, e.ref.record());
             }
             auto rec = read_record(e.ref.record());
             if (!rec) {
                 return failf(Errc::corrupt, "extension record {} of record {} is unreadable: {}", e.ref.record(),
                              base.number, rec.error().message);
             }
-            if (rec->record.base.record() != base.number) {
-                return failf(Errc::corrupt, "extension record {} does not belong to record {}", e.ref.record(),
+            // The record must be an extension record of this file, in use, with the sequence
+            // number in the list. A base record has the base reference 0, which also is the
+            // number of $MFT, so a base record must never pass as an extension of $MFT.
+            const auto& x = rec->record;
+            if (x.is_base() || !x.in_use() || x.base.record() != base.number || x.sequence != e.ref.sequence()) {
+                return failf(Errc::corrupt, "record {} is not an extension record of record {}", e.ref.record(),
                              base.number);
             }
             bool found = false;
@@ -323,6 +331,14 @@ Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type,
         for (const auto& e : extents) {
             if (e.resident) {
                 return fail(Errc::corrupt, "attribute mixes resident and non-resident extents");
+            }
+            if (e.highest_vcn < e.lowest_vcn) {
+                return failf(Errc::corrupt, "a {} extent of record {} ends before it starts", attr_type_name(type),
+                             base.number);
+            }
+            if (view.runs.size() + e.runs.size() > max_attribute_runs) {
+                return failf(Errc::corrupt, "{} of record {} has more than {} runs", attr_type_name(type), base.number,
+                             max_attribute_runs);
             }
             view.runs.insert(view.runs.end(), e.runs.begin(), e.runs.end());
         }
