@@ -467,7 +467,8 @@ u64 Volume::limit_mft_records() {
 Status Volume::load_upcase() {
     auto rec = read_record(sysfile::upcase);
     if (rec && rec->record.in_use()) {
-        if (auto data = read_attribute(rec->record, AttrType::data); data) {
+        // $UpCase has a fixed size. Do not read more (a crafted size can ask for 256 MiB).
+        if (auto data = read_attribute(rec->record, AttrType::data, {}, Upcase::byte_size); data) {
             if (auto u = Upcase::from_bytes(*data); u) {
                 upcase_ = std::move(*u);
                 upcase_ok_ = true;

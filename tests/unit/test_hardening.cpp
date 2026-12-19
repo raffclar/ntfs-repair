@@ -1390,6 +1390,24 @@ TEST_CASE("a reset security id is counted as data loss", "[hardening]") {
     CHECK(describe(r->data_loss).find("default security") != std::string::npos);
 }
 
+TEST_CASE("boot sectors with 256-byte sectors or records are refused", "[hardening]") {
+    auto dev = volume();
+    Bytes s(dev->data().begin(), dev->data().begin() + 512);
+    REQUIRE(parse_boot_sector(s).has_value());
+    Bytes small = s;
+    put<u16>(small, 0x0B, 256);
+    CHECK_FALSE(parse_boot_sector(small).has_value());
+    Bytes rec = s;
+    put<u8>(rec, 0x40, static_cast<u8>(-8)); // 2^8 = 256-byte records
+    CHECK_FALSE(parse_boot_sector(rec).has_value());
+}
+
+TEST_CASE("normalizing a runlist with a huge length does not overflow", "[hardening]") {
+    RunList runs{Run{0, i64{1} << 62, u64{1} << 62}, Run{u64{1} << 62, 5, 1}};
+    runlist_normalize(runs);
+    CHECK(runs.size() == 2);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

@@ -43,7 +43,9 @@ Result<BootSector> parse_boot_sector(ByteSpan s, std::vector<BootProblem>* probl
     }
     BootSector bs;
     bs.bytes_per_sector = get<u16>(s, 0x0B);
-    if (bs.bytes_per_sector < 256 || bs.bytes_per_sector > 4096 || !std::has_single_bit(bs.bytes_per_sector)) {
+    // The update sequence of records and index blocks protects 512-byte strides, so a smaller
+    // sector, record or index block cannot work.
+    if (bs.bytes_per_sector < 512 || bs.bytes_per_sector > 4096 || !std::has_single_bit(bs.bytes_per_sector)) {
         return failf(Errc::corrupt, "invalid bytes per sector {}", bs.bytes_per_sector);
     }
     bs.raw_sectors_per_cluster = get<u8>(s, 0x0D);
@@ -99,12 +101,12 @@ Result<BootSector> parse_boot_sector(ByteSpan s, std::vector<BootProblem>* probl
         return failf(Errc::corrupt, "$MFTMirr location (cluster {}) is outside the volume", bs.mftmirr_lcn);
     }
     auto rec = decode_cluster_count(bs.raw_clusters_per_mft_record, bs.cluster_size);
-    if (!rec || *rec < 256 || *rec > 65536 || !std::has_single_bit(*rec) || *rec < bs.bytes_per_sector) {
+    if (!rec || *rec < 512 || *rec > 65536 || !std::has_single_bit(*rec) || *rec < bs.bytes_per_sector) {
         return failf(Errc::corrupt, "invalid MFT record size (raw value {})", bs.raw_clusters_per_mft_record);
     }
     bs.mft_record_size = *rec;
     auto idx = decode_cluster_count(bs.raw_clusters_per_index_block, bs.cluster_size);
-    if (!idx || *idx < 256 || *idx > 65536 || !std::has_single_bit(*idx)) {
+    if (!idx || *idx < 512 || *idx > 65536 || !std::has_single_bit(*idx)) {
         return failf(Errc::corrupt, "invalid index block size (raw value {})", bs.raw_clusters_per_index_block);
     }
     bs.index_block_size = *idx;

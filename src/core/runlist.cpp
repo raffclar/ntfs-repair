@@ -148,7 +148,9 @@ void runlist_normalize(RunList& runs) {
         if (!out.empty()) {
             auto& b = out.back();
             const bool both_sparse = b.sparse() && r.sparse();
-            const bool contiguous = !b.sparse() && !r.sparse() && b.lcn + static_cast<i64>(b.length) == r.lcn;
+            // Unsigned arithmetic: a crafted length cannot overflow a signed value.
+            const bool contiguous = !b.sparse() && !r.sparse() && b.lcn >= 0 && r.lcn >= 0 &&
+                                    static_cast<u64>(b.lcn) + b.length == static_cast<u64>(r.lcn);
             if (b.vcn + b.length == r.vcn && (both_sparse || contiguous)) {
                 b.length += r.length;
                 continue;
