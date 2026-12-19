@@ -38,7 +38,9 @@ Status durable_create(const std::filesystem::path& path, ByteSpan data) {
     HANDLE h =
         CreateFileW(path.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        return failf(Errc::io, "cannot create undo file {} (Windows error {}); it must not exist already",
+        return failf(Errc::io,
+                     "cannot create undo file {} (Windows error {}). The file must not exist. If an earlier repair "
+                     "stopped before it wrote to the device, delete the file, or give --undo-file another path.",
                      path.string(), GetLastError());
     }
     std::size_t done = 0;
@@ -59,8 +61,10 @@ Status durable_create(const std::filesystem::path& path, ByteSpan data) {
 #else
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) {
-        return failf(Errc::io, "cannot create undo file {} ({}); it must not exist already", path.string(),
-                     std::system_category().message(errno));
+        return failf(Errc::io,
+                     "cannot create undo file {} ({}). The file must not exist. If an earlier repair stopped before it "
+                     "wrote to the device, delete the file, or give --undo-file another path.",
+                     path.string(), std::system_category().message(errno));
     }
     std::size_t done = 0;
     while (done < data.size()) {
@@ -216,6 +220,9 @@ Status commit_changes(Device& target, std::span<const OverlayDevice::Extent> cha
     put<u64>(file, 40, filetime_now());
     put<u64>(file, 48, changes.size());
     for (const auto& c : changes) {
+        if (c.data.size() > std::numeric_limits<u32>::max()) {
+            return fail(Errc::unsupported, "a changed range is larger than 4 GiB, which the undo file cannot hold");
+        }
         auto old = target.read_bytes(c.offset, c.data.size());
         if (!old) {
             return std::unexpected(old.error());

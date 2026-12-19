@@ -344,6 +344,21 @@ int cmd_undo(const TargetOptions& t, const std::string& undo_file, bool force, b
     if (!o) {
         return fail_with(o.error());
     }
+    // The undo file is for one volume. Both boot sectors can change in a repair, so either one
+    // can hold the serial number.
+    if (auto s = read_boot_sectors(*o->dev); s && !force) {
+        auto serial_of = [](const Bytes& b) {
+            auto bs = parse_boot_sector(b);
+            return bs ? std::optional<u64>(bs->serial) : std::nullopt;
+        };
+        if (serial_of(s->primary) != info->serial && serial_of(s->backup) != info->serial) {
+            std::println(stderr,
+                         "error: the undo file is for the volume with serial number {:016X}, which this is not (use "
+                         "--force to restore it anyway).",
+                         info->serial);
+            return exit_code::errors;
+        }
+    }
     auto r = apply_undo(*o->dev, undo_file, force);
     if (!r) {
         return fail_with(r.error());
