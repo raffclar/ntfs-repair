@@ -77,7 +77,9 @@ nlohmann::json finding_json(const Finding& f) {
                      {"severity", severity_name(f.severity)},
                      {"stage", static_cast<int>(f.stage)},
                      {"message", f.message},
-                     {"repairable", f.repairable}};
+                     {"repairable", f.repairable},
+                     {"arg0", f.arg0},
+                     {"arg1", f.arg1}};
     j["record"] = f.record ? nlohmann::json(*f.record) : nlohmann::json(nullptr);
     return j;
 }

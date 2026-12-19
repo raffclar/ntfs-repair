@@ -21,6 +21,9 @@ All notable changes to this project are in this file. The format follows
 
 ### Changed
 
+- The JSON report gives `arg0` and `arg1` for each finding (for example the cross-linked cluster
+  and its first owner), so that a script does not have to read the message.
+
 - A repair is refused when it leaves a problem that the volume did not have, more of a problem,
   or a worse one. `--force` overrides this. A failed check after the write returns exit code 3.
 - A `--report` file that cannot be written returns exit code 3.
