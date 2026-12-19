@@ -259,6 +259,8 @@ jobs:
           cmake --build --preset gcc-release
       - name: ntfs-3g reads every base and every repaired case
         run: scripts/ntfs3g-interop.sh build/gcc-release
+      - name: A repair refuses a mounted volume (loop device, partition and image file)
+        run: scripts/mount-check.sh build/gcc-release
       - name: Fresh mkntfs volumes check clean
         run: |
           mkdir -p "$RUNNER_TEMP/fx"
