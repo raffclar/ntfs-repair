@@ -426,6 +426,32 @@ TEST_CASE("attributes in extension records are found", "[hardening]") {
     CHECK(r->findings.empty());
 }
 
+TEST_CASE("the repair keeps the attribute list of a file correct", "[hardening]") {
+    auto dev = volume();
+    move_to_extension(*dev, "/docs/big.bin", AttrType::file_name);
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        auto rec = (*w)->load(ref->record());
+        rec->link_count = 5;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    // Before the fix, the repair counted only the names in the base record (none), so the link
+    // count stayed wrong.
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto vol = Volume::open(*dev);
+    CHECK((*vol)->read_record(ref->record())->record.link_count == 1);
+    // A change to the attribute set of such a file is refused, so that the list stays correct.
+    auto w = VolumeWriter::open(*dev);
+    auto rec = (*w)->load(ref->record());
+    std::erase_if(rec->attrs, [](const Attribute& a) { return a.type == AttrType::data; });
+    CHECK_FALSE((*w)->store(*rec).has_value());
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

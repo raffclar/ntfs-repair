@@ -64,6 +64,7 @@ public:
 private:
     explicit VolumeWriter(Device& dev) : dev_(dev) {}
     Status load_bitmaps();
+    Status check_attribute_set(const MftRecord& rec);
 
     Device& dev_;
     std::unique_ptr<Volume> vol_;

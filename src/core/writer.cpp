@@ -5,6 +5,7 @@
 #include "ntfs/fixup.hpp"
 
 #include <algorithm>
+#include <tuple>
 
 namespace ntfs {
 
@@ -79,7 +80,41 @@ Status VolumeWriter::write_raw_record(u64 number, ByteSpan raw) {
     return {};
 }
 
+// The writer does not update $ATTRIBUTE_LIST. For a record that has a list on the disk, or that is
+// an extension record, refuse a change to the set of attributes: the list would point to wrong
+// or missing attributes. Changes to the values and sizes are safe.
+Status VolumeWriter::check_attribute_set(const MftRecord& rec) {
+    auto old = load(rec.number);
+    if (!old || !old->in_use()) {
+        return {};
+    }
+    if (old->is_base() && old->find(AttrType::attribute_list) == nullptr) {
+        return {};
+    }
+    using Key = std::tuple<AttrType, std::u16string, u16, u64>;
+    auto keys = [](const MftRecord& r) {
+        std::vector<Key> k;
+        for (const auto& a : r.attrs) {
+            if (a.type != AttrType::attribute_list) {
+                k.emplace_back(a.type, a.name, a.instance, a.lowest_vcn);
+            }
+        }
+        std::ranges::sort(k);
+        return k;
+    };
+    if (keys(*old) != keys(rec) ||
+        (old->find(AttrType::attribute_list) == nullptr) != (rec.find(AttrType::attribute_list) == nullptr)) {
+        return failf(Errc::unsupported,
+                     "record {} is part of a file with an attribute list, and the writer cannot update the list",
+                     rec.number);
+    }
+    return {};
+}
+
 Status VolumeWriter::store(const MftRecord& rec) {
+    if (auto s = check_attribute_set(rec); !s) {
+        return s;
+    }
     auto raw = serialize_record(rec, vol_->record_size());
     if (!raw) {
         return std::unexpected(raw.error());

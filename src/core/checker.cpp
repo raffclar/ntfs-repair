@@ -665,6 +665,15 @@ private:
             for (const auto& e : *entries) {
                 const u64 t = e.ref.record();
                 if (t == n) {
+                    const bool present = std::ranges::any_of(rec->record.attrs, [&](const Attribute& a) {
+                        return a.type == e.type && a.name == e.name && a.instance == e.instance;
+                    });
+                    if (!present) {
+                        add(Code::attr_list_entry_dangling, n,
+                            std::format("$ATTRIBUTE_LIST of record {} lists a {} attribute that the record does not "
+                                        "have",
+                                        n, attr_type_name(e.type)));
+                    }
                     continue;
                 }
                 const bool listed = std::ranges::find(f.extensions, t) != f.extensions.end();

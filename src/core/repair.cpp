@@ -360,12 +360,11 @@ private:
             rec.flags &= static_cast<u16>(~record_flags::directory);
             log(std::format("Cleared the directory flag of file {:#x} (it has no $I30 index).", n));
         }
+        // Count the names in the extension records too. The checker merged them into files_.
         u16 links = 0;
-        for (const auto& a : rec.attrs) {
-            if (a.type == AttrType::file_name) {
-                if (auto f = FileNameAttr::parse(a.value); f && f->name_space != FileNameSpace::dos) {
-                    ++links;
-                }
+        for (const auto& nl : file_info(n).names) {
+            if (nl.name_space != FileNameSpace::dos) {
+                ++links;
             }
         }
         if (rec.is_base() && links > 0 && rec.link_count != links) {
@@ -429,7 +428,8 @@ private:
 
     void refresh(u64 n, const MftRecord& rec) {
         auto& f = file_info(n);
-        f.names.clear();
+        // Keep the names that are in extension records. Only the names of rec change.
+        std::erase_if(f.names, [&](const NameLink& nl) { return nl.in_record == n; });
         f.sequence = rec.sequence;
         f.flags = rec.flags;
         f.has_i30_root = rec.find(AttrType::index_root, u"$I30") != nullptr;
