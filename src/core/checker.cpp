@@ -761,6 +761,8 @@ private:
             return f.is_base() || (files[f.base.record()].usable());
         };
         auto& st = res_.stats;
+        // The number of cross-links for which the checker looks up the first owner.
+        constexpr std::size_t max_owner_searches = 10000;
         // A runlist that cannot be decoded leaves its attribute with no runs. The clusters of
         // that attribute are not known, so they must stay in use.
         if (res_.suppressed.contains(Code::attr_runlist_invalid) ||
@@ -780,8 +782,20 @@ private:
                     continue;
                 }
                 u64 dup = 0;
-                if (set_range(words, e.lcn, e.length, &dup) != 0 && collisions.size() < 10000) {
-                    collisions.emplace_back(dup, n);
+                if (set_range(words, e.lcn, e.length, &dup) != 0) {
+                    if (collisions.size() < max_owner_searches) {
+                        collisions.emplace_back(dup, n);
+                    } else {
+                        // Past the limit, the first owner is not looked up. The finding and the
+                        // repair still include the cross-link.
+                        const bool fixable = n >= sysfile::first_user;
+                        if (fixable) {
+                            res_.model.records_cross_linked.insert(n);
+                        }
+                        add(Code::cluster_cross_linked, n,
+                            std::format("cluster {} is used by file {} and by another file (cross-linked)", dup, n),
+                            fixable, dup);
+                    }
                 }
                 switch (e.kind) {
                 case ExtentKind::data: st.file_clusters += e.length; break;
