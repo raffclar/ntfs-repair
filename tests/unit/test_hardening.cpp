@@ -1335,7 +1335,7 @@ TEST_CASE("a file that shares clusters with $MFTMirr keeps its data", "[hardenin
     CHECK(*d == data);
 }
 
-#ifndef _WIN32
+// On Linux the image lock refuses the second open. On Windows the share mode refuses it.
 TEST_CASE("a second write open of an image file is refused", "[hardening]") {
     const auto path = test::temp_path("lock.img");
     {
@@ -1355,7 +1355,6 @@ TEST_CASE("a second write open of an image file is refused", "[hardening]") {
     CHECK(FileDevice::open(path, OpenMode::read_write).has_value());
     std::filesystem::remove(path);
 }
-#endif
 
 TEST_CASE("a hibernated Windows volume is reported and not repaired", "[hardening]") {
     auto magic = GENERATE(std::string("HIBR"), std::string("hibr"), std::string("wake"));

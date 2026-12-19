@@ -55,11 +55,20 @@ Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path
     const std::wstring wpath = path.wstring();
     const bool is_raw = wpath.starts_with(L"\\\\.\\") || wpath.starts_with(L"\\\\?\\");
     const DWORD access = GENERIC_READ | (mode == OpenMode::read_write ? GENERIC_WRITE : 0);
-    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    // A volume is locked with FSCTL_LOCK_VOLUME below, and that needs FILE_SHARE_WRITE. An image
+    // file for a write is opened without FILE_SHARE_WRITE: then Windows refuses the open while
+    // another program (for example a virtual machine) has the file open for a write, and refuses
+    // such an open by another program during the repair.
+    const bool exclusive = !is_raw && mode == OpenMode::read_write;
+    const DWORD share = FILE_SHARE_READ | (exclusive ? 0 : FILE_SHARE_WRITE);
     HANDLE h = CreateFileW(wpath.c_str(), access, share, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL | (is_raw ? FILE_FLAG_NO_BUFFERING : 0), nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
+        if (e == ERROR_SHARING_VIOLATION) {
+            return failf(Errc::busy, "cannot open {}: another program (for example a virtual machine) uses it",
+                         path.string());
+        }
         return failf(e == ERROR_ACCESS_DENIED ? Errc::permission : Errc::io, "cannot open {}: Windows error {}",
                      path.string(), e);
     }
