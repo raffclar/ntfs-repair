@@ -1981,3 +1981,27 @@ TEST_CASE("a security id that $SDS holds twice uses the entry that $SII gives", 
     REQUIRE(sdh.entries.size() == 1);
     CHECK(get<u64>(sdh.entries.front().data, 8) == second.offset);
 }
+
+TEST_CASE("an image that ends inside $MFT opens with the records that it holds", "[hardening]") {
+    auto dev = volume();
+    u64 mft_lcn = 0;
+    u64 cs = 0;
+    u64 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+        rs = (*vol)->record_size();
+        REQUIRE_FALSE((*vol)->mft_runs().empty());
+        mft_lcn = static_cast<u64>((*vol)->mft_runs().front().lcn);
+        REQUIRE((*vol)->mft_runs().front().length > 8);
+    }
+    // Keep 8 clusters of the first $MFT run.
+    dev->data().resize(static_cast<std::size_t>((mft_lcn + 8) * cs));
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->mft_record_count() == 8 * cs / rs);
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->completed);
+}

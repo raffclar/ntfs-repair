@@ -426,29 +426,26 @@ Status Volume::bootstrap_mft() {
 }
 
 // The record count comes from the $DATA size, and damage can make that size very large. Use only
-// the records that the runs map. A run counts only when it is not sparse and is in the volume and
-// on the device. So a small crafted image cannot make the checker allocate memory for millions of
-// records. A crafted run cannot make the sum or the product wrap.
+// the records that the runs map, from VCN 0 up to the first VCN that cannot be read: a gap, a sparse
+// run, or a cluster that is not in the volume or on the device. A run that goes past the end of
+// the device counts up to that end, so the readable records of a cut image (for example a partial
+// copy of a failing disk) stay. A small crafted image cannot make the checker allocate memory for
+// millions of records, and a crafted run cannot make the sum or the product wrap.
 u64 Volume::mapped_mft_bytes() const {
-    if (mft_runs_.empty()) {
-        return 0;
-    }
     const u64 cs = boot_.cluster_size;
     const u64 limit = std::min(boot_.total_clusters(), dev_.size() / cs);
-    const Run& last = mft_runs_.back();
-    const u64 end = last.length > limit || last.vcn > limit - last.length ? limit : last.vcn + last.length;
-    u64 real = 0;
+    u64 vcn = 0;
     for (const auto& r : mft_runs_) {
-        if (r.sparse() || r.lcn < 0 || static_cast<u64>(r.lcn) >= limit || r.length > limit - static_cast<u64>(r.lcn)) {
-            continue;
+        if (r.vcn != vcn || r.sparse() || r.lcn < 0 || static_cast<u64>(r.lcn) >= limit) {
+            break;
         }
-        real += r.length;
-        if (real >= limit) {
-            real = limit;
+        const u64 usable = std::min(r.length, limit - static_cast<u64>(r.lcn));
+        vcn += usable;
+        if (usable < r.length || vcn >= limit) {
             break;
         }
     }
-    return std::min(end, real) * cs;
+    return std::min(vcn, limit) * cs;
 }
 
 u64 Volume::limit_mft_records() {
