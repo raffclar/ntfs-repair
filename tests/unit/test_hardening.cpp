@@ -1429,6 +1429,30 @@ TEST_CASE("an $SDS entry that ends 16 bytes before the block end is valid", "[ha
     CHECK(scan.problems.empty());
 }
 
+TEST_CASE("a record that cannot be read is not freed", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 off = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto o = (*vol)->record_offset(big->record());
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    BadClusterDevice bad(*dev, off, off + 1024);
+    auto r = check_volume(bad);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::record_unreadable) == 1);
+    CHECK(r->count(Code::record_fixup_failed) == 0);
+    CHECK_FALSE(r->model.records_to_free.contains(big->record()));
+    const auto notes = diagnose(*r);
+    CHECK(
+        std::ranges::any_of(notes, [](const std::string& s) { return s.find("cannot be read") != std::string::npos; }));
+    CHECK_FALSE(std::ranges::any_of(notes, [](const std::string& s) { return s.find("torn") != std::string::npos; }));
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

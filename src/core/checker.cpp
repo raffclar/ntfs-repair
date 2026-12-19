@@ -422,10 +422,13 @@ private:
                     auto one = vol_->read_record_raw(first + i);
                     if (!one) {
                         if (test_bit(mft_bitmap_, first + i)) {
-                            files[first + i].state = RecordState::corrupt;
-                            local.push_back(
-                                make_finding(Code::record_fixup_failed, first + i,
-                                             std::format("cannot read the record: {}", one.error().message)));
+                            // A read error is not damage in the record: the repair must not free
+                            // it. A system record that cannot be read stops a mount.
+                            const u64 n = first + i;
+                            files[n].state = RecordState::corrupt;
+                            local.push_back(make_finding(
+                                n < sysfile::first_user ? Code::mft_system_record_bad : Code::record_unreadable, n,
+                                std::format("cannot read the record: {}", one.error().message)));
                         }
                         continue;
                     }
