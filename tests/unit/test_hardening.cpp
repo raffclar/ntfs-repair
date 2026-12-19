@@ -1005,6 +1005,81 @@ TEST_CASE("a dropped directory entry is counted once", "[hardening]") {
     CHECK(rep->data_loss.entries_dropped == 1);
 }
 
+TEST_CASE("a hole in a split attribute counts the clusters of all pieces", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    u64 ext_number = 0;
+    u64 tail_length = 0;
+    u64 cs = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        cs = (*w)->volume().cluster_size();
+        auto base = (*w)->load(ref->record());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        const u64 k = 10;
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        MftRecord ext;
+        ext.number = er->record();
+        ext.sequence = er->sequence();
+        ext.flags = record_flags::in_use;
+        ext.base = base->ref();
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        tail.instance = ext.next_instance++;
+        ext.attrs.push_back(tail);
+        tail_length = all.length - k;
+        // The damage: the run of the first piece lies past the end of the volume.
+        d->runs = {Run{0, static_cast<i64>((*w)->volume().cluster_count() + 5), k}};
+        d->highest_vcn = k - 1;
+        std::vector<AttrListEntry> list;
+        for (const auto& a : base->attrs) {
+            list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
+        }
+        list.push_back({AttrType::data, 0, k, ext.ref(), tail.instance, {}});
+        std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+            return a.type != b.type ? a.type < b.type : a.lowest_vcn < b.lowest_vcn;
+        });
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = serialize_attribute_list(list);
+        al.instance = base->next_instance++;
+        base->attrs.push_back(al);
+        std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(ext).has_value());
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+        ext_number = ext.number;
+    }
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    for (const auto& a : rep->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(rep->data_loss.ranges_zeroed == 1);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto base = (*vol)->read_record(ref->record());
+    REQUIRE(base.has_value());
+    const auto* first = base->record.find(AttrType::data);
+    REQUIRE(first != nullptr);
+    CHECK((first->flags & attr_flags::sparse) != 0);
+    CHECK(first->compressed_size == tail_length * cs);
+    auto ext = (*vol)->read_record(ext_number);
+    REQUIRE(ext.has_value());
+    const auto* later = ext->record.find(AttrType::data);
+    REQUIRE(later != nullptr);
+    CHECK((later->flags & attr_flags::sparse) != 0);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

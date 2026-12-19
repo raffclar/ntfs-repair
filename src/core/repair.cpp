@@ -312,11 +312,12 @@ private:
         // Read the list before the loop below moves the attributes out of rec.
         const auto pieces = later_pieces(rec);
         bool made_sparse = false;
+        std::vector<PieceRef> sparse_pieces;
         std::vector<Attribute> keep;
         for (auto& a : rec.attrs) {
             bool drop = bad_offsets.contains(a.offset_in_record);
             if (!drop && size_offsets.contains(a.offset_in_record) && !a.resident) {
-                drop = !fix_attribute_header(pieces, a, n, clusters, cs, loss, made_sparse);
+                drop = !fix_attribute_header(pieces, a, n, clusters, cs, loss, made_sparse, sparse_pieces);
             }
             if (!drop && a.type == AttrType::standard_information) {
                 drop = !a.resident || !StandardInformation::parse(a.value);
@@ -433,15 +434,40 @@ private:
         }
         out_.data_loss += loss;
         refresh(n, rec);
+        // Each later piece of an attribute that became sparse also gets the sparse flag.
+        for (const auto& pr : sparse_pieces) {
+            auto ext = writer_->load(pr.segment.record());
+            if (!ext) {
+                return std::unexpected(ext.error());
+            }
+            for (auto& a : ext->attrs) {
+                if (a.type == pr.type && a.name == pr.name && a.lowest_vcn > 0) {
+                    a.flags |= attr_flags::sparse;
+                }
+            }
+            if (auto s = writer_->store(*ext); !s) {
+                log(std::format("Could not set the sparse flag in file record segment {}: {}", pr.segment.record(),
+                                s.error().message));
+            }
+        }
         return {};
     }
 
     // The attributes that have a later piece (lowest_vcn > 0) in the attribute list of rec.
     // When the list cannot be read, unknown is true: then each attribute can have more pieces.
     struct LaterPieces {
+        struct Info {
+            u64 first_vcn = ~u64{0};      // the lowest VCN of the later pieces
+            std::optional<u64> used;      // the clusters in use in the later pieces
+            std::vector<FileRef> records; // the records that hold the later pieces
+        };
         bool unknown = false;
-        std::set<std::pair<AttrType, std::u16string>> attrs;
+        std::map<std::pair<AttrType, std::u16string>, Info> attrs;
         [[nodiscard]] bool has(const Attribute& a) const { return unknown || attrs.contains({a.type, a.name}); }
+        [[nodiscard]] const Info* find(const Attribute& a) const {
+            const auto it = attrs.find({a.type, a.name});
+            return it == attrs.end() ? nullptr : &it->second;
+        }
     };
     LaterPieces later_pieces(const MftRecord& rec) {
         LaterPieces p;
@@ -459,7 +485,20 @@ private:
         }
         for (const auto& e : *list) {
             if (e.lowest_vcn > 0) {
-                p.attrs.insert({e.type, e.name});
+                auto& info = p.attrs[{e.type, e.name}];
+                info.first_vcn = std::min(info.first_vcn, e.lowest_vcn);
+                info.records.push_back(e.ref);
+            }
+        }
+        // The clusters in use in the later pieces. A hole in the first piece changes the
+        // compressed size of the whole attribute, so the repair needs this sum.
+        for (auto& [key, info] : p.attrs) {
+            if (auto view = writer_->volume().attribute(rec, key.first, key.second); view) {
+                u64 used = 0;
+                for (const auto& r : view->runs) {
+                    used += !r.sparse() && r.vcn >= info.first_vcn ? r.length : 0;
+                }
+                info.used = used;
             }
         }
         return p;
@@ -468,8 +507,13 @@ private:
     // Corrects the header of a non-resident attribute, as chkdsk does, instead of deleting it.
     // A run outside the volume becomes a sparse run: those clusters are lost, the rest stays.
     // Gives false when the runs cannot be used at all.
+    struct PieceRef {
+        FileRef segment;
+        AttrType type;
+        std::u16string name;
+    };
     bool fix_attribute_header(const LaterPieces& pieces, Attribute& a, u64 n, u64 clusters, u64 cs, DataLoss& loss,
-                              bool& made_sparse) {
+                              bool& made_sparse, std::vector<PieceRef>& sparse_pieces) {
         if (a.lowest_vcn != 0) {
             return false;
         }
@@ -493,11 +537,21 @@ private:
         }
         if (lost > 0) {
             log(std::format("Replaced {} clusters outside the volume with a sparse range in file {}.", lost, n));
-            // A hole needs the sparse flag. Then the header also holds the size of the clusters in use.
+            // A hole needs the sparse flag. Then the header also holds the size of the clusters in use,
+            // of all pieces. The later pieces get the sparse flag after the store.
             a.flags |= attr_flags::sparse;
             u64 used = 0;
             for (const auto& r : a.runs) {
                 used += r.sparse() ? 0 : r.length;
+            }
+            if (const auto* info = pieces.find(a); info != nullptr) {
+                if (!info->used) {
+                    return false; // the later pieces cannot be read, so the size is not known
+                }
+                used += *info->used;
+                for (const FileRef& seg : info->records) {
+                    sparse_pieces.push_back({seg, a.type, a.name});
+                }
             }
             a.compressed_size = used * cs;
             made_sparse = made_sparse || (a.type == AttrType::data && a.name.empty());
