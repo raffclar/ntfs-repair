@@ -1285,6 +1285,8 @@ private:
             if (!rec) {
                 continue;
             }
+            // Choose the index by its file: $Quota also has an index named $O.
+            const std::string file = name_of(files[c]);
             for (const auto& a : rec->record.attrs) {
                 if (a.type != AttrType::index_root || a.name == u"$I30") {
                     continue;
@@ -1292,7 +1294,7 @@ private:
                 auto walk = walk_index(*vol_, rec->record, a.name);
                 sink_.add_all(walk.findings);
                 const bool complete = walk.structure_ok && walk.findings.empty();
-                if (a.name == u"$R") {
+                if (file == "$Reparse" && a.name == u"$R") {
                     saw_r = saw_r || complete;
                     for (const auto& e : walk.entries) {
                         if (e.key.size() >= 12) {
@@ -1300,7 +1302,7 @@ private:
                                         "reparse point", in_r);
                         }
                     }
-                } else if (a.name == u"$O") {
+                } else if (file == "$ObjId" && a.name == u"$O") {
                     saw_o = saw_o || complete;
                     for (const auto& e : walk.entries) {
                         if (e.data.size() >= 8) {
@@ -1311,8 +1313,9 @@ private:
                 }
             }
         }
-        // Look for files that are not in an index only when the walk read the whole index.
-        for (u64 n = 0; n < nrec_; ++n) {
+        // Look for files that are not in an index only when the walk read the whole index. Leave
+        // out the system files: it is not known if Windows indexes the object id of $Volume.
+        for (u64 n = sysfile::first_user; n < nrec_; ++n) {
             const auto& f = files[n];
             if (!f.usable() || !f.is_base()) {
                 continue;

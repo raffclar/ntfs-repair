@@ -2005,3 +2005,28 @@ TEST_CASE("an image that ends inside $MFT opens with the records that it holds",
     REQUIRE(r.has_value());
     CHECK(r->completed);
 }
+
+TEST_CASE("the $O index of $Quota is not taken for the $O index of $ObjId", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(ref.has_value());
+    auto objid = test::find_path(*dev, "/$Extend/$ObjId");
+    REQUIRE(objid.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ref->record());
+        REQUIRE(rec.has_value());
+        add_attribute(*rec, resident(AttrType::object_id, Bytes(16, std::byte{0x42})));
+        REQUIRE((*w)->store(*rec).has_value());
+        // $ObjId loses its $O index. $Quota still has a complete $O index.
+        auto obj = (*w)->load(objid->record());
+        REQUIRE(obj.has_value());
+        std::erase_if(obj->attrs, [](const Attribute& a) { return a.type == AttrType::index_root; });
+        REQUIRE((*w)->store(*obj).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::extend_index_entry_missing) == 0);
+}
