@@ -370,9 +370,6 @@ private:
                 attrs |= (d->flags & attr_flags::compressed) != 0 ? file_attr::compressed : 0;
                 attrs |= (d->flags & attr_flags::encrypted) != 0 ? file_attr::encrypted : 0;
             }
-            if (rec.is_directory()) {
-                attrs |= file_attr::directory;
-            }
             si.file_attributes = attrs != 0 ? attrs : file_attr::archive;
             si.security_id = state.model.default_security_id;
             Attribute a;
