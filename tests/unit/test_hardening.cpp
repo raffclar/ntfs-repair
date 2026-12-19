@@ -541,6 +541,28 @@ TEST_CASE("the volume stays dirty after --discard-log", "[hardening]") {
     CHECK((r->after.volume.flags & volume_flags::dirty) != 0);
 }
 
+TEST_CASE("a rebuilt $STANDARD_INFORMATION keeps the sparse flag and the times", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/sparse.bin");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        auto rec = (*w)->load(ref->record());
+        std::erase_if(rec->attrs, [](const Attribute& a) { return a.type == AttrType::standard_information; });
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto vol = Volume::open(*dev);
+    auto rec = (*vol)->read_record(ref->record());
+    auto si = StandardInformation::parse(rec->record.find(AttrType::standard_information)->value);
+    REQUIRE(si.has_value());
+    CHECK((si->file_attributes & file_attr::sparse) != 0);
+    CHECK(si->creation_time == test::fixed_time);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

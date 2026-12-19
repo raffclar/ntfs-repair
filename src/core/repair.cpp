@@ -341,9 +341,33 @@ private:
         if (std::ranges::none_of(rec.attrs,
                                  [](const Attribute& a) { return a.type == AttrType::standard_information; }) &&
             rec.is_base()) {
+            // $FILE_NAME holds a copy of the times and the file attributes. Use it, and the flags of
+            // $DATA, so that the file keeps its hidden, system, sparse and compressed state.
             StandardInformation si;
             si.creation_time = si.modification_time = si.mft_modification_time = si.access_time = filetime_now();
-            si.file_attributes = rec.is_directory() ? file_attr::directory : file_attr::archive;
+            u32 attrs = 0;
+            for (const auto& a : rec.attrs) {
+                if (a.type == AttrType::file_name) {
+                    if (auto fn = FileNameAttr::parse(a.value); fn) {
+                        si.creation_time = fn->creation_time;
+                        si.modification_time = fn->modification_time;
+                        si.mft_modification_time = fn->mft_modification_time;
+                        si.access_time = fn->access_time;
+                        attrs = fn->file_attributes & ~(file_attr::dup_file_name_index_present |
+                                                        file_attr::dup_view_index_present | file_attr::directory);
+                        break;
+                    }
+                }
+            }
+            if (const auto* d = rec.find(AttrType::data); d != nullptr) {
+                attrs |= (d->flags & attr_flags::sparse) != 0 ? file_attr::sparse : 0;
+                attrs |= (d->flags & attr_flags::compressed) != 0 ? file_attr::compressed : 0;
+                attrs |= (d->flags & attr_flags::encrypted) != 0 ? file_attr::encrypted : 0;
+            }
+            if (rec.is_directory()) {
+                attrs |= file_attr::directory;
+            }
+            si.file_attributes = attrs != 0 ? attrs : file_attr::archive;
             si.security_id = state.model.default_security_id;
             Attribute a;
             a.type = AttrType::standard_information;
