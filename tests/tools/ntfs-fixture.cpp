@@ -168,22 +168,32 @@ Result<Bytes> materialize(const fs::path& dir, std::string_view name) {
         return fail(Errc::io, "cannot open manifest.json");
     }
     const auto m = nlohmann::json::parse(in);
-    auto base_file = [&](std::string_view base) -> std::optional<std::string> {
+    // Unpacks a base and checks it against its SHA-256 in the manifest.
+    auto base_image = [&](std::string_view base) -> std::optional<Result<Bytes>> {
         for (const auto& b : m.at("bases")) {
-            if (b.at("name") == base) {
-                return b.at("file").get<std::string>();
+            if (b.at("name") != base) {
+                continue;
             }
+            auto img = unpack(dir / b.at("file").get<std::string>());
+            if (img && sha256_hex(*img) != b.at("sha256").get<std::string>()) {
+                return failf(Errc::verification_failed, "the base {} does not match its SHA-256", base);
+            }
+            return img;
         }
         return std::nullopt;
     };
-    if (auto f = base_file(name); f) {
-        return unpack(dir / *f);
+    if (auto img = base_image(name); img) {
+        return std::move(*img);
     }
     for (const auto& c : m.at("cases")) {
         if (c.at("name") != name) {
             continue;
         }
-        auto img = unpack(dir / *base_file(c.at("base").get<std::string>()));
+        auto found = base_image(c.at("base").get<std::string>());
+        if (!found) {
+            return failf(Errc::invalid_argument, "the case {} names a base that is not in the manifest", name);
+        }
+        auto img = std::move(*found);
         auto delta = unpack(dir / c.at("delta").get<std::string>());
         if (!img || !delta) {
             return fail(Errc::io, "cannot read the base or the delta");
