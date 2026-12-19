@@ -13,8 +13,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 
-# A repair that discards the log keeps the volume dirty, so that Windows checks it again.
-# ntfs-3g refuses a dirty volume, so for such a volume skip ntfsfix and use --force.
+# A repair never clears the dirty flag, and a repair that discards the log sets it, so that
+# Windows checks the volume again. ntfs-3g refuses a dirty volume, so for such a volume skip
+# ntfsfix and use --force.
 ntfs3g_accepts() {
     local img=$1 dirty=${2:-false}
     local force=()
@@ -57,6 +58,9 @@ while read -r kind name; do
             echo "FAIL  $name (the repair left problems, but the manifest expects a clean volume)"
             failures=$((failures + 1))
             continue
+        fi
+        if "$chkdsk" check --json -v "$img" | jq -e 'any(.. | objects | select(has("code")); .code == "volume_dirty")' >/dev/null; then
+            dirty=true
         fi
     fi
     if ntfs3g_accepts "$img" "$dirty"; then
