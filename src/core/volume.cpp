@@ -362,7 +362,7 @@ Status Volume::bootstrap_mft() {
     // A fragmented $MFT can have an $ATTRIBUTE_LIST. Follow it. Its extension records must be
     // in the part of the $MFT that record 0 maps, so allow reads of that part first.
     if (rec->record.find(AttrType::attribute_list) != nullptr) {
-        mft_records_ = (mft_runs_.back().vcn + mft_runs_.back().length) * boot_.cluster_size / rs;
+        mft_records_ = mapped_mft_bytes() / rs;
         auto view = attribute(rec->record, AttrType::data);
         if (!view) {
             return failf(Errc::corrupt, "cannot assemble $MFT runs from its attribute list: {}", view.error().message);
@@ -379,9 +379,21 @@ Status Volume::bootstrap_mft() {
 
 // The record count comes from the $DATA size, and damage can make that size very large. Use only
 // the records that the runs map and that fit in the volume. Then a bad size cannot use all memory.
+// The bytes that the $MFT runs map, but not more than the volume. A crafted run cannot make the
+// sum or the product wrap.
+u64 Volume::mapped_mft_bytes() const {
+    if (mft_runs_.empty()) {
+        return 0;
+    }
+    const Run& last = mft_runs_.back();
+    const u64 limit = boot_.total_clusters();
+    const u64 end = last.length > limit || last.vcn > limit - last.length ? limit : last.vcn + last.length;
+    return end * boot_.cluster_size;
+}
+
 u64 Volume::limit_mft_records() {
     const u64 rs = boot_.mft_record_size;
-    const u64 mapped = mft_runs_.empty() ? 0 : (mft_runs_.back().vcn + mft_runs_.back().length) * boot_.cluster_size;
+    const u64 mapped = mapped_mft_bytes();
     const u64 limit = std::min(mapped, boot_.volume_size());
     if (mft_data_.data_size > limit) {
         open_findings_.push_back(make_finding(

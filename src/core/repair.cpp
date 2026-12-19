@@ -546,6 +546,8 @@ private:
                 }
             }
         }
+        // A run that is not fully inside the volume is never copied: its source is not known.
+        auto inside = [&](const Run& r) { return writer_->volume().map_run(r, r.vcn, 0).has_value(); };
         auto shared = [&](const Run& r) {
             for (u64 c = static_cast<u64>(r.lcn); c < static_cast<u64>(r.lcn) + r.length && c < clusters; ++c) {
                 if ((others[c / 64] >> (c % 64)) & 1U) {
@@ -566,7 +568,7 @@ private:
             }
             RunList out;
             for (const auto& r : a.runs) {
-                if (r.sparse() || !shared(r)) {
+                if (r.sparse() || !inside(r) || !shared(r)) {
                     out.push_back(r);
                     continue;
                 }

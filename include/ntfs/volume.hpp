@@ -76,6 +76,7 @@ private:
     Status bootstrap_mft();
     Status load_upcase();
     [[nodiscard]] u64 limit_mft_records();
+    [[nodiscard]] u64 mapped_mft_bytes() const;
 
     Device& dev_;
     BootSector boot_;
