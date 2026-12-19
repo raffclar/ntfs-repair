@@ -9,8 +9,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <format>
 #include <fstream>
 #include <map>
+#include <random>
 
 namespace ntfs::test {
 
@@ -722,6 +725,12 @@ std::string sha256_hex(ByteSpan data) {
         out += std::format("{:08x}", v);
     }
     return out;
+}
+
+std::filesystem::path temp_path(std::string_view name) {
+    static std::atomic<u64> next{0};
+    static const u64 run = std::random_device{}() ^ (u64{std::random_device{}()} << 32);
+    return std::filesystem::temp_directory_path() / std::format("ntfschk-{:016x}-{}-{}", run, next++, name);
 }
 
 } // namespace ntfs::test

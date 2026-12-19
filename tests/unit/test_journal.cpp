@@ -12,9 +12,7 @@ using namespace ntfs;
 
 namespace {
 std::filesystem::path temp_undo(std::string_view name) {
-    auto p = std::filesystem::temp_directory_path() / std::format("ntfschk-{}.undo", name);
-    std::filesystem::remove(p);
-    return p;
+    return test::temp_path(std::format("{}.undo", name));
 }
 } // namespace
 

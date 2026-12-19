@@ -45,4 +45,8 @@ Status write_file(const std::filesystem::path& p, ByteSpan data);
 [[nodiscard]] Bytes zstd_compress(ByteSpan data, int level = 19);
 [[nodiscard]] std::string sha256_hex(ByteSpan data);
 
+// A new path in the temp directory that no other test or test run uses. Thus parallel runs of
+// the tests do not use the same file.
+std::filesystem::path temp_path(std::string_view name);
+
 } // namespace ntfs::test

@@ -86,7 +86,7 @@ TEST_CASE("every kind of damage is found, repaired and undone", "[corruption][sl
     // Commit with an undo file, then undo. The bytes must be the same as the damaged image.
     auto changes = overlay.changes();
     REQUIRE(changes.has_value());
-    const auto undo = std::filesystem::temp_directory_path() / std::format("ntfschk-test-{}.undo", kind.name);
+    const auto undo = test::temp_path(std::format("{}.undo", kind.name));
     std::filesystem::remove(undo);
     REQUIRE(commit_changes(dev, *changes, undo, 1).has_value());
     if (exp->clean_after_repair) {
@@ -106,7 +106,7 @@ TEST_CASE("a second repair of a repaired volume changes nothing", "[corruption]"
     REQUIRE(repair_volume(first, {}).has_value());
     auto changed = first.changes();
     REQUIRE(changed.has_value());
-    const auto undo = std::filesystem::temp_directory_path() / "ntfschk-test-second-repair.undo";
+    const auto undo = test::temp_path("second-repair.undo");
     std::filesystem::remove(undo);
     REQUIRE(commit_changes(dev, *changed, undo, 0).has_value());
     std::filesystem::remove(undo);

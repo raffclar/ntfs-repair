@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 raffclar
+#include "support.hpp"
+
 #include "ntfs/device.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -53,7 +55,7 @@ TEST_CASE("sub-devices stay inside their window", "[device]") {
 }
 
 TEST_CASE("file devices read and write image files", "[device]") {
-    const auto path = std::filesystem::temp_directory_path() / "ntfschk-device-test.img";
+    const auto path = test::temp_path("device-test.img");
     {
         std::ofstream f(path, std::ios::binary | std::ios::trunc);
         const std::string data(8192, 'x');
