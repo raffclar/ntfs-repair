@@ -1884,3 +1884,49 @@ TEST_CASE("a record that cannot be read keeps its directory entry and its bitmap
     CHECK((*w)->mft_bit(big->record()));
     CHECK_FALSE((*w)->mft_bit(readme->record()));
 }
+
+namespace {
+// Rebuilds $SII and $SDH of $Secure from these $SDS entries.
+void write_security_indexes(VolumeWriter& w, std::span<const SdsEntry> sii_entries,
+                            std::span<const SdsEntry> sdh_entries) {
+    IndexRootHeader h;
+    h.indexed_type = 0; // a view index
+    h.block_size = w.volume().boot().index_block_size;
+    h.clusters_per_block = 1;
+    std::vector<IndexEntry> sii;
+    for (const auto& e : sii_entries) {
+        Bytes k(4);
+        put<u32>(k, 0, e.security_id);
+        sii.push_back(make_view_entry(k, sds_header_bytes(e)));
+    }
+    std::vector<IndexEntry> sdh;
+    for (const auto& e : sdh_entries) {
+        Bytes k(8);
+        put<u32>(k, 0, e.hash);
+        put<u32>(k, 4, e.security_id);
+        sdh.push_back(make_view_entry(k, sds_header_bytes(e)));
+    }
+    h.collation = Collation::ntofs_ulong;
+    REQUIRE(w.rebuild_index(sysfile::secure, u"$SII", h, sii).has_value());
+    h.collation = Collation::ntofs_security_hash;
+    REQUIRE(w.rebuild_index(sysfile::secure, u"$SDH", h, sdh).has_value());
+}
+
+} // namespace
+
+TEST_CASE("a used security id that is in no index is found and repaired", "[hardening]") {
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        write_security_indexes(**w, {}, {});
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::security_index_mismatch) >= 1);
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    CHECK(rep->clean);
+}

@@ -1447,6 +1447,16 @@ private:
                 used.insert(f.security_id);
             }
         }
+        // Windows finds a descriptor only through $SII. A used id that is in no index is damage.
+        if (sii && sdh) {
+            for (u32 id : used) {
+                if (!sii->contains(id) && !sdh->contains(id)) {
+                    m.security_indexes_wrong = true;
+                    add(Code::security_index_mismatch, sysfile::secure,
+                        std::format("security id {} is used by a file but is in no index of $Secure", id), true, id);
+                }
+            }
+        }
         const u64 unused = by_id.size() - std::min<u64>(by_id.size(), used.size());
         if (unused > 0) {
             add(Code::security_descriptor_unused, sysfile::secure,
