@@ -416,6 +416,16 @@ TEST_CASE("a $MFT with an attribute list opens", "[hardening]") {
     CHECK(r->completed);
 }
 
+TEST_CASE("attributes in extension records are found", "[hardening]") {
+    auto dev = volume();
+    move_to_extension(*dev, sysfile::secure, AttrType::data, u"$SDS");
+    move_to_extension(*dev, "/deep/a", AttrType::index_root, u"$I30");
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    INFO((r->findings.empty() ? std::string() : r->findings.front().message));
+    CHECK(r->findings.empty());
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

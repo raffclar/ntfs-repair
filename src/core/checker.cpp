@@ -634,6 +634,12 @@ private:
                 continue;
             }
             files[b].extensions.push_back(n);
+            // Windows and ntfs-3g can move these attributes to an extension record.
+            files[b].has_reparse = files[b].has_reparse || f.has_reparse;
+            files[b].has_i30_root = files[b].has_i30_root || f.has_i30_root;
+            if (files[b].data_size == 0) {
+                files[b].data_size = f.data_size;
+            }
             for (auto& nl : f.names) {
                 files[b].names.push_back(std::move(nl));
             }
@@ -1103,7 +1109,7 @@ private:
         if (!rec) {
             return;
         }
-        if (rec->record.find(AttrType::data, u"$SDS") == nullptr) {
+        if (!vol_->attribute(rec->record, AttrType::data, u"$SDS")) {
             // An NTFS 3.0 volume without $Secure, or a damaged $Secure.
             add(Code::security_stream_invalid, sysfile::secure, "$Secure has no $SDS stream");
             return;
@@ -1136,7 +1142,7 @@ private:
         }
         res_.stats.security_descriptors = by_id.size();
         auto check_view = [&](std::u16string_view name, bool by_hash) {
-            if (rec->record.find(AttrType::index_root, name) == nullptr) {
+            if (!vol_->attribute(rec->record, AttrType::index_root, name)) {
                 m.security_indexes_wrong = true;
                 add(Code::security_index_mismatch, sysfile::secure,
                     std::format("$Secure has no {} index", to_utf8(name)), true);
@@ -1258,7 +1264,9 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         w.findings.push_back(make_finding(c, d, std::move(msg)));
         w.structure_ok = false;
     };
-    const auto* ra = rec.find(AttrType::index_root, name);
+    // The index root can be in an extension record. attribute() follows $ATTRIBUTE_LIST.
+    auto root_view = vol.attribute(rec, AttrType::index_root, name);
+    const Attribute* ra = root_view ? &root_view->first : nullptr;
     if (ra == nullptr || !ra->resident) {
         bad(Code::index_root_invalid, std::format("file {} has no resident {} index root", d, iname));
         return w;
