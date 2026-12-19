@@ -28,8 +28,12 @@ int main(int argc, char** argv) {
             }
         } else if (std::filesystem::exists(p)) {
             run(p);
+        } else {
+            std::println(stderr, "{} does not exist", p.string());
+            return 1;
         }
     }
     std::println("replayed {} inputs", count);
-    return 0;
+    // No inputs is an error: a wrong path must not give a pass.
+    return count > 0 ? 0 : 1;
 }
