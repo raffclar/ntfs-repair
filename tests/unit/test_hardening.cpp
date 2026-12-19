@@ -833,6 +833,44 @@ TEST_CASE("a data size past the end of the runs is counted as data loss", "[hard
     CHECK(rep->data_loss.sizes_cut == 1);
 }
 
+TEST_CASE("the clusters of a system file with a bad runlist stay in use", "[hardening]") {
+    auto dev = volume();
+    std::vector<Run> runs;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        const u64 off = (*vol)->boot().mft_lcn * (*vol)->cluster_size() + sysfile::logfile * (*vol)->record_size();
+        Bytes raw = record_bytes(*dev, sysfile::logfile);
+        REQUIRE(apply_fixups(raw).has_value());
+        auto p = parse_record(raw, sysfile::logfile, (*vol)->cluster_count());
+        REQUIRE(p.has_value());
+        const Attribute* d = p->record.find(AttrType::data);
+        REQUIRE(d != nullptr);
+        runs = d->runs;
+        const std::size_t at = d->offset_in_record;
+        // A mapping pair header with a length field of 9 bytes cannot be decoded.
+        raw[at + get<u16>(raw, at + 0x20)] = std::byte{0x09};
+        REQUIRE(prepare_fixups(raw).has_value());
+        REQUIRE(dev->write(off, raw).has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto bm = (*vol)->read_record(sysfile::bitmap);
+    REQUIRE(bm.has_value());
+    auto bits = (*vol)->read_attribute(bm->record, AttrType::data, u"");
+    REQUIRE(bits.has_value());
+    for (const auto& r : runs) {
+        for (u64 c = 0; c < r.length; ++c) {
+            const u64 lcn = static_cast<u64>(r.lcn) + c;
+            CAPTURE(lcn);
+            CHECK((std::to_integer<unsigned>((*bits)[lcn / 8]) >> (lcn % 8) & 1U) == 1U);
+        }
+    }
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

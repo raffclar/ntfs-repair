@@ -762,6 +762,12 @@ private:
             return f.is_base() || (files[f.base.record()].usable());
         };
         auto& st = res_.stats;
+        // A runlist that cannot be decoded leaves its attribute with no runs. The clusters of
+        // that attribute are not known, so they must stay in use.
+        if (res_.suppressed.contains(Code::attr_runlist_invalid) ||
+            std::ranges::any_of(res_.findings, [](const Finding& f) { return f.code == Code::attr_runlist_invalid; })) {
+            res_.model.cluster_owners_unknown = true;
+        }
         for (u64 n = 0; n < nrec_; ++n) {
             const auto& f = files[n];
             if (f.state == RecordState::corrupt || (f.usable() && !f.attrs_complete)) {
