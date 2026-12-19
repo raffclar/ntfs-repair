@@ -15,6 +15,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         if (!again || *again != *runs) {
             std::abort();
         }
+        // A lookup at each run start, inside it and past its end must not overflow (UBSan).
+        for (const auto& r : *runs) {
+            (void)ntfs::runlist_lookup(*runs, r.vcn);
+            (void)ntfs::runlist_lookup(*runs, r.vcn + r.length / 2);
+            (void)ntfs::runlist_lookup(*runs, r.vcn + r.length);
+        }
     }
     return 0;
 }
