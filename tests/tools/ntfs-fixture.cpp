@@ -307,6 +307,9 @@ int main(int argc, char** argv) {
     auto* unvhd = app.add_subcommand("from-vhd", "Take the NTFS volume out of a fixed VHD");
     unvhd->add_option("in", in)->required();
     unvhd->add_option("out", out)->required();
+    auto* mbr = app.add_subcommand("wrap-mbr", "Put a raw volume image in an MBR disk image, at 1 MiB");
+    mbr->add_option("in", in)->required();
+    mbr->add_option("out", out)->required();
     auto* seeds = app.add_subcommand("fuzz-seeds", "Write seed inputs for the fuzzers from a filled volume");
     seeds->add_option("out", out)->required();
     auto* list = app.add_subcommand("list", "List the bases and cases in the manifest");
@@ -402,6 +405,21 @@ int main(int argc, char** argv) {
     if (unvhd->parsed()) {
         auto img = read_file(in);
         return img ? save(from_vhd(*img)) : die(img.error());
+    }
+    if (mbr->parsed()) {
+        auto img = read_file(in);
+        if (!img) {
+            return die(img.error());
+        }
+        // One partition of type 0x07 (NTFS) that starts at sector 2048 and holds the whole volume.
+        constexpr std::size_t start = 2048 * 512;
+        Bytes disk(start + img->size() + start);
+        put<u8>(disk, 0x1BE + 4, 0x07);
+        put<u32>(disk, 0x1BE + 8, 2048);
+        put<u32>(disk, 0x1BE + 12, static_cast<u32>(img->size() / 512));
+        put<u16>(disk, 510, 0xAA55);
+        std::ranges::copy(*img, disk.begin() + start);
+        return save(disk);
     }
     if (seeds->parsed()) {
         return write_seeds(out);

@@ -77,4 +77,37 @@ run(0 "${CHKDSK}" check --no-progress "${torn}")
 # A report file that cannot be written gives exit 3, also on a clean volume.
 run(3 "${CHKDSK}" check --no-progress --report "${WORK_DIR}/no-such-dir/report.json" "${clean}")
 
+# A volume in a partition: the target must name the partition with --partition or --offset.
+set(disk "${WORK_DIR}/disk.img")
+run(0 "${FIXTURE}" wrap-mbr "${clean}" "${disk}")
+run(0 "${CHKDSK}" partitions "${disk}")
+expect_contains("mbr")
+expect_contains("1048576")
+execute_process(COMMAND "${CHKDSK}" check --no-progress "${disk}" RESULT_VARIABLE rc ERROR_VARIABLE err OUTPUT_QUIET)
+string(FIND "${err}" "Using mbr partition 1 at offset 1048576" pos)
+if(NOT rc EQUAL 0 OR pos EQUAL -1)
+    message(FATAL_ERROR "the only NTFS partition was not used: exit ${rc}\n${err}")
+endif()
+run(0 "${CHKDSK}" check --no-progress --partition 1 "${disk}")
+run(3 "${CHKDSK}" check --no-progress --partition 2 "${disk}")
+run(0 "${CHKDSK}" check --no-progress --offset 1048576 "${disk}")
+run(0 "${CHKDSK}" info --json --partition 1 "${disk}")
+expect_contains("\"cluster_size\": 4096")
+run(0 "${CHKDSK}" check --no-progress --scan-clusters --partition 1 "${disk}")
+
+# The limit per code and the threads: the output says how many findings it leaves out.
+run(0 "${FIXTURE}" materialize "${FIXTURES_DIR}" fmt-4k-tree--ntfs3-damage "${bad}.again")
+run(3 "${CHKDSK}" check --no-progress -j 4 --max-findings 1 "${bad}.again")
+expect_contains("more")
+
+# An undo file is for one volume. Another volume (another serial number) is refused.
+set(other "${WORK_DIR}/other.img")
+run(0 "${FIXTURE}" materialize "${FIXTURES_DIR}" mkntfs-4k-tree "${other}")
+file(SHA256 "${other}" other_hash)
+run(3 "${CHKDSK}" undo --yes --undo-file "${undo}" "${other}")
+file(SHA256 "${other}" other_after)
+if(NOT other_after STREQUAL other_hash)
+    message(FATAL_ERROR "undo wrote to a volume with another serial number")
+endif()
+
 message(STATUS "CLI end-to-end test passed")
