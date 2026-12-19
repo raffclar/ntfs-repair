@@ -1080,6 +1080,34 @@ TEST_CASE("a hole in a split attribute counts the clusters of all pieces", "[har
     CHECK((later->flags & attr_flags::sparse) != 0);
 }
 
+TEST_CASE("an old boot sector at the end of a larger partition does not win", "[hardening]") {
+    auto vol8 = volume();
+    MemoryDevice dev(vol8->size() + (1ULL << 20));
+    std::ranges::copy(vol8->data(), dev.data().begin());
+    auto sectors = read_boot_sectors(dev);
+    REQUIRE(sectors.has_value());
+    auto primary = parse_boot_sector(sectors->primary);
+    REQUIRE(primary.has_value());
+    // A shrink left an old boot sector in the last sector of the partition, with the old size.
+    Bytes old = sectors->primary;
+    put<u64>(old, 0x28, dev.size() / 512 - 1);
+    REQUIRE(dev.write(dev.size() - 512, old).has_value());
+    // Then the real backup, at the end of the volume, was damaged.
+    REQUIRE(dev.write(primary->total_sectors * 512, Bytes(512)).has_value());
+    auto s = read_boot_sectors(dev);
+    REQUIRE(s.has_value());
+    REQUIRE(s->backup_offset == dev.size() - 512);
+    auto choice = choose_boot_sector(dev, *s);
+    REQUIRE(choice.primary.has_value());
+    REQUIRE(choice.backup.has_value());
+    CHECK_FALSE(choice.use_backup);
+    // The repair must not copy the old boot sector to sector 0.
+    const Bytes before(dev.data().begin(), dev.data().begin() + 512);
+    auto r = repair_volume(dev, {});
+    REQUIRE(r.has_value());
+    CHECK(Bytes(dev.data().begin(), dev.data().begin() + 512) == before);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

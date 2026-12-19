@@ -3,6 +3,7 @@
 #include "ntfs/volume.hpp"
 
 #include "ntfs/fixup.hpp"
+#include "ntfs/record.hpp"
 
 #include <algorithm>
 
@@ -51,11 +52,42 @@ bool file_record_at(Device& dev, const BootSector& bs, u64 lcn) {
     return r && get<u32>(*r, 0) == magic_file;
 }
 
+// True when the $Bitmap of the volume that bs describes has the size of a bitmap for bs's
+// cluster count. A boot sector with an old or wrong volume size does not agree.
+bool bitmap_agrees(Device& dev, const BootSector& bs) {
+    const u64 off = bs.mft_lcn * bs.cluster_size + sysfile::bitmap * u64{bs.mft_record_size};
+    if (bs.mft_lcn >= bs.total_clusters()) {
+        return false;
+    }
+    auto raw = dev.read_bytes(off, bs.mft_record_size);
+    if (!raw || !apply_fixups(*raw)) {
+        return false;
+    }
+    auto p = parse_record(*raw, sysfile::bitmap, bs.total_clusters());
+    if (!p) {
+        return false;
+    }
+    const Attribute* d = p->record.find(AttrType::data);
+    if (d == nullptr) {
+        return false;
+    }
+    const u64 size = d->resident ? d->value.size() : d->data_size;
+    const u64 needed = div_ceil(bs.total_clusters(), 8);
+    // Formatters round the size up, to 8 bytes or to a cluster.
+    return size >= needed && size - needed < std::max<u64>(bs.cluster_size, 8);
+}
+
 // A boot sector names the place of its backup: the sector after the volume. When the valid backup
-// was found at that place, the copy agrees with the backup about the volume size.
+// was found at that place, the copy agrees with the backup about the volume size. An old boot
+// sector at the end of a partition that a shrink left can also name its own place, so this counts
+// only when $Bitmap agrees with the size too.
 int plausibility(Device& dev, const BootSector& bs, std::optional<u64> backup_offset) {
     int score = 0;
-    if (backup_offset && bs.total_sectors * bs.bytes_per_sector == *backup_offset) {
+    const bool bitmap_ok = bitmap_agrees(dev, bs);
+    if (bitmap_ok) {
+        score += 2;
+    }
+    if (bitmap_ok && backup_offset && bs.total_sectors * bs.bytes_per_sector == *backup_offset) {
         score += 8;
     }
     if (bs.volume_size() <= dev.size()) {
