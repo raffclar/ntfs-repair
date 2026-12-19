@@ -10,7 +10,7 @@
 # change to the workflows on "release" or on another branch cannot change them.
 #
 # Lockdown:
-# - The commit must be on main, must be the tip of "release", and CI must have passed on it on main.
+# - The commit must be the tip of main and of "release", and CI must have passed on it on main.
 #   The build uses that commit, so its code, scripts and actions are also those of main.
 # - The version comes from the commit types after the last release (scripts/commit-types.sh:
 #   bug increments PATCH, feat MINOR, "type!" MAJOR). CMakeLists.txt, vcpkg.json and CHANGELOG.md
@@ -19,11 +19,14 @@
 #   attestations (actions/attest-build-provenance, which uses the OIDC token).
 # - "publish" runs in the "release" environment. Let only the main branch deploy to it (a
 #   workflow_run job runs on the default branch), and add required reviewers for a manual approval.
-# - The rulesets in .github/rulesets: only an admin can move "release", and only fast-forward; only
-#   GitHub Actions (and an admin) can create v* tags; no push to any branch except by an admin can
-#   change .github/workflows or .github/actions.
+# - The rulesets in .github/rulesets: only an admin can move "release", and nobody can delete it or
+#   move it other than fast-forward; only GitHub Actions (and an admin) can create v* tags, and
+#   only an admin can move or delete them; no push to any branch except by an admin can change
+#   .github/workflows or .github/actions.
 #
-# Check a downloaded file with:  gh attestation verify <file> --repo <owner>/ntfs-chkdsk
+# Check a downloaded file with:
+#   gh attestation verify <file> --repo <owner>/ntfs-chkdsk \
+#     --signer-workflow <owner>/ntfs-chkdsk/.github/workflows/release.yml --source-ref refs/heads/main
 name: Release
 
 on:
@@ -69,6 +72,12 @@ jobs:
           fi
           if [[ "$(git rev-parse origin/release)" != "$SHA" ]]; then
             echo "::error::release moved after $SHA. The run for the new tip makes the release."
+            exit 1
+          fi
+          # The build provenance names the commit of this run (github.sha: the tip of main when the
+          # run started). It must be the commit that is built, so release only the tip of main.
+          if [[ "$GITHUB_SHA" != "$SHA" ]]; then
+            echo "::error::release points to $SHA, but main is at $GITHUB_SHA. Move release to the tip of main."
             exit 1
           fi
       - name: CI must have passed on the commit on main
@@ -198,5 +207,8 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           SHA: ${{ needs.verify.outputs.sha }}
         run: |
-          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+          # Create the tag first. The API refuses a tag that exists, also one made while this
+          # job waited for an approval. Then the release can only use this tag.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SHA" >/dev/null
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "ntfs-chkdsk v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

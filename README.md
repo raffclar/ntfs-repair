@@ -39,8 +39,12 @@ Download the archive for your system from the [releases page](https://github.com
 To check that a file came from this repository's release workflow:
 
 ```sh
-gh attestation verify ntfs-chkdsk-0.1.0-linux-x64.tar.gz --repo raffclar/ntfs-chkdsk
+gh attestation verify ntfs-chkdsk-0.1.0-linux-x64.tar.gz --repo raffclar/ntfs-chkdsk \
+  --signer-workflow raffclar/ntfs-chkdsk/.github/workflows/release.yml --source-ref refs/heads/main
 ```
+
+Without `--signer-workflow` and `--source-ref`, the command also accepts a file that another
+workflow or branch of the repository attested.
 
 ## Usage
 
@@ -197,8 +201,8 @@ the next release.
 
 1. On main, set the next version in `CMakeLists.txt` and `vcpkg.json`, and add its section to
    `CHANGELOG.md`. Merge this change. A merge into main does not make a release.
-2. When CI has passed on that commit on main, move the `release` branch to it:
-   `git push origin <commit>:release`.
+2. When CI has passed on that commit, and it is still the tip of main, move the `release` branch
+   to it: `git push origin main:release`.
 3. The Release workflow checks that the commit is on main and passed CI, and that the commit types
    give the version in the files. Then it builds, attests, creates the tag `vX.Y.Z` and publishes
    the release.
@@ -208,6 +212,18 @@ branch. The rulesets in `.github/rulesets` let only an admin move `release` (fas
 and let only GitHub Actions create `v*` tags. They also refuse a push that changes
 `.github/workflows` or `.github/actions`, except by an admin, so the workflows change only on
 main. Import them in the repository settings (Rules, Rulesets, Import a ruleset).
+
+The repository settings must also have:
+
+- An environment `release`, with "Deployment branches and tags" set to the branch `main` only
+  (a `workflow_run` job runs on the default branch), and a required reviewer if releases need an
+  approval. Without the environment, GitHub makes one with no protection.
+- Immutable releases turned on (Settings, General, Releases), so that a published release and its
+  files cannot change.
+
+`workflows.json` is a push ruleset. GitHub may offer push rulesets only for some repositories (for
+example private or internal ones). Without it, a person who can push a branch can run a changed
+workflow on that branch, but not the release workflow, which always comes from main.
 
 ## Licence
 
