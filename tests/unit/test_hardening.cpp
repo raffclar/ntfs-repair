@@ -738,6 +738,26 @@ TEST_CASE("the attribute parser checks the compressed size and the compression u
     REQUIRE(q.has_value());
     CHECK(q->record.attrs.front().compressed_size == 0);
 }
+
+TEST_CASE("index entries cannot overlap the update sequence array", "[hardening]") {
+    Bytes b(4096);
+    put<u32>(b, 0, magic_indx);
+    put<u16>(b, 4, 0x28);
+    put<u16>(b, 6, 9);
+    const u32 entries_off = 0x10; // The entries start at 0x28, on the array.
+    put<u32>(b, 0x18, entries_off);
+    put<u32>(b, 0x1C, entries_off + 0x10);
+    put<u32>(b, 0x20, 4096 - 0x18);
+    put<u16>(b, 0x18 + entries_off + 8, 0x10);
+    put<u16>(b, 0x18 + entries_off + 0x0C, index_entry_flags::last);
+    std::vector<std::string> problems;
+    CHECK_FALSE(parse_index_block(b, 0, false, problems).has_value());
+    // The same block with the entries after the array is valid.
+    put<u32>(b, 0x18, 0x28);
+    put<u32>(b, 0x1C, 0x38);
+    put<u16>(b, 0x18 + 0x28 + 8, 0x10);
+    put<u16>(b, 0x18 + 0x28 + 0x0C, index_entry_flags::last);
+    CHECK(parse_index_block(b, 0, false, problems).has_value());
 }
 
 TEST_CASE("a large record or block size uses the power-of-two form", "[hardening]") {

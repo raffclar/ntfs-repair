@@ -162,6 +162,11 @@ Result<IndexNode> parse_index_block(ByteSpan b, u64 expected_vcn, bool view, std
     if (!node) {
         return std::unexpected(node.error());
     }
+    // The entries must start after the update sequence array, or the fixups change the entries.
+    const u32 usa_end = get<u16>(b, 4) + 2U * get<u16>(b, 6);
+    if (block_header_size + get<u32>(b, block_header_size) < usa_end) {
+        return failf(Errc::corrupt, "index block at VCN {}: the entries overlap the update sequence array", vcn);
+    }
     if (block_header_size + node->allocated_size != b.size()) {
         problems.push_back(std::format("index block at VCN {} has allocated size {} (expected {})", vcn,
                                        node->allocated_size, b.size() - block_header_size));
