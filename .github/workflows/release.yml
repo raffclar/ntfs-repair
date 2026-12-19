@@ -208,7 +208,17 @@ jobs:
           SHA: ${{ needs.verify.outputs.sha }}
         run: |
           # Create the tag first. The API refuses a tag that exists, also one made while this
-          # job waited for an approval. Then the release can only use this tag.
-          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SHA" >/dev/null
+          # job waited for an approval. Then the release can only use this tag. A tag that points
+          # at $SHA already comes from an earlier attempt of this job (for example when
+          # "gh release create" failed), so use it: Actions cannot delete a tag.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq '.object.sha' 2>/dev/null || true)
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SHA" >/dev/null
+          elif [[ "$existing" != "$SHA" ]]; then
+            echo "::error::the tag v$VERSION exists and points to $existing, not to $SHA."
+            exit 1
+          else
+            echo "The tag v$VERSION points to $SHA already (an earlier attempt); using it."
+          fi
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "ntfs-chkdsk v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

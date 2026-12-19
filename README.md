@@ -212,13 +212,15 @@ the next release.
    `CHANGELOG.md`. Merge this change. A merge into main does not make a release.
 2. When CI has passed on that commit, and it is still the tip of main, move the `release` branch
    to it: `git push origin main:release`.
-3. The Release workflow checks that the commit is on main and passed CI, and that the commit types
-   give the version in the files. Then it builds, attests, creates the tag `vX.Y.Z` and publishes
-   the release.
+3. The Release workflow checks that the commit is the tip of main and of `release`, that it passed
+   CI, and that the commit types give the version in the files. Then it builds, attests, creates
+   the tag `vX.Y.Z` and publishes the release. A merge into main before the workflow starts stops
+   it: move `release` to the new tip. If the publish job fails after it created the tag, re-run
+   the failed jobs of that run; it uses the tag that points to the commit.
 
 The release steps always come from main: GitHub takes a `workflow_run` workflow from the default
 branch. The rulesets in `.github/rulesets` let only an admin move `release` (fast-forward only)
-and let only GitHub Actions create `v*` tags. They also refuse a push that changes
+and let only GitHub Actions and admins create `v*` tags. They also refuse a push that changes
 `.github/workflows` or `.github/actions`, except by an admin, so the workflows change only on
 main. Import them in the repository settings (Rules, Rulesets, Import a ruleset).
 
