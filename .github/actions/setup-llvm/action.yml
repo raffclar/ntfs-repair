@@ -17,9 +17,12 @@ runs:
       run: |
         key="$RUNNER_TEMP/llvm.asc"
         curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
-        got=$(gpg --show-keys --with-colons "$key" | awk -F: '/^fpr/ {print $10; exit}')
-        if [[ "$got" != "$LLVM_KEY_FINGERPRINT" ]]; then
-          echo "::error::apt.llvm.org key fingerprint is $got, expected $LLVM_KEY_FINGERPRINT"
+        # The file must hold exactly one primary key, with the expected fingerprint. A second key
+        # in the file would be trusted too.
+        keys=$(gpg --show-keys --with-colons "$key" | grep -c '^pub:' || true)
+        got=$(gpg --show-keys --with-colons "$key" | awk -F: '/^pub/ {p=1; next} p && /^fpr/ {print $10; exit}')
+        if [[ "$keys" != 1 || "$got" != "$LLVM_KEY_FINGERPRINT" ]]; then
+          echo "::error::apt.llvm.org key file has $keys keys and fingerprint $got, expected 1 key with $LLVM_KEY_FINGERPRINT"
           exit 1
         fi
         sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg "$key"
