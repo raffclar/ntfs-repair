@@ -94,6 +94,14 @@
           {
             "context": "Windows chkdsk oracle",
             "integration_id": 15368
+          },
+          {
+            "context": "Release build linux",
+            "integration_id": 15368
+          },
+          {
+            "context": "Release build windows",
+            "integration_id": 15368
           }
         ]
       }

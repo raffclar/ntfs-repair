@@ -49,7 +49,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
-            --event push --status completed --limit 1 --json conclusion --jq '.[0].conclusion // ""')
+            --branch main --event push --status completed --limit 1 --json conclusion --jq '.[0].conclusion // ""')
           if [[ "$conclusion" != success ]]; then
             echo "::error::CI on $GITHUB_SHA has the result '$conclusion'. Wait for a CI pass on main, then tag again."
             exit 1
