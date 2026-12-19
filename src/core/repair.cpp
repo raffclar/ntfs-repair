@@ -48,6 +48,7 @@ public:
                 return s;
             }
             files_[n] = FileInfo{};
+            ++out_.data_loss.records_freed;
             log(std::format("Deleted corrupt file record segment {}.", n));
         }
         for (u64 n : m.records_to_rewrite) {
@@ -275,18 +276,24 @@ private:
         }
         auto rec = std::move(parsed->record);
         std::set<u32> bad_offsets;
+        std::set<u32> size_offsets;
         for (const auto& f : parsed->findings) {
             switch (f.code) {
+            case Code::attr_unknown_type: bad_offsets.insert(static_cast<u32>(f.arg0)); break;
             case Code::attr_runlist_invalid:
             case Code::attr_runlist_out_of_volume:
-            case Code::attr_sizes_invalid:
-            case Code::attr_unknown_type: bad_offsets.insert(static_cast<u32>(f.arg0)); break;
+            case Code::attr_sizes_invalid: size_offsets.insert(static_cast<u32>(f.arg0)); break;
             default: break;
             }
         }
+        const u64 clusters = writer_->volume().cluster_count();
+        const u64 cs = writer_->volume().cluster_size();
         std::vector<Attribute> keep;
         for (auto& a : rec.attrs) {
             bool drop = bad_offsets.contains(a.offset_in_record);
+            if (!drop && size_offsets.contains(a.offset_in_record) && !a.resident) {
+                drop = !fix_attribute_header(a, n, clusters, cs);
+            }
             if (!drop && a.type == AttrType::standard_information) {
                 drop = !a.resident || !StandardInformation::parse(a.value);
             }
@@ -296,11 +303,13 @@ private:
             if (drop) {
                 log(std::format("Deleting corrupt attribute record ({:#x}, \"{}\") from file record segment {}.",
                                 static_cast<u32>(a.type), to_utf8(a.name), n));
+                ++out_.data_loss.attributes_deleted;
                 continue;
             }
             keep.push_back(std::move(a));
         }
         if (!rec.attrs_complete) {
+            ++out_.data_loss.attribute_tails_cut;
             log(std::format("Deleted the corrupt end of the attribute list in file record segment {}.", n));
         }
         std::ranges::stable_sort(keep, [](const Attribute& a, const Attribute& b) {
@@ -371,6 +380,43 @@ private:
         }
         refresh(n, rec);
         return {};
+    }
+
+    // Corrects the header of a non-resident attribute, as chkdsk does, instead of deleting it.
+    // A run outside the volume becomes a sparse run: those clusters are lost, the rest stays.
+    // Gives false when the runs cannot be used at all.
+    bool fix_attribute_header(Attribute& a, u64 n, u64 clusters, u64 cs) {
+        if (a.lowest_vcn != 0) {
+            return false;
+        }
+        u64 lost = 0;
+        for (auto& r : a.runs) {
+            if (!r.sparse() &&
+                (r.lcn < 0 || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn))) {
+                lost += r.length;
+                r.lcn = -1;
+            }
+        }
+        if (lost > 0) {
+            log(std::format("Replaced {} clusters outside the volume with a sparse range in file {}.", lost, n));
+            ++out_.data_loss.ranges_zeroed;
+        }
+        const u64 vcns = runlist_clusters(a.runs);
+        if (vcns == 0 && a.data_size > 0) {
+            return false;
+        }
+        if (a.highest_vcn + 1 != vcns) {
+            a.highest_vcn = vcns - 1;
+            log(std::format("Corrected the last VCN of attribute {:#x} of file {}.", static_cast<u32>(a.type), n));
+        }
+        const u64 allocated = vcns * cs;
+        if (a.allocated_size != allocated || a.data_size > allocated || a.initialized_size > a.data_size) {
+            a.allocated_size = allocated;
+            a.data_size = std::min(a.data_size, allocated);
+            a.initialized_size = std::min(a.initialized_size, a.data_size);
+            log(std::format("Corrected the sizes of attribute {:#x} of file {}.", static_cast<u32>(a.type), n));
+        }
+        return true;
     }
 
     // The writer can grow the $MFT, so a new record can be past the end of files_.

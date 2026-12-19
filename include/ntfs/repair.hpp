@@ -14,11 +14,23 @@ struct RepairOptions {
     std::function<void(const std::string&)> on_action;
 };
 
+// The repair actions that lose user data. The CLI writes them only with --allow-data-loss.
+struct DataLoss {
+    u64 records_freed = 0;       // corrupt records, and extension records without a base record
+    u64 attributes_deleted = 0;  // attributes that the repair cannot correct
+    u64 attribute_tails_cut = 0; // records that lost the attributes after a corrupt attribute header
+    u64 ranges_zeroed = 0;       // runs outside the volume that became sparse ranges
+    [[nodiscard]] bool any() const noexcept {
+        return records_freed + attributes_deleted + attribute_tails_cut + ranges_zeroed > 0;
+    }
+};
+
 struct RepairResult {
     CheckResult before;
     CheckResult after;
     std::vector<std::string> actions;
     unsigned passes = 0;
+    DataLoss data_loss;
     // True when the last check found no problem of minor severity or higher.
     bool clean = false;
 };

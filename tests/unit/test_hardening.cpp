@@ -283,6 +283,48 @@ TEST_CASE("orphans with the same name get different names in found.000", "[harde
     CHECK(test::find_path(*dev, std::format("/found.000/dup.{}.1", recs[2])).has_value());
 }
 
+TEST_CASE("a run outside the volume becomes sparse and the attribute stays", "[hardening]") {
+    auto dev = volume();
+    REQUIRE(test::corrupt(*dev, "runlist-out-of-volume").has_value());
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->data_loss.ranges_zeroed == 1);
+    CHECK(r->data_loss.attributes_deleted == 0);
+    auto ref = test::find_path(*dev, "/docs/other.bin");
+    REQUIRE(ref.has_value());
+    auto vol = Volume::open(*dev);
+    auto rec = (*vol)->read_record(ref->record());
+    REQUIRE(rec.has_value());
+    const auto* d = rec->record.find(AttrType::data);
+    REQUIRE(d != nullptr);
+    CHECK(d->data_size == 40 * 1024);
+}
+
+TEST_CASE("wrong attribute sizes are corrected, not deleted", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        auto rec = (*w)->load(ref->record());
+        auto* d = rec->find(AttrType::data);
+        d->initialized_size = d->data_size + 4096;
+        d->highest_vcn += 3;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    auto vol = Volume::open(*dev);
+    auto rec = (*vol)->read_record(ref->record());
+    auto data = (*vol)->read_attribute(rec->record, AttrType::data, u"");
+    REQUIRE(data.has_value());
+    CHECK(data->size() == 200 * 1024);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
