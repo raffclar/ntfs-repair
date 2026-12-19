@@ -3,6 +3,8 @@
 // Regression tests for the findings of the 2026-12-19 review.
 #include "support.hpp"
 
+#include "ntfs/fixup.hpp"
+#include "ntfs/logfile.hpp"
 #include "ntfs/repair.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -43,6 +45,36 @@ TEST_CASE("runs outside the volume cause no I/O", "[hardening]") {
     CHECK_FALSE((*vol)->read_runs(std::span(&last, 1), 0, 8192).has_value());
     const Run top{0, std::numeric_limits<i64>::max() - 1, 4};
     CHECK_FALSE(runlist_lookup(std::span(&top, 1), 3).has_value());
+}
+
+namespace {
+Bytes restart_page(u64 lsn, bool clean) {
+    Bytes page(4096);
+    put<u32>(page, 0, magic_rstr);
+    put<u16>(page, 4, 0x1E);
+    put<u16>(page, 6, 9);
+    put<u32>(page, 0x10, 4096);
+    put<u32>(page, 0x14, 4096);
+    put<u16>(page, 0x18, 0x30);
+    put<u64>(page, 0x30, lsn);
+    put<u16>(page, 0x3C, clean ? 0xFFFF : 0);
+    put<u16>(page, 0x3E, 0);
+    REQUIRE(prepare_fixups(page).has_value());
+    return page;
+}
+
+LogFileState log_state(const Bytes& a, const Bytes& b) {
+    Bytes head = a;
+    head.insert(head.end(), b.begin(), b.end());
+    return inspect_logfile(head).state;
+}
+} // namespace
+
+TEST_CASE("the newer $LogFile restart page decides", "[hardening]") {
+    CHECK(log_state(restart_page(1, true), restart_page(2, false)) == LogFileState::unclean);
+    CHECK(log_state(restart_page(2, false), restart_page(1, true)) == LogFileState::unclean);
+    CHECK(log_state(restart_page(2, true), restart_page(1, false)) == LogFileState::clean);
+    CHECK(log_state(restart_page(5, true), restart_page(5, false)) == LogFileState::unclean);
 }
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
