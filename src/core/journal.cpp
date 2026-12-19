@@ -24,7 +24,11 @@ namespace ntfs {
 namespace {
 
 constexpr std::array<char, 12> magic = {'N', 'T', 'F', 'S', 'C', 'H', 'K', 'U', 'N', 'D', 'O', '\0'};
-constexpr u32 version = 1;
+constexpr u32 version = 2;
+// Each extent also holds a CRC of the new bytes of each block of this size. A crash can tear a
+// write, so that some blocks of a range hold new bytes and some hold old bytes. The block CRCs let
+// undo accept such a range without --force.
+constexpr std::size_t crc_block = 512;
 constexpr std::size_t header_size = 64;
 constexpr std::size_t extent_header_size = 24;
 constexpr std::size_t state_offset = 16;
@@ -133,6 +137,7 @@ struct ParsedUndo {
         u32 crc_old;
         u32 crc_new;
         ByteSpan old;
+        ByteSpan block_crcs; // a u32 CRC of the new bytes of each crc_block bytes
     };
     std::vector<Item> items;
 };
@@ -170,14 +175,32 @@ Result<ParsedUndo> parse_undo(ByteSpan d) {
         if (crc32(it.old) != it.crc_old) {
             return failf(Errc::corrupt, "the undo data for offset {} is damaged (CRC mismatch)", it.offset);
         }
+        const std::size_t crcs = div_ceil(len, crc_block) * 4;
+        if (!in_bounds(d.size(), pos + extent_header_size + len, crcs)) {
+            return fail(Errc::corrupt, "the undo file is truncated");
+        }
+        it.block_crcs = d.subspan(pos + extent_header_size + len, crcs);
         p.info.bytes += len;
         p.items.push_back(it);
-        pos += extent_header_size + len;
+        pos += extent_header_size + len + crcs;
     }
     if (!in_bounds(d.size(), pos, 4) || std::memcmp(d.data() + pos, "END!", 4) != 0) {
         return fail(Errc::corrupt, "the undo file has no end marker (it was not written completely)");
     }
     return p;
+}
+
+// True when each block of cur holds either the old bytes or the new bytes: the state that a
+// crash during the write leaves.
+bool torn_write(const ParsedUndo::Item& it, ByteSpan cur) {
+    for (std::size_t b = 0, i = 0; b < cur.size(); b += crc_block, ++i) {
+        const std::size_t n = std::min(crc_block, cur.size() - b);
+        const u32 c = crc32(cur.subspan(b, n));
+        if (c != get<u32>(it.block_crcs, i * 4) && c != crc32(it.old.subspan(b, n))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -204,6 +227,11 @@ Status commit_changes(Device& target, std::span<const OverlayDevice::Extent> cha
         put<u32>(file, at + 12, crc32(*old));
         put<u32>(file, at + 16, crc32(c.data));
         file.insert(file.end(), old->begin(), old->end());
+        for (std::size_t b = 0; b < c.data.size(); b += crc_block) {
+            Bytes crc(4);
+            put<u32>(crc, 0, crc32(ByteSpan(c.data).subspan(b, std::min(crc_block, c.data.size() - b))));
+            file.insert(file.end(), crc.begin(), crc.end());
+        }
     }
     for (char ch : {'E', 'N', 'D', '!'}) {
         file.push_back(static_cast<std::byte>(ch));
@@ -263,7 +291,7 @@ Result<UndoInfo> apply_undo(Device& target, const std::filesystem::path& undo_pa
         const u32 c = crc32(*cur);
         if (c == it.crc_old) {
             needed[i] = false;
-        } else if (c == it.crc_new || force) {
+        } else if (c == it.crc_new || force || torn_write(it, *cur)) {
             needed[i] = true;
         } else {
             return failf(Errc::verification_failed,

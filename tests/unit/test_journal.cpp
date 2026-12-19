@@ -81,3 +81,27 @@ TEST_CASE("a damaged undo file is rejected", "[journal]") {
     CHECK_FALSE(read_undo_info(undo).has_value());
     std::filesystem::remove(undo);
 }
+
+TEST_CASE("undo restores a range that a crash left half written", "[journal]") {
+    MemoryDevice dev(64 * 1024);
+    for (std::size_t i = 0; i < dev.data().size(); ++i) {
+        dev.data()[i] = static_cast<std::byte>((i * 7) & 0xFF);
+    }
+    const Bytes original = dev.data();
+    OverlayDevice ov(dev);
+    REQUIRE(ov.write(1000, Bytes(3000, std::byte{1})).has_value());
+    auto changes = ov.changes();
+    REQUIRE(changes.has_value());
+    const auto undo = temp_undo("torn");
+    REQUIRE(commit_changes(dev, *changes, undo, 1).has_value());
+    // The first two blocks of 512 bytes hold the old bytes again, as after a crash in the write.
+    std::copy_n(original.begin() + 1000, 1024, dev.data().begin() + 1000);
+    auto mixed = dev.data();
+    // One byte inside a block that is neither old nor new is still a change after the repair.
+    dev.data()[2500] = std::byte{0x77};
+    CHECK_FALSE(apply_undo(dev, undo, false).has_value());
+    dev.data() = mixed;
+    REQUIRE(apply_undo(dev, undo, false).has_value());
+    CHECK(dev.data() == original);
+    std::filesystem::remove(undo);
+}
