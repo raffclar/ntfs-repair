@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <expected>
@@ -126,6 +127,10 @@ template <typename T>
 template <typename T>
     requires std::is_integral_v<T>
 inline void put(MutableByteSpan buf, std::size_t off, T v) noexcept {
+    // A write past the end is a program error. Stop, and do not damage memory (or a volume).
+    if (off > buf.size() || buf.size() - off < sizeof(T)) [[unlikely]] {
+        std::abort();
+    }
     store_le<T>(buf.data() + off, v);
 }
 
