@@ -680,6 +680,10 @@ private:
             for (const auto& e : *entries) {
                 const u64 t = e.ref.record();
                 if (t == n) {
+                    // When the parse of the record stopped early, the later attributes are not known.
+                    if (!f.attrs_complete) {
+                        continue;
+                    }
                     const bool present = std::ranges::any_of(rec->record.attrs, [&](const Attribute& a) {
                         return a.type == e.type && a.name == e.name && a.instance == e.instance;
                     });
@@ -730,7 +734,9 @@ private:
                     f.has_i30_root ? std::format("file {} has a $I30 index but is not marked as a directory", n)
                                    : std::format("file {} is marked as a directory but has no $I30 index", n),
                     !is_system_record(n) || n == sysfile::root);
-                res_.model.records_to_rewrite.insert(n);
+                if (!is_system_record(n) || n == sysfile::root) {
+                    res_.model.records_to_rewrite.insert(n);
+                }
             }
             u16 expected = 0;
             for (const auto& nl : f.names) {
@@ -1260,16 +1266,21 @@ private:
                 add(Code::security_hash_mismatch, sysfile::secure,
                     std::format("security descriptor {} has a wrong hash", e.security_id), true, e.security_id);
             }
-            by_id[e.security_id] = &e;
+            if (!by_id.emplace(e.security_id, &e).second) {
+                add(Code::security_stream_invalid, sysfile::secure,
+                    std::format("$SDS holds security id {} twice; the first entry is used", e.security_id));
+                continue;
+            }
             m.security_ids.insert(e.security_id);
         }
         res_.stats.security_descriptors = by_id.size();
-        auto check_view = [&](std::u16string_view name, bool by_hash) {
+        // Returns the ids that the index lists, or nothing when the index is missing.
+        auto check_view = [&](std::u16string_view name, bool by_hash) -> std::optional<std::set<u32>> {
             if (!vol_->attribute(rec->record, AttrType::index_root, name)) {
                 m.security_indexes_wrong = true;
                 add(Code::security_index_mismatch, sysfile::secure,
                     std::format("$Secure has no {} index", to_utf8(name)), true);
-                return;
+                return std::nullopt;
             }
             auto walk = walk_index(*vol_, rec->record, name);
             for (auto& f : walk.findings) {
@@ -1292,16 +1303,26 @@ private:
                 }
                 listed.insert(id);
             }
+            return listed;
+        };
+        const auto sii = check_view(u"$SII", false);
+        const auto sdh = check_view(u"$SDH", true);
+        // Windows chkdsk removes unused descriptors from both indexes and leaves their bytes in
+        // $SDS. An id in neither index is such a descriptor. An id in only one index is a mismatch.
+        u64 removed = 0;
+        if (sii && sdh) {
             for (const auto& [id, e] : by_id) {
-                if (!listed.contains(id)) {
+                const bool in_sii = sii->contains(id);
+                const bool in_sdh = sdh->contains(id);
+                if (!in_sii && !in_sdh) {
+                    ++removed;
+                } else if (in_sii != in_sdh) {
                     m.security_indexes_wrong = true;
                     add(Code::security_index_mismatch, sysfile::secure,
-                        std::format("security id {} is missing from {}", id, to_utf8(name)), true, id);
+                        std::format("security id {} is missing from {}", id, in_sii ? "$SDH" : "$SII"), true, id);
                 }
             }
-        };
-        check_view(u"$SII", false);
-        check_view(u"$SDH", true);
+        }
 
         std::set<u32> used;
         if (sysfile::root < nrec_ && m.security_ids.contains(files[sysfile::root].security_id)) {
@@ -1326,7 +1347,9 @@ private:
         const u64 unused = by_id.size() - std::min<u64>(by_id.size(), used.size());
         if (unused > 0) {
             add(Code::security_descriptor_unused, sysfile::secure,
-                std::format("{} security descriptors are not used by any file", unused), false, unused);
+                std::format("{} security descriptors are not used by any file ({} of them are in no index)", unused,
+                            removed),
+                false, unused);
         }
         progress(Stage::security, 1, 1);
     }
