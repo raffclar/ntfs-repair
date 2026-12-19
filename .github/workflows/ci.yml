@@ -14,6 +14,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # "edited": a new pull request title must be checked too (a squash merge uses it).
+    types: [opened, synchronize, reopened, edited]
 
 permissions: {}
 

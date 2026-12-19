@@ -5,9 +5,13 @@
 #   bug:   a correction. The next release increments PATCH.
 #   feat:  a new function or a change in behaviour. The next release increments MINOR.
 #   misc:  tests, CI, documents and formatting. This type does not change the version.
-# Put "!" after the type (for example "feat!: ") for a change that is not compatible with the
+# Put "!" after bug or feat (for example "feat!: ") for a change that is not compatible with the
 # previous release (a removed option, a changed exit code or report format). The next release then
-# increments MAJOR.
+# increments MAJOR. "misc!" is not valid: misc never changes the version.
+#
+# scripts/commit-types-skip.txt lists commits (full SHA, one on each line) that have no valid type
+# but are on main already. check and bump ignore them, so that one bad subject (for example from a
+# squash merge) cannot block every later release.
 #
 # Usage:
 #   commit-types.sh check <range>    Fail when a commit subject in <range> has no valid type.
@@ -16,39 +20,62 @@
 #   commit-types.sh next [<ref>]     Print the next version for <ref> (default HEAD), from the last
 #                                    release tag vX.Y.Z before <ref>, or from 0.0.0 with no tag.
 set -euo pipefail
+# Without this, a failure inside $(...) does not stop the script.
+shopt -s inherit_errexit
 
-readonly type_re='^(bug|feat|misc)(!)?: [^ ]'
+readonly type_re='^((bug|feat)(!)?|misc): [^ ]'
+readonly skip_file="$(dirname "$0")/commit-types-skip.txt"
 
+# The commits as "SHA subject" lines, without the commits in the skip file. A failure of git log
+# stops the script (set -e), so a bad range cannot check zero commits and pass.
 subjects() {
-    git log --no-merges --format='%H %s' "$@"
+    local out skip=""
+    out=$(git log --no-merges --format='%H %s' "$@")
+    [[ -f $skip_file ]] && skip=$(grep -Eo '^[0-9a-f]{40}' "$skip_file" || true)
+    if [[ -n $skip ]]; then
+        grep -vF -f <(printf '%s\n' "$skip") <<<"$out" || true
+    elif [[ -n $out ]]; then
+        printf '%s\n' "$out"
+    fi
 }
 
 check() {
-    local bad=0 sha subject
+    local bad=0 sha subject list
+    list=$(subjects "$@")
     while read -r sha subject; do
+        [[ -n $sha ]] || continue
         if [[ ! "$subject" =~ $type_re ]]; then
             echo "::error::${sha:0:12} \"$subject\" has no type. Start the subject with bug: , feat: or misc: ."
             if [[ "$subject" =~ ^[^\ ]+\ -\  ]]; then
                 echo "  The subject starts with a branch prefix (a prepare-commit-msg hook can add it). Remove it."
+            elif [[ "$subject" == Revert* ]]; then
+                echo "  Give a revert the type of the change that it makes, for example: bug: Revert \"...\"."
+            elif [[ "$subject" == misc!* ]]; then
+                echo "  misc never changes the version, so it cannot have \"!\"."
             fi
             bad=1
         fi
-    done < <(subjects "$@")
+    done <<<"$list"
     return "$bad"
 }
 
 bump() {
-    local level=none subject
-    while read -r _ subject; do
-        [[ "$subject" =~ $type_re ]] || { echo "a subject has no type: $subject" >&2; return 1; }
-        if [[ -n "${BASH_REMATCH[2]}" ]]; then
+    local level=none sha subject list
+    list=$(subjects "$@")
+    while read -r sha subject; do
+        [[ -n $sha ]] || continue
+        [[ "$subject" =~ $type_re ]] || {
+            echo "${sha:0:12} has no type: $subject. Add its SHA to $skip_file to skip it." >&2
+            return 1
+        }
+        if [[ -n "${BASH_REMATCH[3]}" ]]; then
             level=major
-        elif [[ "${BASH_REMATCH[1]}" == feat && "$level" != major ]]; then
+        elif [[ "${BASH_REMATCH[2]}" == feat && "$level" != major ]]; then
             level=minor
-        elif [[ "${BASH_REMATCH[1]}" == bug && "$level" == none ]]; then
+        elif [[ "${BASH_REMATCH[2]}" == bug && "$level" == none ]]; then
             level=patch
         fi
-    done < <(subjects "$@")
+    done <<<"$list"
     echo "$level"
 }
 
