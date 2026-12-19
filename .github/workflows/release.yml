@@ -137,6 +137,20 @@ jobs:
           cmake --build --preset "$PRESET"
           ./build/"$PRESET"/ntfs-chkdsk --version
           cpack --preset "$PRESET" -B "$RUNNER_TEMP/dist"
+      - name: Test the release build
+        shell: bash
+        env:
+          PRESET: ${{ matrix.preset }}
+          OS: ${{ matrix.os }}
+        run: |
+          # The same release settings with the tests, and the CLI test runs the binary above.
+          extra=()
+          [[ "$OS" == linux ]] && extra=(-DCMAKE_CXX_COMPILER=g++-14)
+          exe="$PWD/build/$PRESET/ntfs-chkdsk"
+          [[ "$OS" == windows ]] && exe="$exe.exe"
+          cmake --preset "$PRESET-test" "${extra[@]}" -DNTFSCHK_CLI_UNDER_TEST="$exe"
+          cmake --build --preset "$PRESET-test"
+          ctest --preset "$PRESET-test"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.os }}

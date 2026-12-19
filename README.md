@@ -32,6 +32,9 @@ ntfs-chkdsk repair /dev/sdb1
 
 ## Install
 
+The Linux binary needs glibc 2.38 or later (for example Debian 13, Ubuntu 24.04 or Fedora 39). On
+an older system, build from source.
+
 Download the archive for your system from the [releases page](https://github.com/raffclar/ntfs-chkdsk/releases). Every release is built and signed on GitHub.
 To check that a file came from this repository's release workflow:
 

@@ -97,6 +97,15 @@
       }
     },
     {
+      "name": "linux-dist-test",
+      "displayName": "Linux release binary with the tests",
+      "inherits": "linux-dist",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "tests",
+        "NTFSCHK_BUILD_TESTS": "ON"
+      }
+    },
+    {
       "name": "windows-base",
       "hidden": true,
       "inherits": "base",
@@ -135,6 +144,15 @@
         "CMAKE_BUILD_TYPE": "Release",
         "VCPKG_MANIFEST_FEATURES": "",
         "NTFSCHK_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "windows-dist-test",
+      "displayName": "Windows release binary with the tests",
+      "inherits": "windows-dist",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "tests",
+        "NTFSCHK_BUILD_TESTS": "ON"
       }
     }
   ],
@@ -178,6 +196,14 @@
     {
       "name": "windows-dist",
       "configurePreset": "windows-dist"
+    },
+    {
+      "name": "linux-dist-test",
+      "configurePreset": "linux-dist-test"
+    },
+    {
+      "name": "windows-dist-test",
+      "configurePreset": "windows-dist-test"
     }
   ],
   "testPresets": [
@@ -261,6 +287,28 @@
         "exclude": {
           "label": "slow"
         }
+      }
+    },
+    {
+      "name": "linux-dist-test",
+      "configurePreset": "linux-dist-test",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "timeout": 600
+      }
+    },
+    {
+      "name": "windows-dist-test",
+      "configurePreset": "windows-dist-test",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "timeout": 600
       }
     }
   ],
