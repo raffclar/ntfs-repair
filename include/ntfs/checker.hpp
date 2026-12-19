@@ -97,6 +97,9 @@ struct VolumeModel {
     bool boot_backup_wrong = false;
     bool boot_primary_wrong = false;
     bool security_indexes_wrong = false;
+    // A corrupt record, or a record that did not parse to its end, can own clusters that the
+    // checker cannot see. Then the bitmap repair only adds bits and never removes them.
+    bool cluster_owners_unknown = false;
     std::set<u64> records_bad_security_id;
     std::set<u32> security_ids;
     u32 default_security_id = 0;

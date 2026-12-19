@@ -3,6 +3,7 @@
 // Regression tests for the findings of the 2026-12-19 review.
 #include "support.hpp"
 
+#include "ntfs/attrs.hpp"
 #include "ntfs/fixup.hpp"
 #include "ntfs/logfile.hpp"
 #include "ntfs/partition.hpp"
@@ -31,7 +32,80 @@ Bytes record_bytes(MemoryDevice& dev, u64 n) {
     return *raw;
 }
 
+// Moves one attribute of the file at path into a new extension record, and gives the base record
+// an $ATTRIBUTE_LIST. Gives the number of the extension record.
+u64 move_to_extension(MemoryDevice& dev, std::string_view path, AttrType type, std::u16string_view name = {}) {
+    auto ref = test::find_path(dev, path);
+    REQUIRE(ref.has_value());
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    auto base = (*w)->load(ref->record());
+    REQUIRE(base.has_value());
+    auto er = (*w)->allocate_record();
+    REQUIRE(er.has_value());
+    MftRecord ext;
+    ext.number = er->record();
+    ext.sequence = er->sequence();
+    ext.flags = record_flags::in_use;
+    ext.base = base->ref();
+    auto it = std::ranges::find_if(base->attrs, [&](const Attribute& a) { return a.type == type && a.name == name; });
+    REQUIRE(it != base->attrs.end());
+    Attribute moved = *it;
+    base->attrs.erase(it);
+    moved.instance = ext.next_instance++;
+    ext.attrs.push_back(moved);
+    std::vector<AttrListEntry> list;
+    for (const auto& a : base->attrs) {
+        list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
+    }
+    list.push_back({moved.type, 0, moved.lowest_vcn, ext.ref(), moved.instance, moved.name});
+    std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+        return a.type != b.type ? a.type < b.type : a.name < b.name;
+    });
+    Attribute al;
+    al.type = AttrType::attribute_list;
+    al.value = serialize_attribute_list(list);
+    al.instance = base->next_instance++;
+    base->attrs.push_back(al);
+    std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) {
+        return a.type != b.type ? a.type < b.type : a.name < b.name;
+    });
+    REQUIRE((*w)->store(ext).has_value());
+    REQUIRE((*w)->store(*base).has_value());
+    REQUIRE((*w)->flush().has_value());
+    return ext.number;
+}
 } // namespace
+
+TEST_CASE("a file with an attribute list checks clean", "[hardening]") {
+    auto dev = volume();
+    move_to_extension(*dev, "/docs/big.bin", AttrType::data);
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    INFO((r->findings.empty() ? std::string() : r->findings.front().message));
+    CHECK(r->findings.empty());
+}
+
+TEST_CASE("a base record that stops early keeps its extension and clusters", "[hardening]") {
+    auto dev = volume();
+    const u64 ext = move_to_extension(*dev, "/docs/big.bin", AttrType::data);
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    // Break the length of $STANDARD_INFORMATION, the first attribute. The parse stops there and
+    // never sees $ATTRIBUTE_LIST.
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    const u64 off = *(*vol)->record_offset(ref->record());
+    Bytes raw = *(*vol)->read_record_raw(ref->record());
+    const u16 first = get<u16>(raw, 0x14);
+    REQUIRE(dev->write(off + first + 4, Bytes{std::byte{3}, std::byte{0}, std::byte{0}, std::byte{0}}).has_value());
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::extension_record_orphan) == 0);
+    CHECK_FALSE(r->model.records_to_free.contains(ext));
+    CHECK(r->model.cluster_owners_unknown);
+    CHECK(r->count(Code::bitmap_free_marked_used) == 0);
+}
 
 TEST_CASE("runs outside the volume cause no I/O", "[hardening]") {
     auto dev = volume();

@@ -614,8 +614,11 @@ private:
                 continue;
             }
             const u64 b = f.base.record();
+            // When the parse of the base record stopped early, the attribute list can be in the
+            // part that was not read. Keep the extension: it can hold the only copy of the data.
             const bool ok = b < nrec_ && files[b].usable() && files[b].is_base() &&
-                            files[b].sequence == f.base.sequence() && files[b].has_attr_list;
+                            files[b].sequence == f.base.sequence() &&
+                            (files[b].has_attr_list || !files[b].attrs_complete);
             if (!ok) {
                 res_.model.records_to_free.insert(n);
                 add(Code::extension_record_orphan, n,
@@ -725,6 +728,10 @@ private:
         };
         auto& st = res_.stats;
         for (u64 n = 0; n < nrec_; ++n) {
+            const auto& f = files[n];
+            if (f.state == RecordState::corrupt || (f.usable() && !f.attrs_complete)) {
+                res_.model.cluster_owners_unknown = true;
+            }
             if (!owner_ok(n)) {
                 continue;
             }
@@ -771,7 +778,8 @@ private:
         compare_bitmap(words, clusters);
     }
 
-    void compare_bitmap(const std::vector<u64>& words, u64 clusters) {
+    void compare_bitmap(std::vector<u64>& words, u64 clusters) {
+        const bool keep_disk_bits = res_.model.cluster_owners_unknown;
         auto rec = vol_->read_record(sysfile::bitmap);
         if (!rec || !rec->record.in_use()) {
             add(Code::bitmap_size_invalid, sysfile::bitmap, "cannot read the $Bitmap file record");
@@ -811,6 +819,9 @@ private:
                     break;
                 }
                 const bool disk = ((static_cast<unsigned>((*data)[i / 8]) >> (i % 8)) & 1U) != 0;
+                if (disk && keep_disk_bits) {
+                    words[c / 64] |= u64{1} << (c % 64);
+                }
                 const bool real = ((words[c / 64] >> (c % 64)) & 1U) != 0;
                 free_bitmap += disk ? 0 : 1;
                 free_computed += real ? 0 : 1;
