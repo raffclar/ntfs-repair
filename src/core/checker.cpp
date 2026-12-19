@@ -1043,6 +1043,8 @@ private:
             }
             entries_total += walk.entries.size();
             std::unordered_set<std::u16string> seen;
+            std::unordered_set<std::u16string> seen_upper;
+            const Upcase& up = vol_->upcase();
             for (const auto& e : walk.entries) {
                 const FileRef ref = e.file_ref();
                 const u64 t = ref.record();
@@ -1101,6 +1103,19 @@ private:
                     bad(Code::index_entry_duplicate,
                         std::format("index $I30 of file {} has entry {} more than once", d, nm));
                     continue;
+                }
+                // Windows finds a Win32 name without regard to case. Two Win32 names that differ only in
+                // case cannot both be opened. POSIX names (from Linux) can differ only in case.
+                if (key->name_space == FileNameSpace::win32 || key->name_space == FileNameSpace::win32_and_dos) {
+                    std::u16string upper(key->name.size(), u'\0');
+                    std::ranges::transform(key->name, upper.begin(), [&](char16_t c) { return up.up(c); });
+                    if (!seen_upper.insert(std::move(upper)).second) {
+                        local.push_back(make_finding(Code::file_name_case_duplicate, d,
+                                                     std::format("directory {} has more than one Win32 name {} (the "
+                                                                 "names differ only in case)",
+                                                                 d, nm),
+                                                     t));
+                    }
                 }
                 const bool key_dir = (key->file_attributes & file_attr::dup_file_name_index_present) != 0;
                 if (key_dir != files[t].is_directory()) {

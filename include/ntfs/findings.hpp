@@ -79,6 +79,7 @@ enum class Stage : u8 {
     X(index_entry_sequence_mismatch, error, names)                                                                     \
     X(index_entry_name_missing, error, names)                                                                          \
     X(index_entry_duplicate, error, names)                                                                             \
+    X(file_name_case_duplicate, info, names)                                                                           \
     X(index_entry_dupinfo_stale, minor, names)                                                                         \
     X(file_name_parent_invalid, error, names)                                                                          \
     X(file_name_not_indexed, error, names)                                                                             \

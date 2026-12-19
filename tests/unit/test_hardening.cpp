@@ -1657,3 +1657,36 @@ TEST_CASE("the MBR reader finds logical partitions and stops at a loop in the EB
     REQUIRE(q.has_value());
     CHECK(q->size() == 2);
 }
+
+TEST_CASE("two Win32 names that differ only in case are found, and POSIX names are not", "[hardening]") {
+    const auto ns = GENERATE(FileNameSpace::win32, FileNameSpace::posix);
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        std::vector<IndexEntry> entries = walk_index((*w)->volume(), *root, u"$I30").entries;
+        // create_file() does not add the index entries. Add them, and rebuild the root index.
+        for (const char16_t* name : {u"Notes.txt", u"NOTES.TXT"}) {
+            NewFileSpec s;
+            s.parent = FileRef(sysfile::root, sysfile::root);
+            s.name = name;
+            s.name_space = ns;
+            auto made = (*w)->create_file(s);
+            REQUIRE(made.has_value());
+            entries.push_back(make_file_name_entry(made->ref, made->file_name));
+        }
+        const Collator coll(Collation::file_name, &(*w)->upcase());
+        std::ranges::sort(entries, [&](const auto& a, const auto& b) { return coll.compare(a.key, b.key) < 0; });
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->findings.size() == r->count(Code::file_name_case_duplicate));
+    CHECK(r->count(Code::file_name_case_duplicate) == (ns == FileNameSpace::win32 ? 1U : 0U));
+}
