@@ -429,12 +429,9 @@ private:
         if (rec.has_stored_number && rec.stored_number != static_cast<u32>(n)) {
             log(std::format("Corrected the record number stored in file record segment {}.", n));
         }
-        if (auto s = writer_->store(rec); !s) {
-            return s;
-        }
-        out_.data_loss += loss;
-        refresh(n, rec);
-        // Each later piece of an attribute that became sparse also gets the sparse flag.
+        // Each later piece of an attribute that became sparse also gets the sparse flag. Prepare
+        // and serialize those records before the first store, so that all pieces change or none.
+        std::vector<MftRecord> later;
         for (const auto& pr : sparse_pieces) {
             auto ext = writer_->load(pr.segment.record());
             if (!ext) {
@@ -445,11 +442,25 @@ private:
                     a.flags |= attr_flags::sparse;
                 }
             }
-            if (auto s = writer_->store(*ext); !s) {
-                log(std::format("Could not set the sparse flag in file record segment {}: {}", pr.segment.record(),
-                                s.error().message));
+            if (auto trial = serialize_record(*ext, writer_->volume().record_size()); !trial) {
+                return failf(Errc::corrupt, "cannot set the sparse flag in file record segment {}: {}",
+                             pr.segment.record(), trial.error().message);
+            }
+            later.push_back(std::move(*ext));
+        }
+        if (auto s = writer_->store(rec); !s) {
+            return s;
+        }
+        // The repair writes to an overlay. A failed store here stops the repair, so nothing of it
+        // reaches the volume, and the pieces cannot disagree on the volume.
+        for (auto& ext : later) {
+            if (auto s = writer_->store(ext); !s) {
+                return failf(Errc::io, "cannot set the sparse flag in file record segment {}: {}", ext.number,
+                             s.error().message);
             }
         }
+        out_.data_loss += loss;
+        refresh(n, rec);
         return {};
     }
 
