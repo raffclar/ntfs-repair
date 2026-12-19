@@ -500,38 +500,88 @@ private:
         return writer_->store(*rec);
     }
 
-    Result<FileRef> lost_and_found() {
+    // The upper-case names in directory dir. NTFS compares names without case.
+    std::set<std::u16string> names_in(u64 dir) const {
+        std::set<std::u16string> out;
         const auto& upcase = writer_->upcase();
-        for (u64 n = 0; n < files_.size(); ++n) {
-            const auto& f = files_[n];
-            if (!f.usable() || !f.has_i30_root) {
+        for (const auto& f : files_) {
+            if (!f.usable()) {
                 continue;
             }
             for (const auto& nl : f.names) {
-                if (nl.parent.record() == sysfile::root && upcase.names_equal_ignore_case(nl.name, u"found.000")) {
-                    return FileRef(n, f.sequence);
+                if (nl.parent.record() == dir && nl.name_space != FileNameSpace::dos) {
+                    out.insert(upper(upcase, nl.name));
                 }
             }
         }
-        NewFileSpec spec;
-        spec.parent = FileRef(sysfile::root, files_[sysfile::root].sequence);
-        spec.name = u"found.000";
-        spec.directory = true;
-        spec.file_attributes = file_attr::directory | file_attr::hidden | file_attr::system;
-        spec.security_id = files_[sysfile::root].security_id;
-        auto created = writer_->create_file(spec);
-        if (!created) {
-            return std::unexpected(created.error());
+        return out;
+    }
+
+    static std::u16string upper(const Upcase& upcase, std::u16string_view s) {
+        std::u16string u(s);
+        for (auto& c : u) {
+            c = upcase.up(c);
         }
-        auto rec = writer_->load(created->ref.record());
-        if (!rec) {
-            return std::unexpected(rec.error());
+        return u;
+    }
+
+    // Gives a name that is not in taken: the name itself, or the name with ".n" or ".n.k" added.
+    // The result has at most 255 UTF-16 code units, the NTFS limit.
+    static std::u16string unique_name(const Upcase& upcase, std::u16string_view name, u64 n,
+                                      std::set<std::u16string>& taken) {
+        constexpr std::size_t max_len = 255;
+        auto fit = [&](std::u16string_view suffix) {
+            std::u16string s(name.substr(0, max_len - suffix.size()));
+            return s + std::u16string(suffix);
+        };
+        std::u16string candidate = fit(u"");
+        for (u64 k = 0; !taken.insert(upper(upcase, candidate)).second; ++k) {
+            candidate = fit(from_utf8(k == 0 ? std::format(".{}", n) : std::format(".{}.{}", n, k)));
         }
-        file_info(created->ref.record()).state = RecordState::in_use;
-        refresh(created->ref.record(), *rec);
-        extra_dirs_.insert(sysfile::root);
-        log("Created the folder found.000 in the root directory for lost files.");
-        return created->ref;
+        return candidate;
+    }
+
+    Result<FileRef> lost_and_found() {
+        const auto& upcase = writer_->upcase();
+        auto root_names = names_in(sysfile::root);
+        // Use found.000, or the first free found.NNN when a file has that name.
+        for (unsigned i = 0; i < 1000; ++i) {
+            const auto name = from_utf8(std::format("found.{:03}", i));
+            for (u64 n = 0; n < files_.size(); ++n) {
+                const auto& f = files_[n];
+                if (!f.usable() || !f.has_i30_root) {
+                    continue;
+                }
+                for (const auto& nl : f.names) {
+                    if (nl.parent.record() == sysfile::root && upcase.names_equal_ignore_case(nl.name, name)) {
+                        return FileRef(n, f.sequence);
+                    }
+                }
+            }
+            if (root_names.contains(upper(upcase, name))) {
+                continue;
+            }
+            NewFileSpec spec;
+            spec.parent = FileRef(sysfile::root, files_[sysfile::root].sequence);
+            spec.name = name;
+            spec.directory = true;
+            spec.file_attributes = file_attr::directory | file_attr::hidden | file_attr::system;
+            spec.security_id = files_[sysfile::root].security_id;
+            auto created = writer_->create_file(spec);
+            if (!created) {
+                return std::unexpected(created.error());
+            }
+            auto rec = writer_->load(created->ref.record());
+            if (!rec) {
+                return std::unexpected(rec.error());
+            }
+            file_info(created->ref.record()).state = RecordState::in_use;
+            refresh(created->ref.record(), *rec);
+            extra_dirs_.insert(sysfile::root);
+            log(std::format("Created the folder {} in the root directory for lost files.", to_utf8(name)));
+            return created->ref;
+        }
+        return fail(Errc::no_space, "the names found.000 to found.999 are all in use");
     }
 
     Status recover_orphans(const std::set<u64>& orphans) {
@@ -539,7 +589,8 @@ private:
         if (!found) {
             return std::unexpected(found.error());
         }
-        std::set<std::u16string> taken;
+        const auto& upcase = writer_->upcase();
+        std::set<std::u16string> taken = names_in(found->record());
         for (u64 n : orphans) {
             if (n >= files_.size() || !files_[n].usable() || n == found->record()) {
                 continue;
@@ -550,12 +601,11 @@ private:
             }
             bool changed = false;
             bool any_name = false;
+            std::vector<Attribute> keep;
             for (auto& a : rec->attrs) {
-                if (a.type != AttrType::file_name) {
-                    continue;
-                }
-                auto fn = FileNameAttr::parse(a.value);
-                if (!fn) {
+                auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
+                if (a.type != AttrType::file_name || !fn) {
+                    keep.push_back(std::move(a));
                     continue;
                 }
                 any_name = true;
@@ -563,23 +613,31 @@ private:
                 const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
                                        files_[p].sequence == fn->parent.sequence();
                 if (parent_ok) {
+                    keep.push_back(std::move(a));
+                    continue;
+                }
+                // A DOS name in found.000 can collide with other short names. The Win32 name stays.
+                if (fn->name_space == FileNameSpace::dos) {
+                    changed = true;
                     continue;
                 }
                 fn->parent = *found;
-                std::u16string name = fn->name;
-                while (!taken.insert(name).second) {
-                    name = fn->name + from_utf8(std::format(".{}", n));
+                const auto name = unique_name(upcase, fn->name, n, taken);
+                if (name != fn->name && fn->name_space == FileNameSpace::win32_and_dos) {
+                    fn->name_space = FileNameSpace::win32;
                 }
                 fn->name = name;
                 a.value = fn->serialize();
+                keep.push_back(std::move(a));
                 changed = true;
                 log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
                                 found->record()));
             }
+            rec->attrs = std::move(keep);
             if (!any_name) {
                 FileNameAttr fn;
                 fn.parent = *found;
-                fn.name = from_utf8(std::format("FILE{:04}.CHK", n));
+                fn.name = unique_name(upcase, from_utf8(std::format("FILE{:04}.CHK", n)), n, taken);
                 fn.name_space = FileNameSpace::win32_and_dos;
                 fn.file_attributes = rec->is_directory() ? file_attr::dup_file_name_index_present : 0;
                 Attribute a;

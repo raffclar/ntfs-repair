@@ -10,6 +10,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+
 using namespace ntfs;
 
 namespace {
@@ -166,6 +168,45 @@ TEST_CASE("an index block size that the volume does not use is found", "[hardeni
     auto fixed = repair_volume(*dev, {});
     REQUIRE(fixed.has_value());
     CHECK(fixed->clean);
+}
+
+TEST_CASE("orphans with the same name get different names in found.000", "[hardening]") {
+    auto dev = volume();
+    std::vector<u64> recs;
+    for (const char* p : {"/many/file-0001.txt", "/many/file-0002.txt", "/many/file-0003.txt"}) {
+        auto ref = test::find_path(*dev, p);
+        REQUIRE(ref.has_value());
+        recs.push_back(ref->record());
+    }
+    std::ranges::sort(recs);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        const auto lost = FileRef((*w)->volume().mft_record_count() - 1, 77);
+        // Before the fix, the third file looped for ever: "dup" and "dup.<n>" were both taken.
+        const std::array<std::u16string, 3> names = {from_utf8(std::format("dup.{}", recs[2])), u"dup", u"dup"};
+        for (std::size_t i = 0; i < 3; ++i) {
+            auto rec = (*w)->load(recs[i]);
+            REQUIRE(rec.has_value());
+            for (auto& a : rec->attrs) {
+                if (a.type == AttrType::file_name) {
+                    auto fn = FileNameAttr::parse(a.value);
+                    fn->parent = lost;
+                    fn->name = names[i];
+                    fn->name_space = FileNameSpace::win32;
+                    a.value = fn->serialize();
+                }
+            }
+            REQUIRE((*w)->store(*rec).has_value());
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(test::find_path(*dev, std::format("/found.000/dup.{}", recs[2])).has_value());
+    CHECK(test::find_path(*dev, "/found.000/dup").has_value());
+    CHECK(test::find_path(*dev, std::format("/found.000/dup.{}.1", recs[2])).has_value());
 }
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
