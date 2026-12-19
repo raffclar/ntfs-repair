@@ -809,6 +809,7 @@ private:
                 fixable, cluster, first_owner);
         }
         compare_bitmap(words, clusters);
+        check_bad_clusters();
     }
 
     void compare_bitmap(std::vector<u64>& words, u64 clusters) {
@@ -1228,6 +1229,43 @@ private:
         progress(Stage::security, 1, 1);
     }
 
+    // $BadClus:$Bad is a sparse stream as large as the volume. Its non-sparse runs are the
+    // clusters that NTFS marked bad.
+    void check_bad_clusters() {
+        if (sysfile::badclus >= nrec_ || !res_.model.files[sysfile::badclus].usable()) {
+            return;
+        }
+        for (const auto& e : res_.model.files[sysfile::badclus].extents) {
+            if (e.kind == ExtentKind::bad) {
+                bad_extents_.push_back(e);
+            }
+        }
+        std::ranges::sort(bad_extents_, {}, &Extent::lcn);
+        auto rec = vol_->read_record(sysfile::badclus);
+        auto view = rec ? vol_->attribute(rec->record, AttrType::data, u"$Bad")
+                        : Result<Volume::AttrView>(std::unexpected(rec.error()));
+        const u64 size = vol_->cluster_count() * vol_->cluster_size();
+        if (!view) {
+            add(Code::bad_cluster_list_invalid, sysfile::badclus, "$BadClus has no $Bad stream");
+        } else if (!view->first.resident && view->first.data_size != size) {
+            add(Code::bad_cluster_list_invalid, sysfile::badclus,
+                std::format("$BadClus:$Bad holds {} bytes, but the volume has {}", view->first.data_size, size));
+        }
+        u64 count = 0;
+        for (const auto& e : bad_extents_) {
+            count += e.length;
+        }
+        if (count > 0) {
+            add(Code::bad_clusters_present, sysfile::badclus, std::format("$BadClus lists {} bad clusters", count),
+                false, count);
+        }
+    }
+
+    bool known_bad(u64 c) const {
+        auto it = std::ranges::upper_bound(bad_extents_, c, {}, &Extent::lcn);
+        return it != bad_extents_.begin() && c - std::prev(it)->lcn < std::prev(it)->length;
+    }
+
     // Stage 5: the surface scan.
     void stage_surface() {
         const u64 cs = vol_->cluster_size();
@@ -1256,6 +1294,9 @@ private:
         std::ranges::sort(bad);
         const auto& words = res_.model.computed_bitmap;
         for (u64 c : bad) {
+            if (known_bad(c)) {
+                continue;
+            }
             const bool used = ((words[c / 64] >> (c % 64)) & 1U) != 0;
             add(Code::cluster_unreadable, std::nullopt,
                 std::format("cluster {} cannot be read{}", c, used ? " and holds data" : " (free space)"), false, c);
@@ -1272,6 +1313,7 @@ private:
     Bytes mft_bitmap_;
     std::mutex model_mutex_;
     std::vector<std::vector<u64>> children_;
+    std::vector<Extent> bad_extents_;
 };
 
 } // namespace

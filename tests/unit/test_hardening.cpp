@@ -79,7 +79,60 @@ u64 move_to_extension(MemoryDevice& dev, std::string_view path, AttrType type, s
     REQUIRE(ref.has_value());
     return move_to_extension(dev, ref->record(), type, name);
 }
+
+// Fails every read that touches one cluster, as a bad sector does.
+class BadClusterDevice final : public Device {
+public:
+    BadClusterDevice(MemoryDevice& base, u64 first, u64 last) : base_(base), first_(first), last_(last) {}
+    [[nodiscard]] u64 size() const noexcept override { return base_.size(); }
+    [[nodiscard]] u32 sector_size() const noexcept override { return base_.sector_size(); }
+    [[nodiscard]] bool writable() const noexcept override { return false; }
+    [[nodiscard]] std::string describe() const override { return "bad"; }
+    Status read(u64 offset, MutableByteSpan out) override {
+        if (offset < last_ && offset + out.size() > first_) {
+            return fail(Errc::io, "bad sector");
+        }
+        return base_.read(offset, out);
+    }
+    Status write(u64, ByteSpan) override { return fail(Errc::permission, "read-only"); }
+    Status flush() override { return {}; }
+
+private:
+    MemoryDevice& base_;
+    u64 first_;
+    u64 last_;
+};
 } // namespace
+
+TEST_CASE("the surface scan does not report clusters that $BadClus lists", "[hardening]") {
+    auto dev = volume();
+    u64 bad = 0;
+    u64 cs = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        cs = (*w)->volume().cluster_size();
+        auto got = (*w)->allocate_clusters(1);
+        REQUIRE(got.has_value());
+        bad = static_cast<u64>(got->front().lcn);
+        auto rec = (*w)->load(sysfile::badclus);
+        REQUIRE(rec.has_value());
+        auto* a = rec->find(AttrType::data, u"$Bad");
+        REQUIRE(a != nullptr);
+        const u64 total = runlist_clusters(a->runs);
+        a->runs = {Run{0, -1, bad}, Run{bad, static_cast<i64>(bad), 1}, Run{bad + 1, -1, total - bad - 1}};
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    BadClusterDevice failing(*dev, bad * cs, (bad + 1) * cs);
+    CheckOptions o;
+    o.surface_scan = true;
+    auto r = check_volume(failing, o);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::cluster_unreadable) == 0);
+    CHECK(r->count(Code::bad_clusters_present) == 1);
+    CHECK(r->count(Code::bad_cluster_list_invalid) == 0);
+}
 
 TEST_CASE("a file with an attribute list checks clean", "[hardening]") {
     auto dev = volume();
