@@ -1380,6 +1380,16 @@ TEST_CASE("the gate finds a problem that moves to another record", "[hardening]"
     CHECK(repair_regressions(r).empty());
 }
 
+TEST_CASE("a reset security id is counted as data loss", "[hardening]") {
+    auto dev = volume();
+    REQUIRE(test::corrupt(*dev, "bad-security-id").has_value());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.security_reset == 1);
+    CHECK(describe(r->data_loss).find("default security") != std::string::npos);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

@@ -781,6 +781,9 @@ private:
                         id, n));
         si->security_id = id;
         a->value = si->serialize();
+        // The file loses its own permissions, and the default can give more access. Count it, so
+        // that the repair needs --allow-data-loss.
+        ++out_.data_loss.security_reset;
         return writer_->store(*rec);
     }
 
@@ -1186,6 +1189,10 @@ std::string describe(const DataLoss& loss) {
     if (loss.entries_dropped > 0) {
         parts.push_back(std::format("leaves {} directory entries with a name that is already used out of the index",
                                     loss.entries_dropped));
+    }
+    if (loss.security_reset > 0) {
+        parts.push_back(std::format("gives {} files the default security, because their security descriptor is lost",
+                                    loss.security_reset));
     }
     if (loss.sizes_cut > 0) {
         parts.push_back(std::format("makes {} attributes smaller than their recorded size", loss.sizes_cut));

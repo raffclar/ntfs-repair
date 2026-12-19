@@ -92,8 +92,9 @@ Other options:
   volume did not have before, more of a problem, or a worse one, or if that check cannot complete.
 - `--allow-data-loss` (repair): write a repair that deletes data. Without it, the tool refuses a
   repair that frees file records, deletes attributes, removes the attributes after a corrupt one in
-  a record, makes a file smaller than its recorded size, fills ranges with zeros, or leaves a
-  directory entry out of a rebuilt index (two entries with the same name).
+  a record, makes a file smaller than its recorded size, fills ranges with zeros, leaves a
+  directory entry out of a rebuilt index (two entries with the same name), or gives a file the
+  default security because its security descriptor is lost.
   The report lists what the repair deletes, so run `repair --dry-run` first and read it.
 - `--force` (undo): restore even when the volume changed after the repair; this will undoubtedly cause corrupted data
   if you have written to the same files that the undo changes.

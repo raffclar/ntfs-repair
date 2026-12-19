@@ -22,8 +22,10 @@ struct DataLoss {
     u64 ranges_zeroed = 0;       // runs outside the volume that became sparse ranges
     u64 sizes_cut = 0;           // attributes whose data size became smaller
     u64 entries_dropped = 0;     // directory entries that a rebuilt index leaves out (same name)
+    u64 security_reset = 0;      // files that get the default security (their descriptor is lost)
     [[nodiscard]] bool any() const noexcept {
-        return records_freed + attributes_deleted + attribute_tails_cut + ranges_zeroed + sizes_cut + entries_dropped >
+        return records_freed + attributes_deleted + attribute_tails_cut + ranges_zeroed + sizes_cut + entries_dropped +
+                   security_reset >
                0;
     }
     DataLoss& operator+=(const DataLoss& o) noexcept {
@@ -33,6 +35,7 @@ struct DataLoss {
         ranges_zeroed += o.ranges_zeroed;
         sizes_cut += o.sizes_cut;
         entries_dropped += o.entries_dropped;
+        security_reset += o.security_reset;
         return *this;
     }
 };
