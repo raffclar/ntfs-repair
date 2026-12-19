@@ -951,74 +951,84 @@ private:
             if (n >= files_.size() || !files_[n].usable() || n == found->record()) {
                 continue;
             }
-            auto rec = writer_->load(n);
-            if (!rec) {
-                continue;
-            }
-            bool changed = false;
-            bool any_name = false;
-            std::vector<Attribute> keep;
-            for (auto& a : rec->attrs) {
-                auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
-                if (a.type != AttrType::file_name || !fn) {
-                    keep.push_back(std::move(a));
-                    continue;
-                }
-                any_name = true;
-                const u64 p = fn->parent.record();
-                const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
-                                       files_[p].sequence == fn->parent.sequence();
-                if (parent_ok) {
-                    keep.push_back(std::move(a));
-                    continue;
-                }
-                // A DOS name in found.000 can collide with other short names. The Win32 name stays.
-                if (fn->name_space == FileNameSpace::dos) {
-                    changed = true;
-                    continue;
-                }
-                fn->parent = *found;
-                const auto name = unique_name(upcase, fn->name, n, taken);
-                if (name != fn->name && fn->name_space == FileNameSpace::win32_and_dos) {
-                    fn->name_space = FileNameSpace::win32;
-                }
-                fn->name = name;
-                a.value = fn->serialize();
-                keep.push_back(std::move(a));
-                changed = true;
-                log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
-                                found->record()));
-            }
-            rec->attrs = std::move(keep);
-            if (!any_name) {
-                FileNameAttr fn;
-                fn.parent = *found;
-                fn.name = unique_name(upcase, from_utf8(std::format("FILE{:04}.CHK", n)), n, taken);
-                fn.name_space = FileNameSpace::win32_and_dos;
-                fn.file_attributes = rec->is_directory() ? file_attr::dup_file_name_index_present : 0;
-                Attribute a;
-                a.type = AttrType::file_name;
-                a.value = fn.serialize();
-                a.resident_flags = 1;
-                a.instance = rec->next_instance++;
-                rec->attrs.push_back(std::move(a));
-                std::ranges::stable_sort(rec->attrs, [](const Attribute& x, const Attribute& y) {
-                    return x.type != y.type ? x.type < y.type : x.name < y.name;
-                });
-                rec->link_count = 1;
-                changed = true;
-                log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(fn.name), n,
-                                found->record()));
-            }
-            if (changed) {
-                if (auto s = writer_->store(*rec); !s) {
-                    log(std::format("Could not recover file {}: {}", n, s.error().message));
-                    continue;
-                }
-                refresh(n, *rec);
+            // A step that fails before it writes is skipped. A step that fails after a write stops
+            // the repair (see attempt).
+            if (auto s = attempt(std::format("recover the orphan file {}", n),
+                                 [&] { return recover_orphan(n, *found, upcase, taken); });
+                !s) {
+                return s;
             }
         }
         extra_dirs_.insert(found->record());
+        return {};
+    }
+
+    Status recover_orphan(u64 n, const FileRef& found, const Upcase& upcase, std::set<std::u16string>& taken) {
+        auto rec = writer_->load(n);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        bool changed = false;
+        bool any_name = false;
+        std::vector<Attribute> keep;
+        for (auto& a : rec->attrs) {
+            auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
+            if (a.type != AttrType::file_name || !fn) {
+                keep.push_back(std::move(a));
+                continue;
+            }
+            any_name = true;
+            const u64 p = fn->parent.record();
+            const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
+                                   files_[p].sequence == fn->parent.sequence();
+            if (parent_ok) {
+                keep.push_back(std::move(a));
+                continue;
+            }
+            // A DOS name in found.000 can collide with other short names. The Win32 name stays.
+            if (fn->name_space == FileNameSpace::dos) {
+                changed = true;
+                continue;
+            }
+            fn->parent = found;
+            const auto name = unique_name(upcase, fn->name, n, taken);
+            if (name != fn->name && fn->name_space == FileNameSpace::win32_and_dos) {
+                fn->name_space = FileNameSpace::win32;
+            }
+            fn->name = name;
+            a.value = fn->serialize();
+            keep.push_back(std::move(a));
+            changed = true;
+            log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
+                            found.record()));
+        }
+        rec->attrs = std::move(keep);
+        if (!any_name) {
+            FileNameAttr fn;
+            fn.parent = found;
+            fn.name = unique_name(upcase, from_utf8(std::format("FILE{:04}.CHK", n)), n, taken);
+            fn.name_space = FileNameSpace::win32_and_dos;
+            fn.file_attributes = rec->is_directory() ? file_attr::dup_file_name_index_present : 0;
+            Attribute a;
+            a.type = AttrType::file_name;
+            a.value = fn.serialize();
+            a.resident_flags = 1;
+            a.instance = rec->next_instance++;
+            rec->attrs.push_back(std::move(a));
+            std::ranges::stable_sort(rec->attrs, [](const Attribute& x, const Attribute& y) {
+                return x.type != y.type ? x.type < y.type : x.name < y.name;
+            });
+            rec->link_count = 1;
+            changed = true;
+            log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(fn.name), n,
+                            found.record()));
+        }
+        if (changed) {
+            if (auto s = writer_->store(*rec); !s) {
+                return s;
+            }
+            refresh(n, *rec);
+        }
         return {};
     }
 
