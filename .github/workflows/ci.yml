@@ -225,8 +225,9 @@ jobs:
           build/fuzz/tests/ntfs-fixture fuzz-seeds "$RUNNER_TEMP/corpus"
           mkdir -p "$RUNNER_TEMP/findings"
           cd "$RUNNER_TEMP/findings"
-          for t in fuzz_record fuzz_index fuzz_runlist fuzz_volume; do
+          for t in fuzz_record fuzz_index fuzz_runlist fuzz_volume fuzz_parsers; do
             echo "::group::$t"
+            mkdir -p "$RUNNER_TEMP/corpus/$t"
             "$GITHUB_WORKSPACE/build/fuzz/fuzz/$t" -max_total_time=120 -rss_limit_mb=3072 -malloc_limit_mb=1024 \
               -timeout=60 "$RUNNER_TEMP/corpus/$t" "$GITHUB_WORKSPACE/fuzz/regressions/$t"
             echo "::endgroup::"

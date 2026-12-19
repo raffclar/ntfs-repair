@@ -46,6 +46,7 @@ The `fuzz` preset builds four libFuzzer targets with Clang:
 | `fuzz_record` | One MFT record (1 KiB and 4 KiB) |
 | `fuzz_index` | An index root value and an index block |
 | `fuzz_runlist` | Mapping pairs; a decoded runlist must encode and decode to the same runs|
+| `fuzz_parsers` | The first byte selects the parser: the boot sector, the partition table, `$LogFile`, the security descriptors and `$SDS`, the attribute list, `$UpCase` |
 | `fuzz_volume` | Patches to a filled volume, then a check and a repair. A repair is checked to ensure it is actually repair |
 
 ```sh

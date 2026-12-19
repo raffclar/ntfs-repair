@@ -16,7 +16,7 @@ echo "::group::unit tests (without [slow])"
 "${vg[@]}" "$build/tests/ntfschk-tests" "~[slow]" --reporter compact
 echo "::endgroup::"
 
-for t in fuzz_record fuzz_index fuzz_runlist fuzz_volume; do
+for t in fuzz_record fuzz_index fuzz_runlist fuzz_volume fuzz_parsers; do
     echo "::group::fuzz regressions: $t"
     "${vg[@]}" "$build/tests/replay_$t" "$root/fuzz/regressions/$t"
     echo "::endgroup::"

@@ -50,7 +50,7 @@ add_test(NAME cli.end_to_end
 set_tests_properties(cli.end_to_end PROPERTIES TIMEOUT 600 LABELS cli)
 
 # Replays the fuzzer inputs in fuzz/regressions with every compiler, sanitizer and valgrind.
-foreach(name IN ITEMS fuzz_record fuzz_index fuzz_runlist fuzz_volume)
+foreach(name IN ITEMS fuzz_record fuzz_index fuzz_runlist fuzz_volume fuzz_parsers)
     add_executable(replay_${name} ${PROJECT_SOURCE_DIR}/fuzz/${name}.cpp ${PROJECT_SOURCE_DIR}/fuzz/replay_main.cpp)
     target_link_libraries(replay_${name} PRIVATE ntfschk_test_support)
     ntfschk_set_options(replay_${name})
