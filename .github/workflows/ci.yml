@@ -147,6 +147,39 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  dist:
+    name: Release build ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-24.04, preset: linux-dist }
+          - { os: windows, runner: windows-2025, preset: windows-dist }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.os == 'windows'
+        uses: ./.github/actions/setup-msvc
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: release-${{ matrix.preset }}
+      - name: Build and package as the release does
+        shell: bash
+        env:
+          PRESET: ${{ matrix.preset }}
+          OS: ${{ matrix.os }}
+        run: |
+          extra=()
+          [[ "$OS" == linux ]] && extra=(-DCMAKE_CXX_COMPILER=g++-14)
+          cmake --preset "$PRESET" "${extra[@]}"
+          cmake --build --preset "$PRESET"
+          ./build/"$PRESET"/ntfs-chkdsk --version
+          cpack --preset "$PRESET" -B "$RUNNER_TEMP/dist"
+
   valgrind:
     name: Valgrind memcheck
     runs-on: ubuntu-24.04
