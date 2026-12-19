@@ -178,3 +178,54 @@ TEST_CASE("undo reads a version 1 undo file from 0.1.0", "[journal]") {
     CHECK(dev.data() == original);
     std::filesystem::remove(undo);
 }
+
+TEST_CASE("undo reads a version 2 undo file and accepts a half-written range", "[journal]") {
+    MemoryDevice dev(16 * 1024);
+    const Bytes original(dev.data().size(), std::byte{0x11});
+    dev.data() = original;
+    const u64 offset = 4096;
+    const Bytes old(1024, std::byte{0x11});
+    const Bytes now(1024, std::byte{0x22});
+    // A crash wrote only the first 512-byte block of the range.
+    std::copy_n(now.begin(), 512, dev.data().begin() + static_cast<std::ptrdiff_t>(offset));
+
+    // Version 2 layout: version 1, and after the old bytes of each extent, a CRC of the new bytes
+    // of each 512-byte block. Version 2 has no block phase (the volume starts at a block boundary).
+    Bytes file(64);
+    const std::string_view magic("NTFSCHKUNDO", 12);
+    std::memcpy(file.data(), magic.data(), magic.size());
+    put<u32>(file, 12, 2);
+    put<u32>(file, 16, 1); // applied
+    put<u64>(file, 24, dev.size());
+    put<u64>(file, 32, 7);
+    put<u64>(file, 48, 1);
+    Bytes ext(24);
+    put<u64>(ext, 0, offset);
+    put<u32>(ext, 8, static_cast<u32>(old.size()));
+    put<u32>(ext, 12, crc32(old));
+    put<u32>(ext, 16, crc32(now));
+    file.insert(file.end(), ext.begin(), ext.end());
+    file.insert(file.end(), old.begin(), old.end());
+    for (std::size_t b = 0; b < 2; ++b) {
+        Bytes c(4);
+        put<u32>(c, 0, crc32(ByteSpan(now).subspan(b * 512, 512)));
+        file.insert(file.end(), c.begin(), c.end());
+    }
+    for (char ch : {'E', 'N', 'D', '!'}) {
+        file.push_back(static_cast<std::byte>(ch));
+    }
+    put<u32>(file, 20, crc32(ByteSpan(file).subspan(64)));
+    Bytes h(file.begin(), file.begin() + 56);
+    put<u32>(h, 16, 0);
+    put<u32>(file, 56, crc32(h));
+    const auto undo = temp_undo("version-2");
+    {
+        std::ofstream out(undo, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    }
+    auto r = apply_undo(dev, undo, false);
+    INFO((r ? std::string("ok") : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(dev.data() == original);
+    std::filesystem::remove(undo);
+}

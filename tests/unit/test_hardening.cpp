@@ -2139,3 +2139,51 @@ TEST_CASE("a wrong compression unit is corrected by the repair", "[hardening]") 
     CHECK(r->after.count(Code::attr_header_invalid) == 0);
     CHECK(r->clean);
 }
+
+TEST_CASE("a directory that shares clusters gets new clusters when its index is rebuilt", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 shared = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        // 200 files that are in no index make the root index larger, so the rebuild needs blocks.
+        for (int i = 0; i < 200; ++i) {
+            NewFileSpec s;
+            s.parent = FileRef(sysfile::root, sysfile::root);
+            const auto name = std::format("unlisted-{:03}.txt", i);
+            s.name = std::u16string(name.begin(), name.end());
+            REQUIRE((*w)->create_file(s).has_value());
+        }
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        const auto* alloc = root->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(alloc != nullptr);
+        shared = static_cast<u64>(alloc->runs.front().lcn);
+        // The user file uses the first index block of the root.
+        auto file = (*w)->load(big->record());
+        REQUIRE(file.has_value());
+        file->find(AttrType::data)->runs.front().lcn = static_cast<i64>(shared);
+        REQUIRE((*w)->store(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE_FALSE(before->model.records_cross_linked.empty());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(r->after.model.records_cross_linked.empty());
+    CHECK(r->clean);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto root = (*vol)->read_record(sysfile::root);
+    REQUIRE(root.has_value());
+    auto walk = walk_index(**vol, root->record, u"$I30");
+    CHECK(walk.findings.empty());
+    CHECK(walk.entries.size() >= 200);
+}
