@@ -866,11 +866,12 @@ private:
             std::ranges::sort(list,
                               [&](const IndexEntry& a, const IndexEntry& b) { return coll.compare(a.key, b.key) < 0; });
             std::vector<IndexEntry> unique;
+            u64 dropped = 0;
             for (auto& e : list) {
                 if (!unique.empty() && coll.compare(unique.back().key, e.key) == 0) {
                     log(std::format("Directory {:#x} has two entries with the same name; only the first one was kept.",
                                     d));
-                    ++out_.data_loss.entries_dropped;
+                    ++dropped;
                     continue;
                 }
                 unique.push_back(std::move(e));
@@ -884,6 +885,13 @@ private:
                 continue;
             }
             log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
+            // Count a drop only after the rebuild is written. A later pass can rebuild the same
+            // directory again, so count only the drops that an earlier pass did not count.
+            auto& counted = dropped_entries_[d];
+            if (dropped > counted) {
+                out_.data_loss.entries_dropped += dropped - counted;
+                counted = dropped;
+            }
         }
         return {};
     }
@@ -959,6 +967,7 @@ private:
     Device& dev_;
     const RepairOptions& opts_;
     RepairResult& out_;
+    std::map<u64, u64> dropped_entries_; // the directory, and the entries dropped and counted
     std::unique_ptr<VolumeWriter> writer_;
     std::vector<FileInfo> files_;
     std::set<u64> extra_dirs_;

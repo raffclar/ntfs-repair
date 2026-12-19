@@ -980,6 +980,31 @@ TEST_CASE("an MBR on a 4Kn disk image is read with 4096-byte sectors", "[hardeni
     CHECK(p->front().has_ntfs_signature);
 }
 
+TEST_CASE("a dropped directory entry is counted once", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    REQUIRE(ref.has_value());
+    {
+        // Give notes.txt the name of another file in the same directory.
+        auto w = VolumeWriter::open(*dev);
+        auto rec = (*w)->load(ref->record());
+        auto* a = rec->find(AttrType::file_name);
+        REQUIRE(a != nullptr);
+        auto fn = FileNameAttr::parse(a->value);
+        REQUIRE(fn.has_value());
+        fn->name = u"other.bin";
+        fn->name_space = FileNameSpace::win32;
+        a->value = fn->serialize();
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    CHECK(rep->passes >= 1);
+    CHECK(rep->data_loss.entries_dropped == 1);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
