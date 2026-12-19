@@ -185,7 +185,12 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
                 a.runs = std::move(*runs);
                 const u64 clusters = runlist_clusters(a.runs);
                 const bool empty = a.runs.empty() && a.highest_vcn + 1 == a.lowest_vcn;
-                if (!empty && !a.runs.empty() && a.lowest_vcn + clusters != a.highest_vcn + 1) {
+                if (a.runs.empty() && a.lowest_vcn == 0 && a.data_size > 0) {
+                    add(Code::attr_runlist_invalid,
+                        std::format("{} attribute: there are no runs for {} bytes of data", attr_type_name(a.type),
+                                    a.data_size),
+                        pos, type);
+                } else if (!empty && !a.runs.empty() && a.lowest_vcn + clusters != a.highest_vcn + 1) {
                     add(Code::attr_runlist_invalid,
                         std::format("{} attribute: runs cover VCN {}..{} but the header says {}..{}",
                                     attr_type_name(a.type), a.lowest_vcn, a.lowest_vcn + clusters - 1, a.lowest_vcn,

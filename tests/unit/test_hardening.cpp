@@ -129,6 +129,24 @@ TEST_CASE("the GPT reader checks the header and finds 4Kn tables", "[hardening]"
     CHECK_FALSE(list_partitions(*bad_crc).has_value());
 }
 
+TEST_CASE("a non-resident attribute with data but no runs is found", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ref->record());
+        REQUIRE(rec.has_value());
+        rec->find(AttrType::data)->runs.clear();
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::attr_runlist_invalid) == 1);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
