@@ -991,6 +991,9 @@ private:
     // Windows with Fast Startup or hibernation keeps the volume mounted in the saved memory image
     // (\hiberfil.sys). When it resumes, it writes its cached metadata back over any change. As
     // ntfs-3g does, report a hiberfil.sys that starts with "hibr" (in any case).
+    // Windows writes "hibr" at the start of hiberfil.sys when it hibernates, or when it shuts down
+    // with Fast Startup. When the start of the file cannot be read, assume that Windows is
+    // hibernated: a repair of a hibernated volume is lost when Windows resumes.
     void check_hibernation() {
         const auto& files = res_.model.files;
         for (u64 n = sysfile::first_user; n < nrec_; ++n) {
@@ -1011,22 +1014,47 @@ private:
             if (!named) {
                 continue;
             }
+            auto unknown = [&](std::string_view why) {
+                res_.model.hibernated = true;
+                add(Code::volume_hibernated, n,
+                    std::format("hiberfil.sys cannot be read ({}), so the check cannot tell if Windows is "
+                                "hibernated; it assumes that it is",
+                                why));
+            };
             auto rec = vol_->read_record(n);
             if (!rec) {
-                return;
+                unknown(rec.error().message);
+                continue;
             }
             auto view = vol_->attribute(rec->record, AttrType::data);
             if (!view) {
-                return;
+                unknown("it has no $DATA attribute");
+                continue;
+            }
+            const auto& data = view->first;
+            if (data.data_size == 0 && (!data.resident || data.value.empty())) {
+                continue; // an empty file holds no hibernation image
+            }
+            if ((data.flags & attr_flags::compression_mask) != 0) {
+                unknown("it is compressed");
+                continue;
+            }
+            if (!data.resident && (view->runs.empty() || view->runs.front().sparse())) {
+                unknown("its first cluster is sparse");
+                continue;
             }
             auto head =
-                view->first.resident
-                    ? Result<Bytes>(Bytes(view->first.value.begin(),
-                                          view->first.value.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(
-                                                                          4, view->first.value.size()))))
+                data.resident
+                    ? Result<Bytes>(Bytes(data.value.begin(),
+                                          data.value.begin() +
+                                              static_cast<std::ptrdiff_t>(std::min<std::size_t>(4, data.value.size()))))
                     : vol_->read_runs(view->runs, 0, 4);
-            if (!head || head->size() < 4) {
-                return;
+            if (!head) {
+                unknown(head.error().message);
+                continue;
+            }
+            if (head->size() < 4) {
+                continue; // too short for a hibernation image
             }
             std::string magic;
             for (std::size_t i = 0; i < 4; ++i) {
@@ -1038,7 +1066,6 @@ private:
                     "Windows is hibernated or used Fast Startup (hiberfil.sys starts with \"hibr\"), so the volume is "
                     "still in use by Windows");
             }
-            return;
         }
     }
 

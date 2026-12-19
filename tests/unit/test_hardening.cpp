@@ -2030,3 +2030,32 @@ TEST_CASE("the $O index of $Quota is not taken for the $O index of $ObjId", "[ha
     REQUIRE(r.has_value());
     CHECK(r->count(Code::extend_index_entry_missing) == 0);
 }
+
+TEST_CASE("a hiberfil.sys that cannot be read counts as hibernated", "[hardening]") {
+    const auto variant = GENERATE(0, 1, 2);
+    CAPTURE(variant);
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"hiberfil.sys";
+        s.data = Bytes(8192, std::byte{0});
+        s.sparse = variant == 1; // a sparse first cluster
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        if (variant == 0) {
+            // No $DATA attribute.
+            auto rec = (*w)->load(made->ref.record());
+            REQUIRE(rec.has_value());
+            std::erase_if(rec->attrs, [](const Attribute& a) { return a.type == AttrType::data; });
+            REQUIRE((*w)->store(*rec).has_value());
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    // Variant 2 is a file of zeros that can be read: Windows is not hibernated.
+    CHECK(r->model.hibernated == (variant != 2));
+}

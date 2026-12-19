@@ -96,6 +96,9 @@ Other options:
   stops. Windows applies them when it mounts the volume, so mount it in Windows once if you can.
   This option throws the transactions away, which is also what the `ntfsfix` does as well but be extremely 
   careful if you believe there are valuable uncommitted changes.
+  Only the Windows system volume has `hiberfil.sys`. On a data volume of a Windows that used Fast
+  Startup or hibernation, the transactions in the log are the only sign that Windows still uses the
+  volume. Do not use this option on such a volume: start Windows and shut it down fully first.
 - `--force` (repair): write the repair even if the check after the repair finds a problem that the
   volume did not have before, more of a problem, or a worse one, or if that check cannot complete.
 - `--allow-data-loss` (repair): write a repair that deletes data. Without it, the tool refuses a
