@@ -140,7 +140,7 @@ public:
             }
         }
         if (m.security_indexes_wrong) {
-            if (auto s = attempt("rebuild the security indexes", [&] { return rebuild_security(); }); !s) {
+            if (auto s = attempt("rebuild the security indexes", [&] { return rebuild_security(m); }); !s) {
                 return s;
             }
         }
@@ -1072,7 +1072,7 @@ private:
         return {};
     }
 
-    Status rebuild_security() {
+    Status rebuild_security(const VolumeModel& m) {
         auto& vol = writer_->volume();
         auto rec = writer_->load(sysfile::secure);
         if (!rec) {
@@ -1090,6 +1090,11 @@ private:
         std::vector<SdsEntry> good;
         for (auto& e : scan.entries) {
             if (!validate_security_descriptor(e.descriptor)) {
+                continue;
+            }
+            // An id that $SDS holds more than once gets only the entry that the checker chose.
+            if (auto want = m.security_entry_offsets.find(e.security_id);
+                want != m.security_entry_offsets.end() && want->second != e.offset) {
                 continue;
             }
             const u32 h = security_hash(e.descriptor);

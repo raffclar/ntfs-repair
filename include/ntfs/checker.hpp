@@ -107,6 +107,9 @@ struct VolumeModel {
     // For each directory, its index entries that point to an unreadable record. A rebuild of the
     // index keeps them.
     std::map<u64, std::vector<IndexEntry>> entries_to_keep;
+    // For a security id that $SDS holds more than once, the offset of the entry to use (the one
+    // that $SII gives, or else the first). A rebuild of $SII and $SDH uses only that entry.
+    std::map<u32, u64> security_entry_offsets;
     std::set<u64> records_bad_security_id;
     std::set<u32> security_ids;
     u32 default_security_id = 0;

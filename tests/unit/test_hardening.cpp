@@ -1912,6 +1912,13 @@ void write_security_indexes(VolumeWriter& w, std::span<const SdsEntry> sii_entri
     REQUIRE(w.rebuild_index(sysfile::secure, u"$SDH", h, sdh).has_value());
 }
 
+std::vector<SdsEntry> sds_entries(VolumeWriter& w) {
+    auto rec = w.load(sysfile::secure);
+    REQUIRE(rec.has_value());
+    auto sds = w.volume().read_attribute(*rec, AttrType::data, u"$SDS", 1ULL << 30);
+    REQUIRE(sds.has_value());
+    return scan_sds(*sds).entries;
+}
 } // namespace
 
 TEST_CASE("a used security id that is in no index is found and repaired", "[hardening]") {
@@ -1929,4 +1936,48 @@ TEST_CASE("a used security id that is in no index is found and repaired", "[hard
     auto rep = repair_volume(ov, {});
     REQUIRE(rep.has_value());
     CHECK(rep->clean);
+}
+
+TEST_CASE("a security id that $SDS holds twice uses the entry that $SII gives", "[hardening]") {
+    auto dev = volume();
+    SdsEntry second;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto entries = sds_entries(**w);
+        REQUIRE(entries.size() == 1);
+        const SdsEntry& first = entries.front();
+        // A copy of the entry with the same id, after the first one in block 0 and in its mirror.
+        second = first;
+        second.offset = align_up(first.offset + first.length, 16);
+        Bytes bytes = sds_header_bytes(second);
+        bytes.insert(bytes.end(), first.descriptor.begin(), first.descriptor.end());
+        auto rec = (*w)->load(sysfile::secure);
+        REQUIRE(rec.has_value());
+        auto view = (*w)->volume().attribute(*rec, AttrType::data, u"$SDS");
+        REQUIRE(view.has_value());
+        REQUIRE((*w)->write_stream(view->runs, second.offset, bytes).has_value());
+        REQUIRE((*w)->write_stream(view->runs, second.offset + sds_block_size, bytes).has_value());
+        // $SII gives the second entry. $SDH is empty, so the repair rebuilds both indexes.
+        write_security_indexes(**w, std::vector{second}, {});
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::security_stream_invalid) == 1);
+    CHECK(r->model.security_entry_offsets.at(second.security_id) == second.offset);
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    auto w = VolumeWriter::open(ov);
+    REQUIRE(w.has_value());
+    auto rec = (*w)->load(sysfile::secure);
+    REQUIRE(rec.has_value());
+    auto sii = walk_index((*w)->volume(), *rec, u"$SII");
+    CHECK(sii.findings.empty());
+    REQUIRE(sii.entries.size() == 1);
+    CHECK(get<u64>(sii.entries.front().data, 8) == second.offset);
+    auto sdh = walk_index((*w)->volume(), *rec, u"$SDH");
+    REQUIRE(sdh.entries.size() == 1);
+    CHECK(get<u64>(sdh.entries.front().data, 8) == second.offset);
 }

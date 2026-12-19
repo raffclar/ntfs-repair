@@ -1356,6 +1356,16 @@ private:
         for (const auto& p : scan.problems) {
             add(Code::security_stream_invalid, sysfile::secure, p);
         }
+        // Windows finds a descriptor through $SII. When $SDS holds an id more than once, use the
+        // entry whose offset $SII gives.
+        std::map<u32, u64> sii_offsets;
+        if (vol_->attribute(rec->record, AttrType::index_root, u"$SII")) {
+            for (const auto& e : walk_index(*vol_, rec->record, u"$SII").entries) {
+                if (e.data.size() >= 16) {
+                    sii_offsets.emplace(get<u32>(e.data, 4), get<u64>(e.data, 8));
+                }
+            }
+        }
         std::map<u32, const SdsEntry*> by_id;
         for (const auto& e : scan.entries) {
             if (auto s = validate_security_descriptor(e.descriptor); !s) {
@@ -1369,9 +1379,15 @@ private:
                 add(Code::security_hash_mismatch, sysfile::secure,
                     std::format("security descriptor {} has a wrong hash", e.security_id), true, e.security_id);
             }
-            if (!by_id.emplace(e.security_id, &e).second) {
+            if (auto [it, fresh] = by_id.emplace(e.security_id, &e); !fresh) {
+                if (auto want = sii_offsets.find(e.security_id);
+                    want != sii_offsets.end() && want->second == e.offset) {
+                    it->second = &e;
+                }
+                m.security_entry_offsets[e.security_id] = it->second->offset;
                 add(Code::security_stream_invalid, sysfile::secure,
-                    std::format("$SDS holds security id {} twice; the first entry is used", e.security_id));
+                    std::format("$SDS holds security id {} more than once; the entry at offset {} is used",
+                                e.security_id, it->second->offset));
                 continue;
             }
             m.security_ids.insert(e.security_id);
