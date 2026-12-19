@@ -6,6 +6,27 @@ All notable changes to this project are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `repair --allow-data-loss`. Without it, a repair that frees records, deletes attributes, cuts
+  attributes short or fills ranges with zeros is refused. The report lists this data loss.
+- `undo` accepts a range that a crash left half written, and checks the volume serial number.
+- `check` reads `$BadClus`, and the surface scan skips the clusters that it lists.
+
+### Changed
+
+- A repair is refused when it leaves a problem that the volume did not have, more of a problem,
+  or a worse one. `--force` overrides this. A failed check after the write returns exit code 3.
+- A `--report` file that cannot be written returns exit code 3.
+- Findings over the `--max-findings` limit are the same for each `-j` value.
+
+### Fixed
+
+- Many repair and check problems that a full review found: a fragmented `$MFT` with an
+  attribute list, attributes in extension records, `$MFTMirr` restores, the choice of the boot
+  sector and the `$LogFile` restart page, runs that are not in the volume, GPT tables, the mount
+  check of partitions, `found.000` names, and index and attribute list updates.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added
