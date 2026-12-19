@@ -246,12 +246,30 @@ private:
     }
 
 public:
+    // True when $LogFile shares clusters with a file that the repair keeps. The repair separates
+    // the clusters first, then it can reset $LogFile.
+    Result<bool> logfile_shared(const VolumeModel& m) {
+        auto vol = Volume::open(dev_);
+        if (!vol) {
+            return std::unexpected(vol.error());
+        }
+        std::vector<FileInfo> kept = m.files;
+        for (u64 n : m.records_to_free) {
+            if (n < kept.size()) {
+                kept[n] = FileInfo{};
+            }
+        }
+        return records_sharing_clusters(kept, (*vol)->cluster_count()).contains(sysfile::logfile);
+    }
+
     Status reset_logfile(const VolumeModel& m) {
         auto vol = Volume::open(dev_);
         if (!vol) {
             return std::unexpected(vol.error());
         }
-        if (records_sharing_clusters(m.files, (*vol)->cluster_count()).contains(sysfile::logfile)) {
+        if (auto shared = logfile_shared(m); !shared) {
+            return std::unexpected(shared.error());
+        } else if (*shared) {
             return fail(Errc::unsupported, "$LogFile shares clusters with another file, so --discard-log cannot "
                                            "reset it without damage to that file");
         }
@@ -1302,15 +1320,30 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     }
     Repairer r(dev, opts, out);
     CheckResult state = out.before;
-    if (state.count(Code::logfile_unclean) > 0) {
+    auto discard_log = [&]() -> Status {
         if (auto s = r.reset_logfile(state.model); !s) {
-            return std::unexpected(s.error());
+            return s;
         }
         auto fresh = check_volume(dev, opts.check);
         if (!fresh) {
             return std::unexpected(fresh.error());
         }
         state = std::move(*fresh);
+        return {};
+    };
+    // When $LogFile shares clusters with a file, reset it after the passes separate the clusters.
+    bool discard_later = false;
+    if (state.count(Code::logfile_unclean) > 0) {
+        auto shared = r.logfile_shared(state.model);
+        if (!shared) {
+            return std::unexpected(shared.error());
+        }
+        discard_later = *shared;
+        if (!discard_later) {
+            if (auto s = discard_log(); !s) {
+                return std::unexpected(s.error());
+            }
+        }
     }
     u64 last = ~0ULL;
     for (unsigned pass = 0; pass < opts.max_passes && needs_repair(state); ++pass) {
@@ -1335,6 +1368,11 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
             return std::unexpected(again.error());
         }
         state = std::move(*again);
+    }
+    if (discard_later) {
+        if (auto s = discard_log(); !s) {
+            return std::unexpected(s.error());
+        }
     }
     out.clean = state.completed && state.count_at_least(Severity::minor) == 0;
     // The repair never clears the dirty flag. This tool does not check all of the volume (for

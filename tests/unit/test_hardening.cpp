@@ -1255,7 +1255,7 @@ TEST_CASE("a volume with a larger $Bitmap still selects the right boot sector", 
     CHECK(choice.use_backup);
 }
 
-TEST_CASE("discard-log refuses a $LogFile that shares clusters with a file", "[hardening]") {
+TEST_CASE("discard-log resets a $LogFile that shares clusters after the repair separates them", "[hardening]") {
     auto dev = volume();
     REQUIRE(test::corrupt(*dev, "logfile-unclean").has_value());
     auto big = test::find_path(*dev, "/docs/big.bin");
@@ -1275,16 +1275,22 @@ TEST_CASE("discard-log refuses a $LogFile that shares clusters with a file", "[h
         REQUIRE((*w)->store(*file).has_value());
         REQUIRE((*w)->flush().has_value());
     }
-    const Bytes before(dev->data().begin(), dev->data().end());
     OverlayDevice ov(*dev);
     RepairOptions o;
     o.discard_log = true;
     auto r = repair_volume(ov, o);
-    REQUIRE_FALSE(r.has_value());
-    CHECK(r.error().message.find("shares clusters") != std::string::npos);
-    auto now = ov.read_bytes(0, before.size());
-    REQUIRE(now.has_value());
-    CHECK(*now == before);
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(r->after.count(Code::logfile_unclean) == 0);
+    CHECK(r->after.model.records_cross_linked.empty());
+    // The user file has its own clusters now.
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    CHECK(static_cast<u64>(rec->record.find(AttrType::data)->runs.front().lcn) != target);
 }
 
 TEST_CASE("a file that shares clusters with $MFTMirr keeps its data", "[hardening]") {
