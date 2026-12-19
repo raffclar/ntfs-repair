@@ -2229,3 +2229,32 @@ TEST_CASE("a sequence number of 0 in an attribute list entry is not checked", "[
     REQUIRE(r.has_value());
     CHECK(r->count(Code::attr_list_entry_dangling) == 0);
 }
+
+TEST_CASE("the runs of an extent past its last VCN are cut when the extents are joined", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    const u64 ext = move_to_extension(*dev, big->record(), AttrType::data);
+    u64 last = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ext);
+        REQUIRE(rec.has_value());
+        auto* d = rec->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->highest_vcn >= 2);
+        last = d->highest_vcn - 2;
+        d->highest_vcn = last;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    auto view = (*vol)->attribute(rec->record, AttrType::data);
+    REQUIRE(view.has_value());
+    CHECK(runlist_clusters(view->runs) == last + 1);
+    CHECK(std::ranges::is_sorted(view->runs, {}, &Run::vcn));
+}

@@ -343,7 +343,17 @@ Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type,
                 return failf(Errc::corrupt, "{} of record {} has more than {} runs", attr_type_name(type), base.number,
                              max_attribute_runs);
             }
-            view.runs.insert(view.runs.end(), e.runs.begin(), e.runs.end());
+            // A run past highest_vcn of its extent (the parse reports it) would overlap the next
+            // extent, and then the joined runs are not sorted by VCN. Lookups need sorted runs, so
+            // use only the part of each extent that its header gives.
+            for (const auto& r : e.runs) {
+                if (r.vcn > e.highest_vcn) {
+                    break;
+                }
+                Run cut = r;
+                cut.length = std::min(r.length, e.highest_vcn - r.vcn + 1);
+                view.runs.push_back(cut);
+            }
         }
         for (std::size_t i = 1; i < extents.size(); ++i) {
             if (extents[i].lowest_vcn != extents[i - 1].highest_vcn + 1) {
