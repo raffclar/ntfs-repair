@@ -59,7 +59,9 @@ while read -r kind name; do
             failures=$((failures + 1))
             continue
         fi
-        if "$chkdsk" check --json -v "$img" | jq -e 'any(.. | objects | select(has("code")); .code == "volume_dirty")' >/dev/null; then
+        # check exits with 1 or 2 when it finds problems. Under pipefail, that exit would hide the
+        # result of jq.
+        if { "$chkdsk" check --json -v "$img" || true; } | jq -e 'any(.. | objects | select(has("code")); .code == "volume_dirty")' >/dev/null; then
             dirty=true
         fi
     fi
