@@ -26,7 +26,7 @@ int exit_code_for_repair(const RepairResult& r) noexcept {
     const Severity w = r.before.worst();
     if (w <= Severity::info) {
         // Only info findings, but the repair can still have written (for example a discarded
-        // $LogFile or a cleared dirty flag). Then the exit code says that the volume changed.
+        // $LogFile, and then a set dirty flag). Then the exit code says that the volume changed.
         return r.actions.empty() ? exit_code::clean : exit_code::fixed;
     }
     return w == Severity::cleanup ? exit_code::cleanup : exit_code::fixed;
