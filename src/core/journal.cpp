@@ -314,7 +314,7 @@ Status commit_changes(Device& target, std::span<const OverlayDevice::Extent> cha
     if (auto s = durable_patch(undo_path, state_offset, state); !s) {
         return failf(Errc::io,
                      "the repair was written to the volume, but {} could not be marked as applied ({}). The undo "
-                     "file is still correct; 'undo' needs --reapply to use it",
+                     "file is still correct, and 'undo' can use it",
                      undo_path.string(), s.error().message);
     }
     return {};
