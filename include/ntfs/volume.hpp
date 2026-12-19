@@ -45,6 +45,14 @@ public:
     // that no run maps, read as zeros.
     [[nodiscard]] Result<Bytes> read_runs(std::span<const Run> runs, u64 off, std::size_t len);
 
+    struct RunPosition {
+        u64 device_offset; // the device offset of the byte
+        u64 bytes_left;    // the bytes from that byte to the end of the run
+    };
+    // Maps byte in_cluster of cluster vcn of run r to the device. Fails when r is not fully inside
+    // the volume, so that damaged runs never cause I/O at a wrong offset.
+    [[nodiscard]] Result<RunPosition> map_run(const Run& r, u64 vcn, u64 in_cluster) const;
+
     // All the parts of an attribute. It follows $ATTRIBUTE_LIST into the extension records.
     struct AttrView {
         Attribute first; // the part with lowest_vcn 0, which holds the sizes

@@ -118,7 +118,14 @@ u64 runlist_clusters(std::span<const Run> runs) noexcept {
 std::optional<i64> runlist_lookup(std::span<const Run> runs, u64 vcn) noexcept {
     for (const auto& r : runs) {
         if (vcn >= r.vcn && vcn - r.vcn < r.length) {
-            return r.sparse() ? -1 : r.lcn + static_cast<i64>(vcn - r.vcn);
+            if (r.sparse()) {
+                return -1;
+            }
+            const u64 delta = vcn - r.vcn;
+            if (r.lcn < 0 || delta > static_cast<u64>(std::numeric_limits<i64>::max() - r.lcn)) {
+                return std::nullopt;
+            }
+            return r.lcn + static_cast<i64>(delta);
         }
     }
     return std::nullopt;

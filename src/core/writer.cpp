@@ -308,10 +308,12 @@ Status VolumeWriter::write_stream(std::span<const Run> runs, u64 off, ByteSpan d
         if (run == nullptr || run->sparse()) {
             return failf(Errc::invalid_argument, "write to VCN {}, which has no clusters", vcn);
         }
-        const u64 left = (run->vcn + run->length - vcn) * cs - in_cluster;
-        const auto n = static_cast<std::size_t>(std::min<u64>(data.size() - done, left));
-        const u64 dev_off = (static_cast<u64>(run->lcn) + (vcn - run->vcn)) * cs + in_cluster;
-        if (auto s = dev_.write(dev_off, data.subspan(done, n)); !s) {
+        auto at = vol_->map_run(*run, vcn, in_cluster);
+        if (!at) {
+            return std::unexpected(at.error());
+        }
+        const auto n = static_cast<std::size_t>(std::min<u64>(data.size() - done, at->bytes_left));
+        if (auto s = dev_.write(at->device_offset, data.subspan(done, n)); !s) {
             return s;
         }
         done += n;

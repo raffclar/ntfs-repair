@@ -84,7 +84,7 @@ std::optional<u64> Volume::record_offset(u64 number) const noexcept {
     const u64 cs = boot_.cluster_size;
     const u64 vcn = byte / cs;
     auto lcn = runlist_lookup(mft_runs_, vcn);
-    if (!lcn || *lcn < 0) {
+    if (!lcn || *lcn < 0 || static_cast<u64>(*lcn) >= cluster_count()) {
         return std::nullopt;
     }
     // When a cluster is smaller than a record, a record uses more than one cluster. The offset is
@@ -142,15 +142,30 @@ Result<Bytes> Volume::read_runs(std::span<const Run> runs, u64 off, std::size_t 
             done += n;
             continue;
         }
-        const u64 run_bytes_left = (run->vcn + run->length - vcn) * cs - in_cluster;
-        const std::size_t n = static_cast<std::size_t>(std::min<u64>(len - done, run_bytes_left));
-        const u64 dev_off = (static_cast<u64>(run->lcn) + (vcn - run->vcn)) * cs + in_cluster;
-        if (auto s = dev_.read(dev_off, std::span(out).subspan(done, n)); !s) {
+        auto at = map_run(*run, vcn, in_cluster);
+        if (!at) {
+            return std::unexpected(at.error());
+        }
+        const std::size_t n = static_cast<std::size_t>(std::min<u64>(len - done, at->bytes_left));
+        if (auto s = dev_.read(at->device_offset, std::span(out).subspan(done, n)); !s) {
             return std::unexpected(s.error());
         }
         done += n;
     }
     return out;
+}
+
+Result<Volume::RunPosition> Volume::map_run(const Run& r, u64 vcn, u64 in_cluster) const {
+    const u64 clusters = cluster_count();
+    if (r.lcn < 0 || r.length > clusters || static_cast<u64>(r.lcn) > clusters - r.length || vcn < r.vcn ||
+        vcn - r.vcn >= r.length || in_cluster >= cluster_size()) {
+        return failf(Errc::corrupt, "the run at LCN {} (+{}) is not inside the volume of {} clusters", r.lcn, r.length,
+                     clusters);
+    }
+    // The run is inside the volume, so these products are below the volume size and cannot wrap.
+    const u64 cs = cluster_size();
+    return RunPosition{(static_cast<u64>(r.lcn) + (vcn - r.vcn)) * cs + in_cluster,
+                       (r.vcn + r.length - vcn) * cs - in_cluster};
 }
 
 Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type, std::u16string_view name) {
