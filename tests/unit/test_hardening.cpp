@@ -1676,6 +1676,49 @@ Attribute resident(AttrType type, Bytes value, std::u16string name = {}) {
 }
 } // namespace
 
+TEST_CASE("a reparse point or object id that no $Extend index lists is found", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ref->record());
+        REQUIRE(rec.has_value());
+        Bytes reparse(8);
+        put<u32>(reparse, 0, 0x8000'0017); // a Microsoft tag with no data
+        add_attribute(*rec, resident(AttrType::reparse_point, reparse));
+        add_attribute(*rec, resident(AttrType::object_id, Bytes(16, std::byte{0x42})));
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::extend_index_entry_missing) == 2);
+
+    // A $R entry with the wrong sequence number.
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        IndexEntry e;
+        e.key = Bytes(12);
+        put<u32>(e.key, 0, 0x8000'0017);
+        put<u64>(e.key, 4, FileRef(ref->record(), static_cast<u16>(ref->sequence() + 1)).raw);
+        e.head = 0;
+        IndexRootHeader h;
+        h.indexed_type = 0;
+        h.collation = Collation::ntofs_ulongs;
+        h.block_size = 4096;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(26, u"$R", h, std::vector{e}).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r2 = check_volume(*dev);
+    REQUIRE(r2.has_value());
+    CHECK(r2->count(Code::index_entry_sequence_mismatch) == 1);
+    CHECK(r2->count(Code::extend_index_entry_missing) == 2);
+}
+
 TEST_CASE("a directory with two names is found", "[hardening]") {
     auto dev = volume();
     auto ref = test::find_path(*dev, "/docs");

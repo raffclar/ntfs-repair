@@ -50,6 +50,7 @@ struct FileInfo {
     bool has_attr_list = false;
     bool attrs_complete = true;
     bool has_reparse = false;
+    bool has_object_id = false;
     bool has_bad_attrs = false; // attributes that the repair must remove
     u32 security_id = 0;
     u32 file_attributes = 0;

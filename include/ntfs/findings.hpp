@@ -86,6 +86,7 @@ enum class Stage : u8 {
     X(file_name_parent_invalid, error, names)                                                                          \
     X(file_name_not_indexed, error, names)                                                                             \
     X(directory_unreachable, error, names)                                                                             \
+    X(extend_index_entry_missing, minor, names)                                                                        \
     X(volume_hibernated, info, names)                                                                                  \
     X(security_stream_invalid, error, security)                                                                        \
     X(security_descriptor_invalid, error, security)                                                                    \

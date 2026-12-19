@@ -597,6 +597,7 @@ private:
             }
             case AttrType::attribute_list: fi.has_attr_list = true; break;
             case AttrType::reparse_point: fi.has_reparse = true; break;
+            case AttrType::object_id: fi.has_object_id = true; break;
             case AttrType::index_root:
                 if (a.name == u"$I30") {
                     fi.has_i30_root = true;
@@ -652,6 +653,7 @@ private:
             files[b].extensions.push_back(n);
             // Windows and ntfs-3g can move these attributes to an extension record.
             files[b].has_reparse = files[b].has_reparse || f.has_reparse;
+            files[b].has_object_id = files[b].has_object_id || f.has_object_id;
             files[b].has_i30_root = files[b].has_i30_root || f.has_i30_root;
             if (files[b].data_size == 0) {
                 files[b].data_size = f.data_size;
@@ -1243,6 +1245,27 @@ private:
         if (sysfile::extend >= nrec_ || !files[sysfile::extend].usable()) {
             return;
         }
+        // The $R index of $Reparse lists each file with a reparse point. The $O index of $ObjId lists
+        // each file with an object id. Check both directions.
+        std::vector<bool> in_r(nrec_, false);
+        std::vector<bool> in_o(nrec_, false);
+        bool saw_r = false;
+        bool saw_o = false;
+        auto check_entry = [&](u64 c, std::string_view index, FileRef ref, bool FileInfo::* has, std::string_view what,
+                               std::vector<bool>& listed) {
+            const u64 t = ref.record();
+            if (t >= nrec_ || !files[t].usable() || !files[t].is_base() || !(files[t].*has)) {
+                add(Code::index_entry_target_free, c,
+                    std::format("{} index entry points to file {}, which has no {}", index, t, what), false, t);
+            } else if (files[t].sequence != ref.sequence()) {
+                add(Code::index_entry_sequence_mismatch, c,
+                    std::format("{} index entry points to file {} with sequence {}, but the file has sequence {}",
+                                index, t, ref.sequence(), files[t].sequence),
+                    false, t);
+            } else {
+                listed[t] = true;
+            }
+        };
         for (u64 c : children_[sysfile::extend]) {
             auto rec = vol_->read_record(c);
             if (!rec) {
@@ -1254,20 +1277,39 @@ private:
                 }
                 auto walk = walk_index(*vol_, rec->record, a.name);
                 sink_.add_all(walk.findings);
+                const bool complete = walk.structure_ok && walk.findings.empty();
                 if (a.name == u"$R") {
+                    saw_r = saw_r || complete;
                     for (const auto& e : walk.entries) {
-                        if (e.key.size() < 12) {
-                            continue;
+                        if (e.key.size() >= 12) {
+                            check_entry(c, "$Reparse", FileRef(get<u64>(e.key, 4)), &FileInfo::has_reparse,
+                                        "reparse point", in_r);
                         }
-                        const FileRef ref(get<u64>(e.key, 4));
-                        const u64 t = ref.record();
-                        if (t >= nrec_ || !files[t].usable() || !files[t].has_reparse) {
-                            add(Code::index_entry_target_free, c,
-                                std::format("$Reparse index entry points to file {}, which has no reparse point", t),
-                                false, t);
+                    }
+                } else if (a.name == u"$O") {
+                    saw_o = saw_o || complete;
+                    for (const auto& e : walk.entries) {
+                        if (e.data.size() >= 8) {
+                            check_entry(c, "$ObjId", FileRef(get<u64>(e.data, 0)), &FileInfo::has_object_id,
+                                        "object id", in_o);
                         }
                     }
                 }
+            }
+        }
+        // Look for files that are not in an index only when the walk read the whole index.
+        for (u64 n = 0; n < nrec_; ++n) {
+            const auto& f = files[n];
+            if (!f.usable() || !f.is_base()) {
+                continue;
+            }
+            if (saw_r && f.has_reparse && !in_r[n]) {
+                add(Code::extend_index_entry_missing, n,
+                    std::format("file {} has a reparse point, but the $R index of $Reparse does not list it", n));
+            }
+            if (saw_o && f.has_object_id && !in_o[n]) {
+                add(Code::extend_index_entry_missing, n,
+                    std::format("file {} has an object id, but the $O index of $ObjId does not list it", n));
             }
         }
     }

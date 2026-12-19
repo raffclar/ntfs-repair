@@ -16,6 +16,10 @@ All notable changes to this project are in this file. The format follows
   The undo file format is now version 3 (with a CRC for each 512-byte block of the device, also when
   the volume does not start on a sector boundary). `undo` still reads versions 1 and 2.
 - `check` reads `$BadClus`, and the surface scan skips the clusters that it lists.
+- New checks: `attr_not_listed` (an attribute in an extension record that `$ATTRIBUTE_LIST` does
+  not list), `directory_hard_link`, `file_name_case_duplicate` (info), and
+  `extend_index_entry_missing` (a reparse point or object id that `$R` or `$O` does not list). The
+  `$R` and `$O` entries are checked for the sequence number. The repair does not change these.
 - `partitions` and `--partition` find logical partitions in an MBR extended partition (numbers 5
   and up).
 - `check` reports a Windows volume that is hibernated or that Fast Startup shut down
