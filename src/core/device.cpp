@@ -489,6 +489,22 @@ bool is_mounted(const std::filesystem::path& path, std::string* where) {
             }
         }
     }
+    // A device-mapper device (kpartx, LVM, dm-crypt) on top of one of these devices is listed in
+    // its holders folder. A mount of the holder uses the target too.
+    for (std::size_t i = 0; i < devices.size() && i < 4096; ++i) {
+        std::error_code ec;
+        const std::filesystem::path holders =
+            std::format("/sys/dev/block/{}:{}/holders", major(devices[i]), minor(devices[i]));
+        for (const auto& h : std::filesystem::directory_iterator(holders, ec)) {
+            std::vector<dev_t> found;
+            add_with_partitions(h.path(), found);
+            for (dev_t d : found) {
+                if (std::ranges::find(devices, d) == devices.end()) {
+                    devices.push_back(d);
+                }
+            }
+        }
+    }
     if (devices.empty()) {
         return false;
     }

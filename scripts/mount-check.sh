@@ -19,6 +19,7 @@ mnt="$work/mnt"
 cleanup() {
     set +e
     mountpoint -q "$mnt" && sudo umount "$mnt"
+    [[ -n $loop ]] && sudo kpartx -d "$loop" >/dev/null 2>&1
     [[ -n $loop ]] && sudo losetup -d "$loop"
     rm -rf "$work"
 }
@@ -68,8 +69,24 @@ if [[ $before != "$after" ]]; then
     failures=$((failures + 1))
 fi
 
-# A control: after the unmount, the mount check must let the repair start.
 sudo umount "$mnt"
+
+# A device-mapper device on the loop device (as kpartx, LVM or dm-crypt make) holds it. A mount
+# of the mapper device must also stop a repair of the loop device and of the image file.
+if command -v kpartx >/dev/null; then
+    sudo kpartx -a "$loop"
+    mapper="/dev/mapper/$(basename "$loop")p1"
+    for _ in $(seq 50); do [[ -b $mapper ]] && break; sleep 0.1; done
+    sudo mount -t ntfs-3g -o ro "$mapper" "$mnt"
+    expect_refused "the loop device under a mounted device-mapper device" "$loop"
+    expect_refused "the image file under a mounted device-mapper device" "$disk"
+    sudo umount "$mnt"
+    sudo kpartx -d "$loop"
+else
+    echo "skip  device-mapper (kpartx is not installed)"
+fi
+
+# A control: after the unmount, the mount check must let the repair start.
 status=0
 sudo "$chkdsk" repair --yes --no-progress --undo-file "$work/control.undo" "$part" >"$work/out" 2>&1 || status=$?
 if grep -q "is mounted" "$work/out" || ((status > 2)); then
