@@ -29,6 +29,7 @@ add_executable(ntfschk-tests
     unit/test_corruption.cpp
     unit/test_fixtures.cpp
     unit/test_robustness.cpp
+    unit/test_hardening.cpp
 )
 target_link_libraries(ntfschk-tests PRIVATE ntfschk_test_support Catch2::Catch2WithMain)
 target_compile_definitions(ntfschk-tests PRIVATE
