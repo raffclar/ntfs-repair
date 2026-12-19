@@ -41,12 +41,14 @@ catch_discover_tests(ntfschk-tests DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS PR
 
 # End-to-end tests of the command line tool on fixture images. NTFSCHK_CLI_UNDER_TEST names
 # another binary to test, for example the release binary of the dist preset.
-set(NTFSCHK_CLI_UNDER_TEST "" CACHE FILEPATH "The ntfs-chkdsk binary for the CLI test (default: this build)")
+# Give it with -D at each configure: it is removed from the cache, so a later configure without it
+# tests this build again, not an old binary.
 if(NTFSCHK_CLI_UNDER_TEST)
     set(cli_under_test "${NTFSCHK_CLI_UNDER_TEST}")
 else()
     set(cli_under_test "$<TARGET_FILE:ntfs-chkdsk>")
 endif()
+unset(NTFSCHK_CLI_UNDER_TEST CACHE)
 add_test(NAME cli.end_to_end
     COMMAND ${CMAKE_COMMAND}
         -DCHKDSK=${cli_under_test}
