@@ -135,7 +135,8 @@ Result<IndexRoot> parse_index_root(ByteSpan v, std::vector<std::string>& problem
     r.header.collation = static_cast<Collation>(get<u32>(v, 4));
     r.header.block_size = get<u32>(v, 8);
     r.header.clusters_per_block = get<u8>(v, 0x0C);
-    if (r.header.block_size < 512 || (r.header.block_size & (r.header.block_size - 1)) != 0) {
+    if (r.header.block_size < 512 || r.header.block_size > max_index_block_size ||
+        (r.header.block_size & (r.header.block_size - 1)) != 0) {
         return failf(Errc::corrupt, "$INDEX_ROOT index block size {} is invalid", r.header.block_size);
     }
     auto node = parse_index_node(v, 0x10, r.header.is_view(), problems);

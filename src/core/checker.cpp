@@ -1253,6 +1253,12 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         return w;
     }
     w.header = root->header;
+    if (root->header.block_size != vol.boot().index_block_size) {
+        bad(Code::index_root_invalid,
+            std::format("index root {} of file {} has index block size {}, but the volume uses {}", iname, d,
+                        root->header.block_size, vol.boot().index_block_size));
+        return w;
+    }
     const bool view = root->header.is_view();
     const Collator coll(root->header.collation, &vol.upcase());
     const u32 bs = root->header.block_size;

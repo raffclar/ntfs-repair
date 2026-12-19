@@ -651,15 +651,6 @@ private:
             h.block_size = boot.index_block_size;
             h.clusters_per_block = static_cast<u8>(h.block_size >= boot.cluster_size ? h.block_size / boot.cluster_size
                                                                                      : h.block_size / 512);
-            if (auto rec = writer_->load(d); rec) {
-                if (const auto* r = rec->find(AttrType::index_root, u"$I30"); r != nullptr && r->value.size() >= 0x10) {
-                    const u32 bs = get<u32>(r->value, 8);
-                    if (bs >= 512 && std::has_single_bit(bs)) {
-                        h.block_size = bs;
-                        h.clusters_per_block = get<u8>(r->value, 0x0C);
-                    }
-                }
-            }
             if (auto s = writer_->rebuild_index(d, u"$I30", h, unique); !s) {
                 log(std::format("Could not rebuild index $I30 of file {:#x}: {}", d, s.error().message));
                 continue;

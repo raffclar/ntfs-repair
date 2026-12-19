@@ -147,6 +147,27 @@ TEST_CASE("a non-resident attribute with data but no runs is found", "[hardening
     CHECK(r->count(Code::attr_runlist_invalid) == 1);
 }
 
+TEST_CASE("an index block size that the volume does not use is found", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/many");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ref->record());
+        REQUIRE(rec.has_value());
+        put<u32>(rec->find(AttrType::index_root, u"$I30")->value, 8, 1U << 31);
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::index_root_invalid) == 1);
+    auto fixed = repair_volume(*dev, {});
+    REQUIRE(fixed.has_value());
+    CHECK(fixed->clean);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

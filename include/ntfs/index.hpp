@@ -29,6 +29,9 @@ struct IndexNode {
     u32 allocated_size = 0;
 };
 
+// NTFS index blocks are at most 64 KiB. A larger value in $INDEX_ROOT is damage.
+inline constexpr u32 max_index_block_size = 65536;
+
 struct IndexRootHeader {
     u32 indexed_type = 0x30; // 0 in view indexes
     Collation collation = Collation::file_name;
