@@ -898,7 +898,14 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     }
     out.clean = state.completed && state.count_at_least(Severity::minor) == 0;
     const bool was_dirty = (out.before.volume.flags & volume_flags::dirty) != 0;
-    if (out.clean && was_dirty) {
+    // After --discard-log, the volume can have damage that this tool does not check (for
+    // example in $UsnJrnl or $ObjId). Leave it dirty, so that Windows checks it at the next start.
+    const bool log_discarded = out.before.count(Code::logfile_unclean) > 0;
+    if (log_discarded) {
+        if (auto s = r.set_dirty(true); !s) {
+            return std::unexpected(s.error());
+        }
+    } else if (out.clean && was_dirty) {
         if (auto s = r.set_dirty(false); !s) {
             return std::unexpected(s.error());
         }

@@ -530,6 +530,17 @@ TEST_CASE("a failed index rebuild writes nothing", "[hardening]") {
     CHECK(dev->data() == before);
 }
 
+TEST_CASE("the volume stays dirty after --discard-log", "[hardening]") {
+    auto dev = volume();
+    REQUIRE(test::corrupt(*dev, "logfile-unclean").has_value());
+    RepairOptions o;
+    o.discard_log = true;
+    auto r = repair_volume(*dev, o);
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK((r->after.volume.flags & volume_flags::dirty) != 0);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
