@@ -697,6 +697,10 @@ private:
         constexpr std::size_t max_len = 255;
         auto fit = [&](std::u16string_view suffix) {
             std::u16string s(name.substr(0, max_len - suffix.size()));
+            // Do not keep the first half of a surrogate pair without its second half.
+            if (s.size() < name.size() && !s.empty() && s.back() >= 0xD800 && s.back() <= 0xDBFF) {
+                s.pop_back();
+            }
             return s + std::u16string(suffix);
         };
         std::u16string candidate = fit(u"");
