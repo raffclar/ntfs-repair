@@ -774,19 +774,30 @@ private:
                 }
             }
         }
-        for (const auto& [cluster, second] : collisions) {
-            u64 first_owner = second;
-            for (u64 n = 0; n < nrec_ && first_owner == second; ++n) {
-                if (n == second || !owner_ok(n)) {
-                    continue;
-                }
-                for (const auto& e : files[n].extents) {
-                    if (cluster >= e.lcn && cluster - e.lcn < e.length) {
-                        first_owner = n;
-                        break;
+        // Find the first owner of each shared cluster in one pass over the extents. A search
+        // for each collision took hours on a large volume with many collisions.
+        std::vector<std::pair<u64, std::size_t>> wanted; // the cluster and the index in collisions
+        for (std::size_t i = 0; i < collisions.size(); ++i) {
+            wanted.emplace_back(collisions[i].first, i);
+        }
+        std::ranges::sort(wanted);
+        std::vector<u64> first_owners(collisions.size(), ~u64{0});
+        for (u64 n = 0; n < nrec_ && !wanted.empty(); ++n) {
+            if (!owner_ok(n)) {
+                continue;
+            }
+            for (const auto& e : files[n].extents) {
+                auto it = std::ranges::lower_bound(wanted, std::pair<u64, std::size_t>{e.lcn, 0});
+                for (; it != wanted.end() && it->first - e.lcn < e.length; ++it) {
+                    if (first_owners[it->second] == ~u64{0} && collisions[it->second].second != n) {
+                        first_owners[it->second] = n;
                     }
                 }
             }
+        }
+        for (std::size_t i = 0; i < collisions.size(); ++i) {
+            const auto [cluster, second] = collisions[i];
+            const u64 first_owner = first_owners[i] == ~u64{0} ? second : first_owners[i];
             // As chkdsk does, the repair gives the second user file its own copy of the clusters.
             const bool fixable = second >= sysfile::first_user;
             if (fixable) {
