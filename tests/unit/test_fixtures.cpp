@@ -58,7 +58,10 @@ TEST_CASE("fixture bases have the recorded checksum and check as recorded", "[fi
             CHECK(r->count_at_least(Severity::minor) == 0);
         }
         for (const auto& code : b.value("expect_codes", nlohmann::json::array())) {
-            CHECK(r->count(*code_from_name(code.get<std::string>())) > 0);
+            const auto known = code_from_name(code.get<std::string>());
+            CAPTURE(code.get<std::string>());
+            REQUIRE(known.has_value());
+            CHECK(r->count(*known) > 0);
         }
     }
 }
@@ -86,7 +89,10 @@ TEST_CASE("damaged fixtures are found and repaired as recorded", "[fixtures][slo
         REQUIRE(r.has_value());
         INFO(describe(*r));
         for (const auto& code : e.at("codes")) {
-            CHECK(r->count(*code_from_name(code.get<std::string>())) > 0);
+            const auto known = code_from_name(code.get<std::string>());
+            CAPTURE(code.get<std::string>());
+            REQUIRE(known.has_value());
+            CHECK(r->count(*known) > 0);
         }
         CHECK(exit_code_for_check(*r) == e.at("check_exit").get<int>());
 
