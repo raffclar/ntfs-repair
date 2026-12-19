@@ -43,6 +43,13 @@ Result<std::vector<PartitionInfo>> read_gpt(Device& dev, u64 sector, u64 header_
     if (crc32(h) != get<u32>(*hdr, 0x10)) {
         return fail(Errc::corrupt, "the CRC of the GPT header is incorrect");
     }
+    // MyLBA must be the sector that held the header. A header copied to another place (or read
+    // with the wrong sector size) names another sector.
+    if (get<u64>(*hdr, 0x18) != header_lba) {
+        return fail(Errc::corrupt, "the GPT header names another sector as its own place");
+    }
+    const u64 first_usable = get<u64>(*hdr, 0x28);
+    const u64 last_usable = get<u64>(*hdr, 0x30);
     const u64 entries_lba = get<u64>(*hdr, 0x48);
     const u32 count = get<u32>(*hdr, 0x50);
     const u32 esize = get<u32>(*hdr, 0x54);
@@ -72,7 +79,7 @@ Result<std::vector<PartitionInfo>> read_gpt(Device& dev, u64 sector, u64 header_
         }
         const u64 first = get<u64>(*table, e + 0x20);
         const u64 last = get<u64>(*table, e + 0x28);
-        if (last < first || last >= disk_sectors) {
+        if (last < first || last >= disk_sectors || first < first_usable || last > last_usable) {
             continue;
         }
         // last < disk_sectors, so these products are below the device size and cannot wrap.

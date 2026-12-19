@@ -235,9 +235,14 @@ std::unique_ptr<MemoryDevice> gpt_disk(u32 sector, u32 esize = 128, u32 count = 
     put<u64>(table, 0x20, 2048 * 512 / sector);
     put<u64>(table, 0x28, (4096 * 512 / sector) - 1);
     REQUIRE(disk.write(2ULL * sector, table).has_value());
+    const u64 disk_sectors = disk.size() / sector;
     Bytes h(512);
     std::memcpy(h.data(), "EFI PART", 8);
     put<u32>(h, 0x0C, 92);
+    put<u64>(h, 0x18, 1);                // MyLBA
+    put<u64>(h, 0x20, disk_sectors - 1); // AlternateLBA
+    put<u64>(h, 0x28, 2048 * 512 / sector);
+    put<u64>(h, 0x30, disk_sectors - 2);
     put<u64>(h, 0x48, 2);
     put<u32>(h, 0x50, count);
     put<u32>(h, 0x54, esize);
@@ -245,6 +250,17 @@ std::unique_ptr<MemoryDevice> gpt_disk(u32 sector, u32 esize = 128, u32 count = 
     put<u32>(h, 0x10, crc32(ByteSpan(h).first(92)));
     REQUIRE(disk.write(sector, h).has_value());
     return owner;
+}
+
+// Write a copy of the GPT header at `lba` that names `my_lba` as its own place.
+void copy_gpt_header(MemoryDevice& disk, u64 lba, u64 my_lba) {
+    auto h = disk.read_bytes(512, 512);
+    REQUIRE(h.has_value());
+    put<u64>(*h, 0x18, my_lba);
+    put<u64>(*h, 0x20, 1);
+    put<u32>(*h, 0x10, 0);
+    put<u32>(*h, 0x10, crc32(ByteSpan(*h).first(92)));
+    REQUIRE(disk.write(lba * 512, *h).has_value());
 }
 } // namespace
 
@@ -265,6 +281,22 @@ TEST_CASE("the GPT reader checks the header and finds 4Kn tables", "[hardening]"
     auto bad_crc = gpt_disk(512);
     REQUIRE(bad_crc->write(512 + 0x50, Bytes{std::byte{1}}).has_value());
     CHECK_FALSE(list_partitions(*bad_crc).has_value());
+    // A partition that starts before FirstUsableLBA is not used.
+    auto low = gpt_disk(512);
+    REQUIRE(low->write(2 * 512 + 0x20, Bytes{std::byte{1}, std::byte{0}}).has_value());
+    auto table = low->read_bytes(2 * 512, 128 * 128);
+    REQUIRE(table.has_value());
+    copy_gpt_header(*low, 1, 1);
+    auto h = low->read_bytes(512, 512);
+    REQUIRE(h.has_value());
+    put<u32>(*h, 0x58, crc32(*table));
+    put<u64>(*h, 0x20, (low->size() / 512) - 1);
+    put<u32>(*h, 0x10, 0);
+    put<u32>(*h, 0x10, crc32(ByteSpan(*h).first(92)));
+    REQUIRE(low->write(512, *h).has_value());
+    auto lp = list_partitions(*low);
+    REQUIRE(lp.has_value());
+    CHECK(lp->empty());
 }
 
 TEST_CASE("a non-resident attribute with data but no runs is found", "[hardening]") {
@@ -957,14 +989,17 @@ TEST_CASE("a later piece of an attribute with no runs is found", "[hardening]") 
 
 TEST_CASE("the GPT reader uses the backup header when the primary is bad", "[hardening]") {
     auto disk = gpt_disk(512);
-    const u64 last = disk->size() - 512;
-    auto primary = disk->read_bytes(512, 512);
-    REQUIRE(primary.has_value());
-    REQUIRE(disk->write(last, *primary).has_value());
+    const u64 last = (disk->size() / 512) - 1;
+    copy_gpt_header(*disk, last, last);
     REQUIRE(disk->write(512 + 0x50, Bytes{std::byte{1}}).has_value());
     auto p = list_partitions(*disk);
     REQUIRE(p.has_value());
     CHECK(p->size() == 1);
+    // A header that names another sector as its own place is not a valid backup.
+    auto moved = gpt_disk(512);
+    copy_gpt_header(*moved, last, 1);
+    REQUIRE(moved->write(512 + 0x50, Bytes{std::byte{1}}).has_value());
+    CHECK_FALSE(list_partitions(*moved).has_value());
     // A table of 2048 entries of 128 bytes (256 KiB) is allowed.
     auto many = gpt_disk(512, 128, 2048);
     CHECK(list_partitions(*many).has_value());
