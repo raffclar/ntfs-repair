@@ -32,6 +32,9 @@ All notable changes to this project are in this file. The format follows
   Startup leaves the log unclean on a healthy volume. A repair still needs `--discard-log`.
 - A repair never clears the dirty flag, so Windows still checks the volume at the next start.
 - A repair that writes returns 1 also when the check found only `info` findings.
+- `undo --reapply` applies an undo file again. `--force` no longer does this.
+- The repair warns when the undo file is on tmpfs, and stops when the folder of the undo file cannot
+  be flushed.
 
 ### Fixed
 

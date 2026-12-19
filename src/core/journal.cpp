@@ -107,9 +107,17 @@ Status durable_create(const std::filesystem::path& path, ByteSpan data) {
     ::close(fd);
     // Flush the directory too, so the new directory entry is on the disk.
     const auto dir = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
-    if (const int dfd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC); dfd >= 0) {
-        (void)::fsync(dfd);
-        ::close(dfd);
+    const int dfd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) {
+        return failf(Errc::io, "cannot open the folder of undo file {} to flush it", path.string());
+    }
+    // Some file systems cannot flush a folder (EINVAL). Any other error means that the new file
+    // can be lost in a power failure.
+    const int rc = ::fsync(dfd);
+    const int e = errno;
+    ::close(dfd);
+    if (rc != 0 && e != EINVAL) {
+        return failf(Errc::io, "cannot flush the folder of undo file {}", path.string());
     }
 #endif
     return {};
@@ -281,11 +289,18 @@ Status commit_changes(Device& target, std::span<const OverlayDevice::Extent> cha
         }
     }
     if (auto s = target.flush(); !s) {
-        return s;
+        return failf(Errc::io, "flush failed after {} was saved; run 'undo' with it to restore the volume: {}",
+                     undo_path.string(), s.error().message);
     }
     Bytes state(4);
     put<u32>(state, 0, static_cast<u32>(UndoState::applied));
-    return durable_patch(undo_path, state_offset, state);
+    if (auto s = durable_patch(undo_path, state_offset, state); !s) {
+        return failf(Errc::io,
+                     "the repair was written to the volume, but {} could not be marked as applied ({}). The undo "
+                     "file is still correct; 'undo' needs --reapply to use it",
+                     undo_path.string(), s.error().message);
+    }
+    return {};
 }
 
 Result<UndoInfo> read_undo_info(const std::filesystem::path& undo_path) {

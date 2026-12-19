@@ -23,6 +23,10 @@
 #define NTFSCHK_FILENO _fileno
 #else
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
 #define NTFSCHK_ISATTY isatty
 #define NTFSCHK_FILENO fileno
 #endif
@@ -297,6 +301,16 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
         in.exit_code = exit_code_for_check(r->before);
         return emit(in, out);
     }
+#ifdef __linux__
+    // An undo file in memory (tmpfs) is lost at a power failure or a restart.
+    if (struct statfs sf{};
+        ::statfs(std::filesystem::absolute(ro.undo_file).parent_path().c_str(), &sf) == 0 && sf.f_type == TMPFS_MAGIC) {
+        std::println(stderr,
+                     "warning: the undo file {} is on tmpfs (in memory). A restart loses it. Use --undo-file "
+                     "to put it on a disk.",
+                     ro.undo_file);
+    }
+#endif
     // The confirmation can wait for a long time. Look for a mount again just before the write.
     if (is_mounted(t.path, &where)) {
         std::println(stderr, "error: {} was mounted at {} during the repair. Nothing was written.", t.path, where);
@@ -328,7 +342,7 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
     return emit(in, out);
 }
 
-int cmd_undo(const TargetOptions& t, const std::string& undo_file, bool force, bool yes) {
+int cmd_undo(const TargetOptions& t, const std::string& undo_file, bool force, bool reapply, bool yes) {
     if (!yes && !is_tty(stdin)) {
         std::println(stderr, "error: undo needs --yes when no terminal can confirm the changes");
         return exit_code::usage;
@@ -342,8 +356,8 @@ int cmd_undo(const TargetOptions& t, const std::string& undo_file, bool force, b
         std::println(stderr, "error: {} is mounted at {}. Unmount it first.", t.path, where);
         return exit_code::errors;
     }
-    if (info->state == UndoState::undone && !force) {
-        std::println(stderr, "error: this undo file was applied already (use --force to apply it again).");
+    if (info->state == UndoState::undone && !reapply) {
+        std::println(stderr, "error: this undo file was applied already (use --reapply to apply it again).");
         return exit_code::errors;
     }
     if (!yes && !confirm(std::format("Restore {} bytes in {} ranges on {}?", info->bytes, info->extents, t.path))) {
@@ -457,6 +471,7 @@ int main(int argc, char** argv) {
     RepairCliOptions ro;
     std::string undo_file;
     bool undo_force = false;
+    bool undo_reapply = false;
     bool undo_yes = false;
     bool info_json = false;
     std::string parts_path;
@@ -497,7 +512,10 @@ int main(int argc, char** argv) {
     auto* u = app.add_subcommand("undo", "Restore a volume from an undo file");
     add_target(u);
     u->add_option("--undo-file", undo_file, "The undo file that a repair wrote")->required()->check(CLI::ExistingFile);
-    u->add_flag("--force", undo_force, "Restore even when the volume changed after the repair");
+    u->add_flag("--force", undo_force,
+                "Restore even when the volume changed after the repair, the serial number or the device size "
+                "differs");
+    u->add_flag("--reapply", undo_reapply, "Apply an undo file that was applied already");
     u->add_flag("-y,--yes", undo_yes, "Do not ask for confirmation");
 
     auto* i = app.add_subcommand("info", "Show the volume geometry from the boot sector and $MFT");
@@ -523,7 +541,7 @@ int main(int argc, char** argv) {
             return cmd_repair(target, out, check, ro);
         }
         if (u->parsed()) {
-            return cmd_undo(target, undo_file, undo_force, undo_yes);
+            return cmd_undo(target, undo_file, undo_force, undo_reapply, undo_yes);
         }
         if (i->parsed()) {
             return cmd_info(target, info_json);

@@ -96,7 +96,9 @@ Other options:
   directory entry out of a rebuilt index (two entries with the same name), or gives a file the
   default security because its security descriptor is lost.
   The report lists what the repair deletes, so run `repair --dry-run` first and read it.
-- `--force` (undo): restore even when the volume changed after the repair; this will undoubtedly cause corrupted data
+- `--reapply` (undo): apply an undo file that was applied already.
+- `--force` (undo): restore even when the volume changed after the repair, or when its serial number or
+  size is not the one in the undo file; this will undoubtedly cause corrupted data
   if you have written to the same files that the undo changes.
 
 ## Exit codes

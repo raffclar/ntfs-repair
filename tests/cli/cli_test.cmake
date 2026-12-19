@@ -9,7 +9,7 @@ function(run expected_exit)
     if(NOT rc STREQUAL "${expected_exit}")
         message(FATAL_ERROR "Expected exit ${expected_exit}, got ${rc}: ${ARGN}\n${out}\n${err}")
     endif()
-    set(last_out "${out}" PARENT_SCOPE)
+    set(last_out "${out}${err}" PARENT_SCOPE)
 endfunction()
 
 function(expect_contains text)
@@ -58,6 +58,15 @@ run(0 "${CHKDSK}" undo --yes --undo-file "${undo}" "${bad}")
 file(SHA256 "${bad}" after_undo)
 if(NOT after_undo STREQUAL bad_hash)
     message(FATAL_ERROR "undo did not restore the original bytes")
+endif()
+# An applied undo file needs --reapply. --force does not apply it again.
+run(3 "${CHKDSK}" undo --yes --undo-file "${undo}" "${bad}")
+expect_contains("--reapply")
+run(3 "${CHKDSK}" undo --yes --force --undo-file "${undo}" "${bad}")
+run(0 "${CHKDSK}" undo --yes --reapply --undo-file "${undo}" "${bad}")
+file(SHA256 "${bad}" after_reapply)
+if(NOT after_reapply STREQUAL bad_hash)
+    message(FATAL_ERROR "undo --reapply changed a volume that was restored already")
 endif()
 
 # A repair that deletes a file record needs --allow-data-loss. Without it, nothing is written.
@@ -109,5 +118,7 @@ file(SHA256 "${other}" other_after)
 if(NOT other_after STREQUAL other_hash)
     message(FATAL_ERROR "undo wrote to a volume with another serial number")
 endif()
+# --force restores also to a volume with another serial number.
+run(0 "${CHKDSK}" undo --yes --force --reapply --undo-file "${undo}" "${other}")
 
 message(STATUS "CLI end-to-end test passed")
