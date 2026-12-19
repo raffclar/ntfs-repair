@@ -591,11 +591,14 @@ TEST_CASE("the gate finds a repair that makes the volume worse", "[hardening]") 
 }
 
 TEST_CASE("the findings under the limit are the same for each thread count", "[hardening]") {
-    auto dev = volume(4096, 8ULL << 20, 120);
+    // The record scan gives each thread 1024 records, so the volume needs more than 3 * 1024
+    // records, and damage in each part, before -j changes the order of the findings.
+    auto dev = volume(4096, 32ULL << 20, 3300);
     {
         auto w = VolumeWriter::open(*dev);
         REQUIRE(w.has_value());
-        for (int i = 0; i < 60; ++i) {
+        REQUIRE((*w)->volume().mft_record_count() > 3 * 1024);
+        for (int i = 0; i < 3300; i += 55) {
             auto ref = test::find_path(*dev, std::format("/many/file-{:04}.txt", i));
             REQUIRE(ref.has_value());
             auto rec = (*w)->load(ref->record());

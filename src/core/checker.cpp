@@ -184,11 +184,10 @@ public:
 private:
     void finish(std::chrono::steady_clock::time_point t0) {
         res_.stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        // Sort on all fields, so that the order does not depend on the order of the threads.
         std::ranges::stable_sort(res_.findings, [](const Finding& a, const Finding& b) {
-            if (a.stage != b.stage) {
-                return a.stage < b.stage;
-            }
-            return a.record.value_or(0) < b.record.value_or(0);
+            return std::tie(a.stage, a.record, a.code, a.arg0, a.message) <
+                   std::tie(b.stage, b.record, b.code, b.arg0, b.message);
         });
     }
 
