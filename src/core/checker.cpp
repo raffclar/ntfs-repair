@@ -304,9 +304,9 @@ private:
                 }
             }
             if (!same) {
-                res_.model.mftmirr_wrong = fa || vol_->used_mft_mirror();
-                add(Code::mftmirr_mismatch, i, std::format("$MFTMirr copy of record {} differs from $MFT", i),
-                    res_.model.mftmirr_wrong);
+                const bool fixable = fa || vol_->used_mft_mirror();
+                res_.model.mftmirr_wrong = res_.model.mftmirr_wrong || fixable;
+                add(Code::mftmirr_mismatch, i, std::format("$MFTMirr copy of record {} differs from $MFT", i), fixable);
             }
         }
     }
