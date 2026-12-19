@@ -923,6 +923,26 @@ TEST_CASE("the gate finds a bitmap problem that grows", "[hardening]") {
     CHECK(regressions.front().find("500") != std::string::npos);
 }
 
+TEST_CASE("a later piece of an attribute with no runs is found", "[hardening]") {
+    MftRecord rec;
+    rec.number = 40;
+    rec.flags = record_flags::in_use;
+    rec.base = FileRef(30, 1);
+    Attribute a;
+    a.type = AttrType::data;
+    a.resident = false;
+    a.lowest_vcn = 5;
+    a.highest_vcn = 9;
+    a.instance = rec.next_instance++;
+    rec.attrs.push_back(a);
+    auto raw = serialize_record(rec, 1024);
+    REQUIRE(raw.has_value());
+    REQUIRE(apply_fixups(*raw).has_value());
+    auto p = parse_record(*raw, 40, 1000);
+    REQUIRE(p.has_value());
+    CHECK(std::ranges::any_of(p->findings, [](const Finding& f) { return f.code == Code::attr_runlist_invalid; }));
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

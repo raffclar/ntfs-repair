@@ -208,6 +208,12 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
                         std::format("{} attribute: there are no runs for {} bytes of data", attr_type_name(a.type),
                                     a.data_size),
                         pos, type);
+                } else if (a.runs.empty() && a.lowest_vcn > 0 && a.highest_vcn >= a.lowest_vcn) {
+                    // A later piece of an attribute with no runs, but the header says it maps clusters.
+                    add(Code::attr_runlist_invalid,
+                        std::format("{} attribute: there are no runs for VCN {}..{}", attr_type_name(a.type),
+                                    a.lowest_vcn, a.highest_vcn),
+                        pos, type);
                 } else if (!empty && !a.runs.empty() && a.lowest_vcn + clusters != a.highest_vcn + 1) {
                     add(Code::attr_runlist_invalid,
                         std::format("{} attribute: runs cover VCN {}..{} but the header says {}..{}",
