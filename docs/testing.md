@@ -68,6 +68,14 @@ They are two independent NTFS repair tools in our CI:
   script mounts as read-only. Windows chkdsk is run against our repairs to ensure nothing untoward is found.
   The script also records what Windows chkdsk says about each damaged case for analysis and developer review.
 
+## Mount check
+
+`scripts/mount-check.sh <build dir>` runs in the CI interop job. It needs root (sudo), so run it
+only on a CI runner or a test machine. It puts a test volume in an MBR disk image, attaches the image
+to a loop device and mounts the partition. A repair of the partition, the loop device and the image
+file must stop with "is mounted". With `kpartx` installed, it does the same for a device-mapper
+device on the loop device. After the unmount, the repair must start.
+
 ## Valgrind
 
 To ensure this tool can run stable for long periods, valgrind is used to check for memory allocation bugs.

@@ -4,7 +4,7 @@ A cross-platform Windows and Linux tool for checking and repairing NTFS volumes.
 
 It mirrors `chkdsk` and `chkdsk /f`, and does three additional things for extra safety:
 
-- It never writes to the volume before the repaired volume passes a full check in memory. It refuses a repair that leaves any problem worse, or that deletes data, unless you allow it. This is extra safety against a bad repair.
+- It never writes to the volume before it checks the repaired volume in memory. It refuses a repair that leaves any problem worse, or that deletes data, unless you allow it. A repair that fixes some problems, leaves others and makes nothing worse is written, and returns exit code 3. This is extra safety against a bad repair.
 - It writes an undo file before it change bytes, so if everything goes horribly wrong you can put the volume back the way it was (assuming you haven't remounted with writes enabled).
 - It reports the damage patterns it's seeing and has some extra handling for Linux NTFS driver issues.
 
@@ -89,9 +89,11 @@ Other options:
   This option throws the transactions away, which is also what the `ntfsfix` does as well but be extremely 
   careful if you believe there are valuable uncommitted changes.
 - `--force` (repair): write the repair even if the check after the repair finds a problem that the
-  volume did not have before, more of a problem, or a worse one.
+  volume did not have before, more of a problem, or a worse one, or if that check cannot complete.
 - `--allow-data-loss` (repair): write a repair that deletes data. Without it, the tool refuses a
-  repair that frees file records, deletes attributes or cuts them short, or fills ranges with zeros.
+  repair that frees file records, deletes attributes, removes the attributes after a corrupt one in
+  a record, makes a file smaller than its recorded size, fills ranges with zeros, or leaves a
+  directory entry out of a rebuilt index (two entries with the same name).
   The report lists what the repair deletes, so run `repair --dry-run` first and read it.
 - `--force` (undo): restore even when the volume changed after the repair; this will undoubtedly cause corrupted data
   if you have written to the same files that the undo changes.
@@ -136,7 +138,7 @@ counts, instance tags, security ids, both bitmaps, `$MFTMirr` and the boot secto
 3. It repairs a copy-on-write overlay in memory, and checks the overlay again after each pass
    (at most four passes, and it stops when a pass makes no progress).
 4. It writes nothing if the repaired overlay has a problem that the volume did not have, more of
-   a problem, or a worse one (`--force` overrides this). It writes nothing if the repair deletes
+   a problem, or a worse one, or if the check of the overlay cannot complete (`--force` overrides this). It writes nothing if the repair deletes
    data (`--allow-data-loss` overrides this).
 5. It writes the undo file (the old bytes of every range that will change, with CRC-32
    checksums) and flushes it to disk. Only then does it write to the volume.

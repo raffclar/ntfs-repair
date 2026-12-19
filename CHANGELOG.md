@@ -8,9 +8,13 @@ All notable changes to this project are in this file. The format follows
 
 ### Added
 
-- `repair --allow-data-loss`. Without it, a repair that frees records, deletes attributes, cuts
-  attributes short or fills ranges with zeros is refused. The report lists this data loss.
+- `repair --allow-data-loss`. Without it, a repair is refused when it frees records, deletes
+  attributes, removes the attributes after a corrupt one in a record, makes a file smaller than its
+  recorded size, fills ranges with zeros, or leaves a directory entry out of a rebuilt index. The
+  report lists this data loss.
 - `undo` accepts a range that a crash left half written, and checks the volume serial number.
+  The undo file format is now version 2 (with a CRC for each sector). `undo` still reads the
+  version 1 files of 0.1.0.
 - `check` reads `$BadClus`, and the surface scan skips the clusters that it lists.
 
 ### Changed
