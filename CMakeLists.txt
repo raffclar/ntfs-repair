@@ -7,6 +7,10 @@ project(ntfs-chkdsk
     HOMEPAGE_URL "https://github.com/raffclar/ntfs-chkdsk"
     LANGUAGES CXX)
 
+# Link executables as PIE when POSITION_INDEPENDENT_CODE is on.
+include(CheckPIESupported)
+check_pie_supported()
+
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
