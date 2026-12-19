@@ -28,7 +28,12 @@ ntfs3g_accepts() {
 }
 
 manifest="$root/tests/fixtures/manifest.json"
+# Read the list first: in "done < <(...)" a failure of the list would give 0 images and a pass.
+list=$("$fixture" list "$root/tests/fixtures")
+[[ -n $list ]] || { echo "the manifest lists no images"; exit 1; }
+count=0
 while read -r kind name; do
+    count=$((count + 1))
     img="$work/$name.img"
     dirty=false
     "$fixture" materialize "$root/tests/fixtures" "$name" "$img"
@@ -61,6 +66,7 @@ while read -r kind name; do
         failures=$((failures + 1))
     fi
     rm -f "$img"
-done < <("$fixture" list "$root/tests/fixtures")
+done <<<"$list"
+echo "$count images"
 
 [[ $failures == 0 ]] || { echo "$failures image(s) rejected by ntfs-3g"; exit 1; }
