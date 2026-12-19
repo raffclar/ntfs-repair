@@ -167,6 +167,10 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
                 bad(std::format("resident value (offset 0x{:x}, length {}) lies outside the attribute", voff, vlen));
                 break;
             }
+            if (name_len > 0 && name_off < 0x18) {
+                bad("the name overlaps the attribute header");
+                break;
+            }
             if (name_len > 0 && vlen > 0 && name_off < voff + vlen && voff < name_off + name_len * 2U) {
                 bad("the name overlaps the value");
                 break;
@@ -184,16 +188,28 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
             a.allocated_size = get<u64>(attr, 0x28);
             a.data_size = get<u64>(attr, 0x30);
             a.initialized_size = get<u64>(attr, 0x38);
-            if (a.has_compressed_size() && len >= 0x48) {
-                a.compressed_size = get<u64>(attr, 0x40);
-            }
             if (mp_off < 0x40 || mp_off >= len) {
                 bad(std::format("mapping pairs offset 0x{:x} is invalid", mp_off));
                 break;
             }
-            if (name_len > 0 && name_off + name_len * 2U > mp_off) {
-                bad("the name overlaps the mapping pairs");
+            // The compressed size is in the header only when the header is 0x48 bytes. Do not read
+            // it from the mapping pairs.
+            const u32 header_end = a.has_compressed_size() && mp_off >= 0x48 ? 0x48U : 0x40U;
+            if (header_end == 0x48) {
+                a.compressed_size = get<u64>(attr, 0x40);
+            }
+            if (name_len > 0 && (name_off < header_end || name_off + name_len * 2U > mp_off)) {
+                bad("the name overlaps the attribute header or the mapping pairs");
                 break;
+            }
+            // NTFS uses a compression unit of 16 clusters (the value 4), and 0 when the attribute is
+            // not compressed.
+            const bool compressed = (a.flags & attr_flags::compression_mask) != 0;
+            if ((a.compression_unit != 0 && a.compression_unit != 4) || (compressed && a.compression_unit == 0)) {
+                add(Code::attr_header_invalid,
+                    std::format("{} attribute: the compression unit {} is invalid", attr_type_name(a.type),
+                                a.compression_unit),
+                    pos, type);
             }
             auto runs = decode_runlist(attr.subspan(mp_off), a.lowest_vcn);
             if (!runs) {

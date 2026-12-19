@@ -695,6 +695,49 @@ TEST_CASE("parsers reject overlaps and keys that do not parse", "[hardening]") {
     auto bad = parse_record(raw, ref->record(), (*vol)->cluster_count());
     REQUIRE(bad.has_value());
     CHECK_FALSE(bad->record.attrs_complete);
+    // A name in the attribute header.
+    put<u16>(raw, at + 0x0A, 0x10);
+    auto in_header = parse_record(raw, ref->record(), (*vol)->cluster_count());
+    REQUIRE(in_header.has_value());
+    CHECK_FALSE(in_header->record.attrs_complete);
+}
+
+TEST_CASE("the attribute parser checks the compressed size and the compression unit", "[hardening]") {
+    MftRecord rec;
+    rec.number = 40;
+    rec.flags = record_flags::in_use;
+    Attribute a;
+    a.type = AttrType::data;
+    a.resident = false;
+    a.flags = attr_flags::sparse;
+    a.compression_unit = 4;
+    a.lowest_vcn = 0;
+    a.highest_vcn = 0;
+    a.allocated_size = a.data_size = a.initialized_size = 4096;
+    a.compressed_size = 0;
+    a.runs = {{0, 100, 1}};
+    a.instance = rec.next_instance++;
+    rec.attrs.push_back(a);
+    auto raw = serialize_record(rec, 1024);
+    REQUIRE(raw.has_value());
+    REQUIRE(apply_fixups(*raw).has_value());
+    auto ok = parse_record(*raw, 40, 1000);
+    REQUIRE(ok.has_value());
+    CHECK(ok->findings.empty());
+    const std::size_t at = ok->record.attrs.front().offset_in_record;
+    Bytes unit = *raw;
+    put<u8>(unit, at + 0x22, 7);
+    auto p = parse_record(unit, 40, 1000);
+    REQUIRE(p.has_value());
+    CHECK(std::ranges::any_of(p->findings, [](const Finding& f) { return f.code == Code::attr_header_invalid; }));
+    // A sparse header of 0x40 bytes: the bytes at 0x40 are the mapping pairs, not a compressed size.
+    Bytes short_header = *raw;
+    put<u16>(short_header, at + 0x20, 0x40);
+    put<u64>(short_header, at + 0x40, get<u64>(*raw, at + 0x48));
+    auto q = parse_record(short_header, 40, 1000);
+    REQUIRE(q.has_value());
+    CHECK(q->record.attrs.front().compressed_size == 0);
+}
 }
 
 TEST_CASE("a large record or block size uses the power-of-two form", "[hardening]") {
