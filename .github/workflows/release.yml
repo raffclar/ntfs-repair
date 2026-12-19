@@ -2,6 +2,7 @@
 #
 # Lockdown:
 # - The tag must point to a commit on main. A tag on any other commit fails the "verify" job.
+# - CI must have passed on that commit. CI also builds the linux-dist and windows-dist presets.
 # - The tag must match the version in CMakeLists.txt and vcpkg.json (semantic versioning).
 # - Only the "publish" job can write: it creates the release and the build provenance
 #   attestations (actions/attest-build-provenance, which uses the OIDC token).
@@ -27,6 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       suffix: ${{ steps.version.outputs.suffix }}
@@ -40,6 +42,16 @@ jobs:
           git fetch --quiet origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_REF_NAME points to $GITHUB_SHA, which is not on main."
+            exit 1
+          fi
+      - name: CI must have passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
+            --event push --status completed --limit 1 --json conclusion --jq '.[0].conclusion // ""')
+          if [[ "$conclusion" != success ]]; then
+            echo "::error::CI on $GITHUB_SHA has the result '$conclusion'. Wait for a CI pass on main, then tag again."
             exit 1
           fi
       - name: The tag must match the project version
