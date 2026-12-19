@@ -78,9 +78,13 @@ foreach ($case in $manifest.cases) {
     $ours = $LASTEXITCODE
     $after = Invoke-WindowsChkdsk $img "$($case.name).repaired"
     $mustBeClean = [bool]$case.expect.clean_after_repair
-    $ok = (-not $mustBeClean) -or ($after -eq 0)
+    # Our own repair must give the exit code that the manifest records, or a refused repair on a
+    # case that Windows does not flag would pass.
+    $oursOk = $ours -eq [int]$case.expect.repair_exit
+    $ok = $oursOk -and ((-not $mustBeClean) -or ($after -eq 0))
     $rows.Add("| $($case.name) | $damaged | $ours | $after | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
-    if (-not $ok) { $failures.Add("case $($case.name): Windows chkdsk exit $after after our repair") }
+    if (-not $oursOk) { $failures.Add("case $($case.name): ntfs-chkdsk repair exit $ours, the manifest expects $($case.expect.repair_exit)") }
+    elseif (-not $ok) { $failures.Add("case $($case.name): Windows chkdsk exit $after after our repair") }
     Remove-Item $img, "$img.undo" -ErrorAction SilentlyContinue
 }
 
