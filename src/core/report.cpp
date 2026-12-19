@@ -51,6 +51,12 @@ std::vector<std::string> diagnose(const CheckResult& r) {
             "Some structures were written only in part (torn writes). Power loss or a device that ignores flush "
             "requests can cause this.");
     }
+    if (r.count(Code::bitmap_free_space_unchecked) > 0) {
+        out.emplace_back(
+            "Some clusters are marked in use, but no readable file record owns them. A file record or a runlist "
+            "that cannot be read can own them, so they stay in use. Free space can be lost until those records "
+            "are repaired.");
+    }
     if (r.count(Code::cluster_unreadable) > 0) {
         out.emplace_back(
             "The device has sectors that cannot be read. Copy the data to a new device (for example with ddrescue) "

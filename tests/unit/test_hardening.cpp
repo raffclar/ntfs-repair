@@ -9,6 +9,7 @@
 #include "ntfs/logfile.hpp"
 #include "ntfs/partition.hpp"
 #include "ntfs/repair.hpp"
+#include "ntfs/report.hpp"
 #include "ntfs/security.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -868,6 +869,10 @@ TEST_CASE("the clusters of a system file with a bad runlist stay in use", "[hard
     REQUIRE(rep.has_value());
     // The check says that the free space check could not free these clusters, and why.
     CHECK(rep->before.count(Code::bitmap_free_space_unchecked) == 1);
+    // The text report shows it also without -v, as a diagnosis.
+    CHECK(std::ranges::any_of(diagnose(rep->before), [](const std::string& s) {
+        return s.find("no readable file record") != std::string::npos;
+    }));
     auto vol = Volume::open(ov);
     REQUIRE(vol.has_value());
     auto bm = (*vol)->read_record(sysfile::bitmap);
