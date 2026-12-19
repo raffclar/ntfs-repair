@@ -1145,6 +1145,80 @@ TEST_CASE("a volume with a larger $Bitmap still selects the right boot sector", 
     CHECK(choice.use_backup);
 }
 
+TEST_CASE("discard-log refuses a $LogFile that shares clusters with a file", "[hardening]") {
+    auto dev = volume();
+    REQUIRE(test::corrupt(*dev, "logfile-unclean").has_value());
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 target = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto log = (*w)->load(sysfile::logfile);
+        REQUIRE(log.has_value());
+        target = static_cast<u64>(log->find(AttrType::data)->runs.front().lcn);
+        // The first run of the user file points into $LogFile.
+        auto file = (*w)->load(big->record());
+        REQUIRE(file.has_value());
+        auto& run = file->find(AttrType::data)->runs.front();
+        run.lcn = static_cast<i64>(target);
+        REQUIRE((*w)->store(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    const Bytes before(dev->data().begin(), dev->data().end());
+    OverlayDevice ov(*dev);
+    RepairOptions o;
+    o.discard_log = true;
+    auto r = repair_volume(ov, o);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().message.find("shares clusters") != std::string::npos);
+    auto now = ov.read_bytes(0, before.size());
+    REQUIRE(now.has_value());
+    CHECK(*now == before);
+}
+
+TEST_CASE("a file that shares clusters with $MFTMirr keeps its data", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    Bytes data;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(big->record());
+        REQUIRE(rec.has_value());
+        auto d = (*vol)->read_attribute(rec->record, AttrType::data, u"", 1ULL << 30);
+        REQUIRE(d.has_value());
+        data = std::move(*d);
+    }
+    {
+        // $MFTMirr points to the first cluster of the user file, and its records are old.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load(big->record());
+        REQUIRE(file.has_value());
+        const auto lcn = file->find(AttrType::data)->runs.front().lcn;
+        auto mirr = (*w)->load(sysfile::mftmirr);
+        REQUIRE(mirr.has_value());
+        auto& runs = mirr->find(AttrType::data)->runs;
+        REQUIRE(runs.size() == 1);
+        runs.front().lcn = lcn;
+        REQUIRE((*w)->store(*mirr).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    auto d = (*vol)->read_attribute(rec->record, AttrType::data, u"", 1ULL << 30);
+    REQUIRE(d.has_value());
+    // The file got its own copy before the mirror was written.
+    CHECK(*d == data);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

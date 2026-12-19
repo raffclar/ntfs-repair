@@ -5,6 +5,8 @@
 #include "ntfs/index.hpp"
 #include "ntfs/volume.hpp"
 
+#include <set>
+
 namespace ntfs {
 
 struct NewFile {
@@ -50,6 +52,9 @@ public:
     // Sets the clusters that the writer must never use, for example clusters that the checker saw in use.
     void reserve_clusters(const std::vector<u64>& words) { reserved_ = words; }
     [[nodiscard]] Result<RunList> allocate_clusters(u64 count);
+    // Sets the records whose clusters another record also uses. rebuild_index gives such a record
+    // new clusters, and keeps its old clusters in use for the other record.
+    void keep_runs_of(std::set<u64> records) { shared_records_ = std::move(records); }
 
     Status write_stream(std::span<const Run> runs, u64 offset, ByteSpan data);
 
@@ -73,6 +78,7 @@ private:
     RunList mftmirr_runs_;
     u64 mirror_records_ = 0;
     std::vector<u64> reserved_;
+    std::set<u64> shared_records_;
     u64 next_cluster_hint_ = 0;
     bool mft_bitmap_dirty_ = false;
     bool cluster_bitmap_dirty_ = false;

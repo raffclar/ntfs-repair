@@ -447,8 +447,15 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
         const u64 bytes = built->blocks.size() * u64{bs};
         const u64 need = div_ceil(bytes, cs);
         RunList runs;
-        if (!old_runs.empty() && runlist_clusters(old_runs) >= need &&
-            std::ranges::none_of(old_runs, [](const Run& r) { return r.sparse(); })) {
+        if (shared_records_.contains(number)) {
+            // Another record uses the old clusters too. Do not write to them, and do not free them.
+            auto fresh = allocate_clusters(need);
+            if (!fresh) {
+                return give_up(fresh.error());
+            }
+            runs = std::move(*fresh);
+        } else if (!old_runs.empty() && runlist_clusters(old_runs) >= need &&
+                   std::ranges::none_of(old_runs, [](const Run& r) { return r.sparse(); })) {
             runs = old_runs;
             u64 have = 0;
             RunList trimmed;
@@ -501,7 +508,7 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
         }
         bm.instance = inst_bitmap ? *inst_bitmap : take_instance(rec);
         keep.push_back(std::move(bm));
-    } else {
+    } else if (!shared_records_.contains(number)) {
         for (const auto& r : old_runs) {
             if (!r.sparse()) {
                 set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
@@ -521,7 +528,7 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
     }
     for (std::size_t i = 0; built && i < built->blocks.size(); ++i) {
         if (auto s = write_stream(block_runs, i * u64{bs}, built->blocks[i]); !s) {
-            return s;
+            return give_up(s.error());
         }
     }
     return store(rec);

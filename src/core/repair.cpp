@@ -21,6 +21,43 @@ u64 repairable_count(const CheckResult& r) {
     return static_cast<u64>(std::ranges::count_if(r.findings, [](const Finding& f) { return f.repairable; }));
 }
 
+// The records that share at least one cluster with another record. The records that the
+// repair deleted have no extents, so they do not count.
+std::set<u64> records_sharing_clusters(const std::vector<FileInfo>& files, u64 clusters) {
+    struct Span {
+        u64 lcn;
+        u64 end;
+        u64 record;
+    };
+    std::vector<Span> spans;
+    for (u64 k = 0; k < files.size(); ++k) {
+        if (!files[k].usable()) {
+            continue;
+        }
+        for (const auto& e : files[k].extents) {
+            if (e.length > 0 && e.lcn < clusters) {
+                spans.push_back({e.lcn, e.lcn + std::min(e.length, clusters - e.lcn), k});
+            }
+        }
+    }
+    std::ranges::sort(spans, {}, &Span::lcn);
+    std::set<u64> out;
+    // Keep the span that reaches furthest. Each later span that starts before its end overlaps it.
+    const Span* reach = nullptr;
+    for (const auto& s : spans) {
+        if (reach != nullptr && s.lcn < reach->end) {
+            if (s.record != reach->record) {
+                out.insert(s.record);
+                out.insert(reach->record);
+            }
+        }
+        if (reach == nullptr || s.end > reach->end) {
+            reach = &s;
+        }
+    }
+    return out;
+}
+
 class Repairer {
 public:
     Repairer(Device& dev, const RepairOptions& opts, RepairResult& out) : dev_(dev), opts_(opts), out_(out) {}
@@ -38,11 +75,11 @@ public:
         writer_->reserve_clusters(m.computed_bitmap);
         files_ = m.files;
 
-        if (m.mftmirr_wrong) {
-            if (auto s = fix_mirror(); !s) {
-                return s;
-            }
-        }
+        // A step that fails stops the repair. The repair writes to an overlay, so nothing of a
+        // stopped repair reaches the volume, and no change can get past the data-loss gate.
+        auto stop = [](std::string_view what, const Error& e) -> Status {
+            return failf(e.code, "{}: {}", what, e.message);
+        };
         for (u64 n : m.records_to_free) {
             if (auto s = writer_->free_record(n); !s) {
                 return s;
@@ -51,30 +88,43 @@ public:
             ++out_.data_loss.records_freed;
             log(std::format("Deleted corrupt file record segment {}.", n));
         }
-        for (u64 n : m.records_to_rewrite) {
-            if (m.records_to_free.contains(n)) {
-                continue;
-            }
-            if (auto s = rewrite_record(n, state); !s) {
-                log(std::format("Could not rewrite file record segment {}: {}", n, s.error().message));
-            }
-        }
+        // Separate the cross-linked clusters before any other step writes. Otherwise a step can
+        // write the data of one owner into the clusters of the other owner.
         for (u64 n : m.records_cross_linked) {
             if (m.records_to_free.contains(n)) {
                 continue;
             }
             if (auto s = unshare_clusters(n, m); !s) {
-                log(std::format("Could not separate the cross-linked clusters of file {}: {}", n, s.error().message));
+                return stop(std::format("cannot separate the cross-linked clusters of file {}", n), s.error());
+            }
+        }
+        const auto shared = records_sharing_clusters(files_, writer_->volume().cluster_count());
+        writer_->keep_runs_of(shared);
+        if (m.mftmirr_wrong) {
+            if (shared.contains(sysfile::mft) || shared.contains(sysfile::mftmirr)) {
+                return fail(Errc::unsupported, "$MFT or $MFTMirr shares clusters with another file, so the repair "
+                                               "cannot write the mirror without damage to that file");
+            }
+            if (auto s = fix_mirror(); !s) {
+                return s;
+            }
+        }
+        for (u64 n : m.records_to_rewrite) {
+            if (m.records_to_free.contains(n)) {
+                continue;
+            }
+            if (auto s = rewrite_record(n, state); !s) {
+                return stop(std::format("cannot rewrite file record segment {}", n), s.error());
             }
         }
         for (u64 n : m.records_bad_security_id) {
             if (auto s = fix_security_id(n, m.default_security_id); !s) {
-                log(std::format("Could not fix the security id of file {}: {}", n, s.error().message));
+                return stop(std::format("cannot correct the security id of file {}", n), s.error());
             }
         }
         if (!m.orphans_to_lost_found.empty()) {
             if (auto s = recover_orphans(m.orphans_to_lost_found); !s) {
-                log(std::format("Could not recover orphans: {}", s.error().message));
+                return stop("cannot recover the orphan files", s.error());
             }
         }
         std::set<u64> dirs = m.dirs_to_rebuild;
@@ -86,7 +136,7 @@ public:
         }
         if (m.security_indexes_wrong) {
             if (auto s = rebuild_security(); !s) {
-                log(std::format("Could not rebuild the security indexes: {}", s.error().message));
+                return stop("cannot rebuild the security indexes", s.error());
             }
         }
         if (auto s = writer_->flush(); !s) {
@@ -188,10 +238,14 @@ private:
     }
 
 public:
-    Status reset_logfile() {
+    Status reset_logfile(const VolumeModel& m) {
         auto vol = Volume::open(dev_);
         if (!vol) {
             return std::unexpected(vol.error());
+        }
+        if (records_sharing_clusters(m.files, (*vol)->cluster_count()).contains(sysfile::logfile)) {
+            return fail(Errc::unsupported, "$LogFile shares clusters with another file, so --discard-log cannot "
+                                           "reset it without damage to that file");
         }
         auto rec = (*vol)->read_record(sysfile::logfile);
         if (!rec) {
@@ -448,18 +502,18 @@ private:
             }
             later.push_back(std::move(*ext));
         }
+        // Count the loss before the first store, so that the gate sees it also when a later
+        // store fails. A failed store stops the repair (see pass()).
+        out_.data_loss += loss;
         if (auto s = writer_->store(rec); !s) {
             return s;
         }
-        // The repair writes to an overlay. A failed store here stops the repair, so nothing of it
-        // reaches the volume, and the pieces cannot disagree on the volume.
         for (auto& ext : later) {
             if (auto s = writer_->store(ext); !s) {
                 return failf(Errc::io, "cannot set the sparse flag in file record segment {}: {}", ext.number,
                              s.error().message);
             }
         }
-        out_.data_loss += loss;
         refresh(n, rec);
         return {};
     }
@@ -946,8 +1000,7 @@ private:
             h.clusters_per_block = static_cast<u8>(h.block_size >= boot.cluster_size ? h.block_size / boot.cluster_size
                                                                                      : h.block_size / 512);
             if (auto s = writer_->rebuild_index(d, u"$I30", h, unique); !s) {
-                log(std::format("Could not rebuild index $I30 of file {:#x}: {}", d, s.error().message));
-                continue;
+                return failf(s.error().code, "cannot rebuild index $I30 of file {:#x}: {}", d, s.error().message);
             }
             log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
             // Count a drop only after the rebuild is written. A later pass can rebuild the same
@@ -1140,7 +1193,7 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     Repairer r(dev, opts, out);
     CheckResult state = out.before;
     if (state.count(Code::logfile_unclean) > 0) {
-        if (auto s = r.reset_logfile(); !s) {
+        if (auto s = r.reset_logfile(state.model); !s) {
             return std::unexpected(s.error());
         }
         auto fresh = check_volume(dev, opts.check);
