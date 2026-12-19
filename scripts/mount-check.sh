@@ -15,7 +15,9 @@ work=$(mktemp -d)
 loop=""
 mnt="$work/mnt"
 
+# Each step runs even when one fails, so that the loop device is always detached.
 cleanup() {
+    set +e
     mountpoint -q "$mnt" && sudo umount "$mnt"
     [[ -n $loop ]] && sudo losetup -d "$loop"
     rm -rf "$work"
