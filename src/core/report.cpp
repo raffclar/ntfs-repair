@@ -25,7 +25,9 @@ int exit_code_for_repair(const RepairResult& r) noexcept {
     }
     const Severity w = r.before.worst();
     if (w <= Severity::info) {
-        return exit_code::clean;
+        // Only info findings, but the repair can still have written (for example a discarded
+        // $LogFile or a cleared dirty flag). Then the exit code says that the volume changed.
+        return r.actions.empty() ? exit_code::clean : exit_code::fixed;
     }
     return w == Severity::cleanup ? exit_code::cleanup : exit_code::fixed;
 }
@@ -40,6 +42,11 @@ std::vector<std::string> diagnose(const CheckResult& r) {
             "files are missing from their directory. A driver that stopped in the middle of a rename, delete or "
             "create leaves this damage (for example the Linux ntfs3 driver after the errors \"ni_find_attr\" or "
             "\"Inode is not in use\").");
+    }
+    if (r.count(Code::volume_hibernated) > 0) {
+        out.emplace_back(
+            "Windows is hibernated or used Fast Startup, so the volume is still in use by Windows. A repair is "
+            "refused. Start Windows and shut it down fully, or turn off Fast Startup.");
     }
     if (r.count(Code::logfile_unclean) > 0) {
         out.emplace_back(

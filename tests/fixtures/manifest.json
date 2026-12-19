@@ -353,7 +353,7 @@
       "delta": "cases/fmt-4k-tree--logfile-unclean.xor.zst",
       "description": "Write a $LogFile restart page that says the log is not clean.",
       "expect": {
-        "check_exit": 3,
+        "check_exit": 0,
         "clean_after_repair": true,
         "codes": [
           "logfile_unclean"
@@ -749,7 +749,7 @@
       "delta": "cases/mkntfs-4k-tree--logfile-unclean.xor.zst",
       "description": "Write a $LogFile restart page that says the log is not clean.",
       "expect": {
-        "check_exit": 3,
+        "check_exit": 0,
         "clean_after_repair": true,
         "codes": [
           "logfile_unclean"

@@ -13,6 +13,7 @@
 #include "ntfs/security.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <fstream>
@@ -1241,6 +1242,34 @@ TEST_CASE("a second write open of an image file is refused", "[hardening]") {
     std::filesystem::remove(path);
 }
 #endif
+
+TEST_CASE("a hibernated Windows volume is reported and not repaired", "[hardening]") {
+    auto magic = GENERATE(std::string("HIBR"), std::string("hibr"), std::string("wake"));
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"hiberfil.sys";
+        s.data = Bytes(8192, std::byte{0});
+        std::ranges::transform(magic, s.data.begin(), [](char c) { return static_cast<std::byte>(c); });
+        REQUIRE((*w)->create_file(s).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    const bool hibernated = magic != "wake";
+    CHECK(r->count(Code::volume_hibernated) == (hibernated ? 1U : 0U));
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    if (hibernated) {
+        REQUIRE_FALSE(rep.has_value());
+        CHECK(rep.error().message.find("hibernated") != std::string::npos);
+    } else {
+        CHECK(rep.has_value());
+    }
+}
 
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);

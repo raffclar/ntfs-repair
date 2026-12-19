@@ -88,6 +88,11 @@ TEST_CASE("every kind of damage is found, repaired and undone", "[corruption][sl
     // Commit with an undo file, then undo. The bytes must be the same as the damaged image.
     auto changes = overlay.changes();
     REQUIRE(changes.has_value());
+    if (changes->empty()) {
+        // Nothing to write (for example the dirty flag, which the repair keeps).
+        CHECK(exp->repair_exit == exit_code::clean);
+        return;
+    }
     const auto undo = test::temp_path(std::format("{}.undo", kind.name));
     std::filesystem::remove(undo);
     REQUIRE(commit_changes(dev, *changes, undo, 1).has_value());

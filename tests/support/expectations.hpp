@@ -42,7 +42,7 @@ inline constexpr std::array expectations = {
                 exit_code::fixed,
                 true},
     Expectation{"cross-link", {"cluster_cross_linked"}, exit_code::errors, exit_code::fixed, true},
-    Expectation{"logfile-unclean", {"logfile_unclean"}, exit_code::errors, exit_code::fixed, true, true},
+    Expectation{"logfile-unclean", {"logfile_unclean"}, exit_code::clean, exit_code::fixed, true, true},
     Expectation{"torn-index-block", {"index_block_invalid"}, exit_code::errors, exit_code::fixed, true},
     Expectation{"missing-file-name",
                 {"record_missing_file_name", "index_entry_name_missing"},

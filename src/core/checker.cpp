@@ -943,7 +943,62 @@ private:
         std::u16string name;
     };
 
+    // Windows with Fast Startup or hibernation keeps the volume mounted in the saved memory image
+    // (\hiberfil.sys). When it resumes, it writes its cached metadata back over any change. As
+    // ntfs-3g does, report a hiberfil.sys that starts with "hibr" (in any case).
+    void check_hibernation() {
+        const auto& files = res_.model.files;
+        for (u64 n = sysfile::first_user; n < nrec_; ++n) {
+            const auto& f = files[n];
+            if (!f.usable() || !f.is_base()) {
+                continue;
+            }
+            const bool named = std::ranges::any_of(f.names, [](const NameLink& nl) {
+                if (nl.parent.record() != sysfile::root || nl.name.size() != 12) {
+                    return false;
+                }
+                std::string ascii;
+                for (char16_t c : nl.name) {
+                    ascii += static_cast<char>(c < 0x80 ? std::tolower(static_cast<int>(c)) : '?');
+                }
+                return ascii == "hiberfil.sys";
+            });
+            if (!named) {
+                continue;
+            }
+            auto rec = vol_->read_record(n);
+            if (!rec) {
+                return;
+            }
+            auto view = vol_->attribute(rec->record, AttrType::data);
+            if (!view) {
+                return;
+            }
+            auto head =
+                view->first.resident
+                    ? Result<Bytes>(Bytes(view->first.value.begin(),
+                                          view->first.value.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(
+                                                                          4, view->first.value.size()))))
+                    : vol_->read_runs(view->runs, 0, 4);
+            if (!head || head->size() < 4) {
+                return;
+            }
+            std::string magic;
+            for (std::size_t i = 0; i < 4; ++i) {
+                magic += static_cast<char>(std::tolower(static_cast<int>((*head)[i])));
+            }
+            if (magic == "hibr") {
+                res_.model.hibernated = true;
+                add(Code::volume_hibernated, n,
+                    "Windows is hibernated or used Fast Startup (hiberfil.sys starts with \"hibr\"), so the volume is "
+                    "still in use by Windows");
+            }
+            return;
+        }
+    }
+
     void stage_names() {
+        check_hibernation();
         auto& files = res_.model.files;
         std::vector<u64> dirs;
         for (u64 n = 0; n < nrec_; ++n) {

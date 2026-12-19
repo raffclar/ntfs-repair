@@ -16,6 +16,8 @@ All notable changes to this project are in this file. The format follows
   The undo file format is now version 2 (with a CRC for each sector). `undo` still reads the
   version 1 files of 0.1.0.
 - `check` reads `$BadClus`, and the surface scan skips the clusters that it lists.
+- `check` reports a Windows volume that is hibernated or that Fast Startup shut down
+  (`volume_hibernated`), and `repair` refuses it: Windows writes its cached data back over a repair.
 
 ### Changed
 
@@ -23,6 +25,10 @@ All notable changes to this project are in this file. The format follows
   or a worse one. `--force` overrides this. A failed check after the write returns exit code 3.
 - A `--report` file that cannot be written returns exit code 3.
 - Findings over the `--max-findings` limit are the same for each `-j` value.
+- An unclean `$LogFile` is now an `info` finding, so `check` returns 0 for it. Windows with Fast
+  Startup leaves the log unclean on a healthy volume. A repair still needs `--discard-log`.
+- A repair never clears the dirty flag, so Windows still checks the volume at the next start.
+- A repair that writes returns 1 also when the check found only `info` findings.
 
 ### Fixed
 

@@ -40,7 +40,7 @@ enum class Stage : u8 {
     X(volume_dirty, info, boot)                                                                                        \
     X(volume_version_unsupported, critical, boot)                                                                      \
     X(volume_info_missing, error, boot)                                                                                \
-    X(logfile_unclean, error, boot)                                                                                    \
+    X(logfile_unclean, info, boot)                                                                                     \
     X(logfile_invalid, error, boot)                                                                                    \
     X(upcase_invalid, critical, boot)                                                                                  \
     X(attrdef_invalid, error, boot)                                                                                    \
@@ -82,6 +82,7 @@ enum class Stage : u8 {
     X(file_name_parent_invalid, error, names)                                                                          \
     X(file_name_not_indexed, error, names)                                                                             \
     X(directory_unreachable, error, names)                                                                             \
+    X(volume_hibernated, info, names)                                                                                  \
     X(security_stream_invalid, error, security)                                                                        \
     X(security_descriptor_invalid, error, security)                                                                    \
     X(security_hash_mismatch, minor, security)                                                                         \

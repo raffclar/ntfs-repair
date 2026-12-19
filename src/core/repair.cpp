@@ -1185,6 +1185,13 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     if (!out.before.completed) {
         return fail(Errc::unsupported, "the check could not complete, so a repair is not safe");
     }
+    if (out.before.model.hibernated) {
+        return fail(
+            Errc::unsupported,
+            "Windows is hibernated (or shut down with Fast Startup), and it will write its cached data back over "
+            "a repair. Start Windows and shut it down fully (hold Shift when you click Shut down), or turn off "
+            "Fast Startup, then repair");
+    }
     if (out.before.count(Code::logfile_unclean) > 0 && !opts.discard_log) {
         return fail(Errc::unsupported,
                     "$LogFile holds transactions that Windows did not apply. Mount the volume once in Windows to apply "
@@ -1227,16 +1234,12 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
         state = std::move(*again);
     }
     out.clean = state.completed && state.count_at_least(Severity::minor) == 0;
-    const bool was_dirty = (out.before.volume.flags & volume_flags::dirty) != 0;
-    // After --discard-log, the volume can have damage that this tool does not check (for
-    // example in $UsnJrnl or $ObjId). Leave it dirty, so that Windows checks it at the next start.
+    // The repair never clears the dirty flag. This tool does not check all of the volume (for
+    // example file contents, $UsnJrnl or $ObjId), and the flag makes Windows check it at the next
+    // start. After --discard-log, the repair sets the flag for this reason.
     const bool log_discarded = out.before.count(Code::logfile_unclean) > 0;
     if (log_discarded) {
         if (auto s = r.set_dirty(true); !s) {
-            return std::unexpected(s.error());
-        }
-    } else if (out.clean && was_dirty) {
-        if (auto s = r.set_dirty(false); !s) {
             return std::unexpected(s.error());
         }
     } else if (!out.clean && out.passes > 0) {

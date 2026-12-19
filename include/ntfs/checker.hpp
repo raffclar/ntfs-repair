@@ -100,6 +100,7 @@ struct VolumeModel {
     // A corrupt record, or a record that did not parse to its end, can own clusters that the
     // checker cannot see. Then the bitmap repair only adds bits and never removes them.
     bool cluster_owners_unknown = false;
+    bool hibernated = false; // hiberfil.sys says that Windows is hibernated (Fast Startup)
     std::set<u64> records_bad_security_id;
     std::set<u32> security_ids;
     u32 default_security_id = 0;
