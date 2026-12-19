@@ -358,6 +358,13 @@ TEST_CASE("a run outside the volume becomes sparse and the attribute stays", "[h
     const auto* d = rec->record.find(AttrType::data);
     REQUIRE(d != nullptr);
     CHECK(d->data_size == 40 * 1024);
+    // A hole needs the sparse flag on the attribute and in $STANDARD_INFORMATION.
+    CHECK((d->flags & attr_flags::sparse) != 0);
+    const auto* sa = rec->record.find(AttrType::standard_information);
+    REQUIRE(sa != nullptr);
+    auto si = StandardInformation::parse(sa->value);
+    REQUIRE(si.has_value());
+    CHECK((si->file_attributes & file_attr::sparse) != 0);
 }
 
 TEST_CASE("wrong attribute sizes are corrected, not deleted", "[hardening]") {

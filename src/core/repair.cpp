@@ -311,11 +311,12 @@ private:
         DataLoss loss;
         // Read the list before the loop below moves the attributes out of rec.
         const auto pieces = later_pieces(rec);
+        bool made_sparse = false;
         std::vector<Attribute> keep;
         for (auto& a : rec.attrs) {
             bool drop = bad_offsets.contains(a.offset_in_record);
             if (!drop && size_offsets.contains(a.offset_in_record) && !a.resident) {
-                drop = !fix_attribute_header(pieces, a, n, clusters, cs, loss);
+                drop = !fix_attribute_header(pieces, a, n, clusters, cs, loss, made_sparse);
             }
             if (!drop && a.type == AttrType::standard_information) {
                 drop = !a.resident || !StandardInformation::parse(a.value);
@@ -360,6 +361,15 @@ private:
         }
         rec.next_instance = std::max(rec.next_instance, next);
         rec.attrs = std::move(keep);
+        // The file attributes in $STANDARD_INFORMATION also say that the file is sparse.
+        if (made_sparse) {
+            if (auto* sa = rec.find(AttrType::standard_information); sa != nullptr && sa->resident) {
+                if (auto si = StandardInformation::parse(sa->value); si) {
+                    si->file_attributes |= file_attr::sparse;
+                    sa->value = si->serialize();
+                }
+            }
+        }
 
         if (std::ranges::none_of(rec.attrs,
                                  [](const Attribute& a) { return a.type == AttrType::standard_information; }) &&
@@ -458,8 +468,18 @@ private:
     // Corrects the header of a non-resident attribute, as chkdsk does, instead of deleting it.
     // A run outside the volume becomes a sparse run: those clusters are lost, the rest stays.
     // Gives false when the runs cannot be used at all.
-    bool fix_attribute_header(const LaterPieces& pieces, Attribute& a, u64 n, u64 clusters, u64 cs, DataLoss& loss) {
+    bool fix_attribute_header(const LaterPieces& pieces, Attribute& a, u64 n, u64 clusters, u64 cs, DataLoss& loss,
+                              bool& made_sparse) {
         if (a.lowest_vcn != 0) {
+            return false;
+        }
+        auto outside = [&](const Run& r) {
+            return !r.sparse() &&
+                   (r.lcn < 0 || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn));
+        };
+        // In a compressed attribute, a new hole inside a compression unit reads as compressed
+        // data, not as zeros. So such an attribute cannot get a hole.
+        if ((a.flags & attr_flags::compression_mask) != 0 && std::ranges::any_of(a.runs, outside)) {
             return false;
         }
         u64 lost = 0;
@@ -473,6 +493,14 @@ private:
         }
         if (lost > 0) {
             log(std::format("Replaced {} clusters outside the volume with a sparse range in file {}.", lost, n));
+            // A hole needs the sparse flag. Then the header also holds the size of the clusters in use.
+            a.flags |= attr_flags::sparse;
+            u64 used = 0;
+            for (const auto& r : a.runs) {
+                used += r.sparse() ? 0 : r.length;
+            }
+            a.compressed_size = used * cs;
+            made_sparse = made_sparse || (a.type == AttrType::data && a.name.empty());
         }
         const u64 vcns = runlist_clusters(a.runs);
         if ((vcns == 0 && a.data_size > 0) || vcns > std::numeric_limits<u64>::max() / cs) {
