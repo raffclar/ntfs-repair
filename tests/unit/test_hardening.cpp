@@ -1110,6 +1110,36 @@ TEST_CASE("an old boot sector at the end of a larger partition does not win", "[
     CHECK(Bytes(dev.data().begin(), dev.data().begin() + 512) == before);
 }
 
+TEST_CASE("a volume with a larger $Bitmap still selects the right boot sector", "[hardening]") {
+    // A volume that a shrink left with a $Bitmap larger than it needs: 512-byte clusters, from
+    // 8 MiB to 5.5 MiB. The bitmap holds 2048 bytes, the smaller volume needs 1408.
+    auto big = volume(512, 8ULL << 20, 40);
+    auto vol = Volume::open(*big);
+    REQUIRE(vol.has_value());
+    const u64 total = 11264;
+    const u64 mirr = (*vol)->boot().mftmirr_lcn;
+    REQUIRE((*vol)->boot().mft_lcn < total);
+    REQUIRE(mirr + 1 < total / 4 * 3);
+    vol->reset();
+    MemoryDevice dev(total * 512 + 512);
+    std::copy_n(big->data().begin(), total * 512, dev.data().begin());
+    Bytes boot(big->data().begin(), big->data().begin() + 512);
+    put<u64>(boot, 0x28, total);
+    REQUIRE(dev.write(0, boot).has_value());
+    REQUIRE(dev.write(total * 512, boot).has_value());
+    // The damage of R1: the primary names a smaller size, still past $MFTMirr.
+    Bytes sectors(8);
+    put<u64>(sectors, 0, total / 4 * 3);
+    REQUIRE(dev.write(0x28, sectors).has_value());
+    auto s = read_boot_sectors(dev);
+    REQUIRE(s.has_value());
+    REQUIRE(s->backup_offset == total * 512);
+    auto choice = choose_boot_sector(dev, *s);
+    REQUIRE(choice.primary.has_value());
+    REQUIRE(choice.backup.has_value());
+    CHECK(choice.use_backup);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

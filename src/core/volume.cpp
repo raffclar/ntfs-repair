@@ -52,8 +52,8 @@ bool file_record_at(Device& dev, const BootSector& bs, u64 lcn) {
     return r && get<u32>(*r, 0) == magic_file;
 }
 
-// True when the $Bitmap of the volume that bs describes has the size of a bitmap for bs's
-// cluster count. A boot sector with an old or wrong volume size does not agree.
+// True when the $Bitmap of the volume that bs describes holds a bit for each cluster of bs. A boot
+// sector with a size that is too large (for example an old one from before a shrink) does not agree.
 bool bitmap_agrees(Device& dev, const BootSector& bs) {
     const u64 off = bs.mft_lcn * bs.cluster_size + sysfile::bitmap * u64{bs.mft_record_size};
     if (bs.mft_lcn >= bs.total_clusters()) {
@@ -72,9 +72,9 @@ bool bitmap_agrees(Device& dev, const BootSector& bs) {
         return false;
     }
     const u64 size = d->resident ? d->value.size() : d->data_size;
-    const u64 needed = div_ceil(bs.total_clusters(), 8);
-    // Formatters round the size up, to 8 bytes or to a cluster.
-    return size >= needed && size - needed < std::max<u64>(bs.cluster_size, 8);
+    // $Bitmap can be larger than the volume needs: formatters round it up, and a shrink can leave
+    // it larger. It cannot be smaller. So only a bitmap that is too small for bs disagrees.
+    return size >= div_ceil(bs.total_clusters(), 8);
 }
 
 // A boot sector names the place of its backup: the sector after the volume. When the valid backup
