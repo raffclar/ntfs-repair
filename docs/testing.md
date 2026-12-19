@@ -1,0 +1,81 @@
+# Testing
+
+## What do the tests cover
+
+| Layer | Tests |
+| --- | --- |
+| Byte helpers, UTF-16, CRC-32, upcase collation | `tests/unit/test_bytes.cpp` |
+| Runlists (mapping pairs) | `test_runlist.cpp`: decode, malformed input, random round trips |
+| Update sequence arrays (fixups) | `test_fixup.cpp`: round trip, torn sectors, bad headers |
+| Boot sector | `test_boot.cpp` |
+| File records and attributes | `test_record.cpp`: every record of a volume parses and serializes to the same bytes |
+| Index B-trees | `test_index.cpp`: 0 to 6000 entries build into balanced trees that walk back in order |
+| Devices, overlay | `test_device.cpp` |
+| Undo journal | `test_journal.cpp`: undo restores every byte|
+| Whole volumes | `test_volume.cpp`: seven geometries check clean, empty and filled. `$MFT` growth |
+| Damage and repair | `test_corruption.cpp`: supports 23 kinds of damage, can repair, and is checked by a second checker run |
+| Image fixtures | `test_fixtures.cpp`: every base and case in `tests/fixtures/manifest.json` |
+| Robustness | `test_robustness.cpp`: A check to make sure random damage never crashes and a repair does not cause damage |
+| Fuzz regressions | `fuzz/regressions/*`, Checks for input issues with various volume types and situations |
+| Command line | `tests/cli/cli_test.cmake`: Tests for the CLI; exit codes, dry run, repair, undo |
+
+Tests tagged `[slow]` have the CTest label `slow`. The Valgrind run leaves them out.
+
+## Damage
+
+`ntfs-fixture kinds` lists all the different types of damage.
+
+They include:
+
+* Linux ntfs3 driver damage ("Inode is not in use", missing directory records, a lost parent)
+* Torn writes in records and index blocks
+* Bitmap errors in both directions
+* Boot sector and `$MFTMirr` damage
+* Link counts, instance tags, unsorted indexes, unknown security IDs
+* An empty `$SII`
+* Cross-linked clusters
+* Unclean `$LogFile`
+* Runlists outside the volume
+
+## Fuzzing
+
+The `fuzz` preset builds four libFuzzer targets with Clang:
+
+| Target | Input |
+| --- | --- |
+| `fuzz_record` | One MFT record (1 KiB and 4 KiB) |
+| `fuzz_index` | An index root value and an index block |
+| `fuzz_runlist` | Mapping pairs; a decoded runlist must encode and decode to the same runs|
+| `fuzz_volume` | Patches to a filled volume, then a check and a repair. A repair is checked to ensure it is actually repair |
+
+```sh
+cmake --preset fuzz -DCMAKE_CXX_COMPILER=clang++ && cmake --build --preset fuzz
+build/fuzz/tests/ntfs-fixture fuzz-seeds corpus
+build/fuzz/fuzz/fuzz_volume -max_total_time=600 -jobs=8 -workers=8 corpus/fuzz_volume
+```
+
+It copies each input that fails into `fuzz/regressions/<target>/`. The name of the file will state what was found.
+
+## Oracles
+
+As this extremely data-sensitive, Oracles are used to check this tool.
+
+They are two independent NTFS repair tools in our CI:
+
+- **ntfs-3g** (`scripts/ntfs3g-interop.sh`): `ntfsfix -n`, `ntfsls -R` and `ntfsinfo` must accept
+  every base image and every damaged case after our repair.
+- **The Windows chkdsk** (`scripts/windows/chkdsk-oracle.ps1`): each image goes into a VHD, which the
+  script mounts as read-only. Windows chkdsk is run against our repairs to ensure nothing untoward is found.
+  The script also records what Windows chkdsk says about each damaged case for analysis and developer review.
+
+## Valgrind
+
+To ensure this tool can run stable for long periods, valgrind is used to check for memory allocation bugs.
+
+`scripts/valgrind-memcheck.sh build/valgrind` runs on:
+
+* Unit tests (without `[slow]`)
+* Fuzz regressions
+* Command line under memcheck
+
+Any valgrind failures will fail the CI.

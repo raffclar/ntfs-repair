@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#include "ntfs/journal.hpp"
+
+#include "ntfs/attrs.hpp"
+
+#include <fstream>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace ntfs {
+
+namespace {
+
+constexpr std::array<char, 12> magic = {'N', 'T', 'F', 'S', 'C', 'H', 'K', 'U', 'N', 'D', 'O', '\0'};
+constexpr u32 version = 1;
+constexpr std::size_t header_size = 64;
+constexpr std::size_t extent_header_size = 24;
+constexpr std::size_t state_offset = 16;
+
+Status durable_create(const std::filesystem::path& path, ByteSpan data) {
+#ifdef _WIN32
+    HANDLE h =
+        CreateFileW(path.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return failf(Errc::io, "cannot create undo file {} (Windows error {}); it must not exist already",
+                     path.string(), GetLastError());
+    }
+    std::size_t done = 0;
+    while (done < data.size()) {
+        DWORD n = 0;
+        const auto want = static_cast<DWORD>(std::min<std::size_t>(data.size() - done, 1U << 30));
+        if (!WriteFile(h, data.data() + done, want, &n, nullptr) || n == 0) {
+            CloseHandle(h);
+            return failf(Errc::io, "cannot write undo file {}", path.string());
+        }
+        done += n;
+    }
+    const bool ok = FlushFileBuffers(h) != 0;
+    CloseHandle(h);
+    if (!ok) {
+        return failf(Errc::io, "cannot flush undo file {}", path.string());
+    }
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return failf(Errc::io, "cannot create undo file {} ({}); it must not exist already", path.string(),
+                     std::system_category().message(errno));
+    }
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            ::close(fd);
+            return failf(Errc::io, "cannot write undo file {}", path.string());
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        ::close(fd);
+        return failf(Errc::io, "cannot flush undo file {}", path.string());
+    }
+    ::close(fd);
+    // Flush the directory too, so the new directory entry is on the disk.
+    const auto dir = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+    if (const int dfd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC); dfd >= 0) {
+        (void)::fsync(dfd);
+        ::close(dfd);
+    }
+#endif
+    return {};
+}
+
+Status durable_patch(const std::filesystem::path& path, u64 offset, ByteSpan data) {
+    auto dev = FileDevice::open(path, OpenMode::read_write);
+    if (!dev) {
+        return std::unexpected(dev.error());
+    }
+    if (auto s = (*dev)->write(offset, data); !s) {
+        return s;
+    }
+    return (*dev)->flush();
+}
+
+Result<Bytes> read_file(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return failf(Errc::io, "cannot open undo file {}", path.string());
+    }
+    Bytes data;
+    in.seekg(0, std::ios::end);
+    const auto size = in.tellg();
+    if (size < 0) {
+        return failf(Errc::io, "cannot read undo file {}", path.string());
+    }
+    in.seekg(0);
+    data.resize(static_cast<std::size_t>(size));
+    in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    if (!in) {
+        return failf(Errc::io, "cannot read undo file {}", path.string());
+    }
+    return data;
+}
+
+// This CRC covers all bytes after the header, and the header CRC covers this CRC. Thus damage to
+// an extent offset or length cannot send old bytes to the wrong place.
+constexpr std::size_t body_crc_offset = 20;
+
+u32 header_crc(ByteSpan header) {
+    Bytes h(header.begin(), header.begin() + 56);
+    put<u32>(h, state_offset, 0);
+    return crc32(h);
+}
+
+struct ParsedUndo {
+    UndoInfo info;
+    struct Item {
+        u64 offset;
+        u32 crc_old;
+        u32 crc_new;
+        ByteSpan old;
+    };
+    std::vector<Item> items;
+};
+
+Result<ParsedUndo> parse_undo(ByteSpan d) {
+    if (d.size() < header_size + 8 || std::memcmp(d.data(), magic.data(), magic.size()) != 0) {
+        return fail(Errc::corrupt, "this is not an ntfs-chkdsk undo file");
+    }
+    if (get<u32>(d, 12) != version) {
+        return failf(Errc::unsupported, "undo file version {} is not supported", get<u32>(d, 12));
+    }
+    if (header_crc(d) != get<u32>(d, 56)) {
+        return fail(Errc::corrupt, "the undo file header is damaged (CRC mismatch)");
+    }
+    if (crc32(d.subspan(header_size)) != get<u32>(d, body_crc_offset)) {
+        return fail(Errc::corrupt, "the undo file is damaged or truncated (CRC mismatch)");
+    }
+    ParsedUndo p;
+    p.info.state = static_cast<UndoState>(get<u32>(d, state_offset));
+    p.info.device_size = get<u64>(d, 24);
+    p.info.serial = get<u64>(d, 32);
+    p.info.created = get<u64>(d, 40);
+    p.info.extents = get<u64>(d, 48);
+    std::size_t pos = header_size;
+    for (u64 i = 0; i < p.info.extents; ++i) {
+        if (!in_bounds(d.size(), pos, extent_header_size)) {
+            return fail(Errc::corrupt, "the undo file is truncated");
+        }
+        ParsedUndo::Item it{get<u64>(d, pos), get<u32>(d, pos + 12), get<u32>(d, pos + 16), {}};
+        const u32 len = get<u32>(d, pos + 8);
+        if (!in_bounds(d.size(), pos + extent_header_size, len)) {
+            return fail(Errc::corrupt, "the undo file is truncated");
+        }
+        it.old = d.subspan(pos + extent_header_size, len);
+        if (crc32(it.old) != it.crc_old) {
+            return failf(Errc::corrupt, "the undo data for offset {} is damaged (CRC mismatch)", it.offset);
+        }
+        p.info.bytes += len;
+        p.items.push_back(it);
+        pos += extent_header_size + len;
+    }
+    if (!in_bounds(d.size(), pos, 4) || std::memcmp(d.data() + pos, "END!", 4) != 0) {
+        return fail(Errc::corrupt, "the undo file has no end marker (it was not written completely)");
+    }
+    return p;
+}
+
+} // namespace
+
+Status commit_changes(Device& target, std::span<const OverlayDevice::Extent> changes,
+                      const std::filesystem::path& undo_path, u64 serial) {
+    Bytes file(header_size);
+    std::memcpy(file.data(), magic.data(), magic.size());
+    put<u32>(file, 12, version);
+    put<u32>(file, state_offset, static_cast<u32>(UndoState::prepared));
+    put<u64>(file, 24, target.size());
+    put<u64>(file, 32, serial);
+    put<u64>(file, 40, filetime_now());
+    put<u64>(file, 48, changes.size());
+    for (const auto& c : changes) {
+        auto old = target.read_bytes(c.offset, c.data.size());
+        if (!old) {
+            return std::unexpected(old.error());
+        }
+        const std::size_t at = file.size();
+        file.resize(at + extent_header_size);
+        put<u64>(file, at, c.offset);
+        put<u32>(file, at + 8, static_cast<u32>(c.data.size()));
+        put<u32>(file, at + 12, crc32(*old));
+        put<u32>(file, at + 16, crc32(c.data));
+        file.insert(file.end(), old->begin(), old->end());
+    }
+    for (char ch : {'E', 'N', 'D', '!'}) {
+        file.push_back(static_cast<std::byte>(ch));
+    }
+    put<u32>(file, body_crc_offset, crc32(ByteSpan(file).subspan(header_size)));
+    put<u32>(file, 56, header_crc(file));
+    if (auto s = durable_create(undo_path, file); !s) {
+        return s;
+    }
+    for (const auto& c : changes) {
+        if (auto s = target.write(c.offset, c.data); !s) {
+            return failf(Errc::io, "write failed after {} was saved; run 'undo' with it to restore the volume: {}",
+                         undo_path.string(), s.error().message);
+        }
+    }
+    if (auto s = target.flush(); !s) {
+        return s;
+    }
+    Bytes state(4);
+    put<u32>(state, 0, static_cast<u32>(UndoState::applied));
+    return durable_patch(undo_path, state_offset, state);
+}
+
+Result<UndoInfo> read_undo_info(const std::filesystem::path& undo_path) {
+    auto data = read_file(undo_path);
+    if (!data) {
+        return std::unexpected(data.error());
+    }
+    auto p = parse_undo(*data);
+    if (!p) {
+        return std::unexpected(p.error());
+    }
+    return p->info;
+}
+
+Result<UndoInfo> apply_undo(Device& target, const std::filesystem::path& undo_path, bool force) {
+    auto data = read_file(undo_path);
+    if (!data) {
+        return std::unexpected(data.error());
+    }
+    auto p = parse_undo(*data);
+    if (!p) {
+        return std::unexpected(p.error());
+    }
+    if (p->info.device_size != target.size() && !force) {
+        return failf(Errc::verification_failed, "the undo file is for a device of {} bytes, this one has {}",
+                     p->info.device_size, target.size());
+    }
+    // Check all ranges first, so that a range that does not agree stops all writes.
+    std::vector<bool> needed(p->items.size());
+    for (std::size_t i = 0; i < p->items.size(); ++i) {
+        const auto& it = p->items[i];
+        auto cur = target.read_bytes(it.offset, it.old.size());
+        if (!cur) {
+            return std::unexpected(cur.error());
+        }
+        const u32 c = crc32(*cur);
+        if (c == it.crc_old) {
+            needed[i] = false;
+        } else if (c == it.crc_new || force) {
+            needed[i] = true;
+        } else {
+            return failf(Errc::verification_failed,
+                         "the bytes at offset {} changed after the repair; use --force to restore them anyway",
+                         it.offset);
+        }
+    }
+    for (std::size_t i = 0; i < p->items.size(); ++i) {
+        if (needed[i]) {
+            if (auto s = target.write(p->items[i].offset, p->items[i].old); !s) {
+                return std::unexpected(s.error());
+            }
+        }
+    }
+    if (auto s = target.flush(); !s) {
+        return std::unexpected(s.error());
+    }
+    Bytes state(4);
+    put<u32>(state, 0, static_cast<u32>(UndoState::undone));
+    if (auto s = durable_patch(undo_path, state_offset, state); !s) {
+        return std::unexpected(s.error());
+    }
+    p->info.state = UndoState::undone;
+    return p->info;
+}
+
+} // namespace ntfs

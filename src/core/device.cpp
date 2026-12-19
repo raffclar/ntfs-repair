@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#include "ntfs/device.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <system_error>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <winioctl.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#include <sys/sysmacros.h>
+#endif
+#endif
+
+namespace ntfs {
+
+namespace {
+#ifdef _WIN32
+std::string last_error_text() {
+    const DWORD e = GetLastError();
+    return std::format("Windows error {}", e);
+}
+#else
+std::string errno_text(int e) {
+    return std::system_category().message(e);
+}
+#endif
+} // namespace
+
+Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path& path, OpenMode mode) {
+    std::unique_ptr<FileDevice> dev(new FileDevice());
+    dev->path_ = path;
+    dev->mode_ = mode;
+#ifdef _WIN32
+    const std::wstring wpath = path.wstring();
+    const bool is_raw = wpath.starts_with(L"\\\\.\\") || wpath.starts_with(L"\\\\?\\");
+    const DWORD access = GENERIC_READ | (mode == OpenMode::read_write ? GENERIC_WRITE : 0);
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    HANDLE h = CreateFileW(wpath.c_str(), access, share, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL | (is_raw ? FILE_FLAG_NO_BUFFERING : 0), nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD e = GetLastError();
+        return failf(e == ERROR_ACCESS_DENIED ? Errc::permission : Errc::io, "cannot open {}: Windows error {}",
+                     path.string(), e);
+    }
+    dev->handle_ = h;
+    if (is_raw) {
+        dev->block_ = true;
+        dev->needs_alignment_ = true;
+        DWORD ret = 0;
+        GET_LENGTH_INFORMATION len{};
+        if (!DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, nullptr, 0, &len, sizeof(len), &ret, nullptr)) {
+            return failf(Errc::io, "cannot get size of {}: {}", path.string(), last_error_text());
+        }
+        dev->size_ = static_cast<u64>(len.Length.QuadPart);
+        DISK_GEOMETRY geo{};
+        if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY, nullptr, 0, &geo, sizeof(geo), &ret, nullptr) &&
+            geo.BytesPerSector >= 512) {
+            dev->sector_ = geo.BytesPerSector;
+        }
+        if (mode == OpenMode::read_write) {
+            if (!DeviceIoControl(h, FSCTL_LOCK_VOLUME, nullptr, 0, nullptr, 0, &ret, nullptr)) {
+                return failf(Errc::busy, "cannot lock {} for exclusive access (it is in use): {}", path.string(),
+                             last_error_text());
+            }
+            dev->locked_ = true;
+            if (!DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, nullptr, 0, nullptr, 0, &ret, nullptr)) {
+                return failf(Errc::busy, "cannot dismount {}: {}", path.string(), last_error_text());
+            }
+        }
+    } else {
+        LARGE_INTEGER sz{};
+        if (!GetFileSizeEx(h, &sz)) {
+            return failf(Errc::io, "cannot get size of {}: {}", path.string(), last_error_text());
+        }
+        dev->size_ = static_cast<u64>(sz.QuadPart);
+    }
+#else
+    int flags = (mode == OpenMode::read_write ? O_RDWR : O_RDONLY) | O_CLOEXEC;
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0) {
+        return failf(Errc::io, "cannot stat {}: {}", path.string(), errno_text(errno));
+    }
+    const bool is_block = S_ISBLK(st.st_mode);
+    if (is_block && mode == OpenMode::read_write) {
+        flags |= O_EXCL; // Linux gives EBUSY when the block device is in use, for example by a mount.
+    }
+    const int fd = ::open(path.c_str(), flags);
+    if (fd < 0) {
+        const int e = errno;
+        return failf(e == EBUSY    ? Errc::busy
+                     : e == EACCES ? Errc::permission
+                                   : Errc::io,
+                     "cannot open {}: {}", path.string(), errno_text(e));
+    }
+    dev->fd_ = fd;
+    dev->block_ = is_block;
+    if (is_block) {
+#ifdef __linux__
+        u64 bytes = 0;
+        if (::ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
+            return failf(Errc::io, "cannot get size of {}: {}", path.string(), errno_text(errno));
+        }
+        dev->size_ = bytes;
+        int ss = 0;
+        if (::ioctl(fd, BLKSSZGET, &ss) == 0 && ss >= 512) {
+            dev->sector_ = static_cast<u32>(ss);
+        }
+#else
+        const off_t end = ::lseek(fd, 0, SEEK_END);
+        dev->size_ = end > 0 ? static_cast<u64>(end) : 0;
+#endif
+    } else if (S_ISREG(st.st_mode)) {
+        dev->size_ = static_cast<u64>(st.st_size);
+    } else {
+        return failf(Errc::unsupported, "{} is neither a regular file nor a block device", path.string());
+    }
+#endif
+    return dev;
+}
+
+FileDevice::~FileDevice() {
+#ifdef _WIN32
+    if (handle_ != nullptr) {
+        if (locked_) {
+            DWORD ret = 0;
+            DeviceIoControl(static_cast<HANDLE>(handle_), FSCTL_UNLOCK_VOLUME, nullptr, 0, nullptr, 0, &ret, nullptr);
+        }
+        CloseHandle(static_cast<HANDLE>(handle_));
+    }
+#else
+    if (fd_ >= 0) {
+        ::close(fd_);
+    }
+#endif
+}
+
+Status FileDevice::raw_read(u64 offset, MutableByteSpan out) {
+    std::size_t done = 0;
+    while (done < out.size()) {
+#ifdef _WIN32
+        OVERLAPPED ov{};
+        const u64 pos = offset + done;
+        ov.Offset = static_cast<DWORD>(pos & 0xFFFFFFFFULL);
+        ov.OffsetHigh = static_cast<DWORD>(pos >> 32);
+        DWORD got = 0;
+        const auto want = static_cast<DWORD>(std::min<std::size_t>(out.size() - done, 1U << 30));
+        if (!ReadFile(static_cast<HANDLE>(handle_), out.data() + done, want, &got, &ov)) {
+            return failf(Errc::io, "read of {} bytes at offset {} failed: {}", want, pos, last_error_text());
+        }
+#else
+        const ssize_t got = ::pread(fd_, out.data() + done, out.size() - done, static_cast<off_t>(offset + done));
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return failf(Errc::io, "read of {} bytes at offset {} failed: {}", out.size() - done, offset + done,
+                         errno_text(errno));
+        }
+#endif
+        if (got == 0) {
+            return failf(Errc::io, "unexpected end of device at offset {}", offset + done);
+        }
+        done += static_cast<std::size_t>(got);
+    }
+    return {};
+}
+
+Status FileDevice::raw_write(u64 offset, ByteSpan data) {
+    std::size_t done = 0;
+    while (done < data.size()) {
+#ifdef _WIN32
+        OVERLAPPED ov{};
+        const u64 pos = offset + done;
+        ov.Offset = static_cast<DWORD>(pos & 0xFFFFFFFFULL);
+        ov.OffsetHigh = static_cast<DWORD>(pos >> 32);
+        DWORD put_n = 0;
+        const auto want = static_cast<DWORD>(std::min<std::size_t>(data.size() - done, 1U << 30));
+        if (!WriteFile(static_cast<HANDLE>(handle_), data.data() + done, want, &put_n, &ov)) {
+            return failf(Errc::io, "write at offset {} failed: {}", pos, last_error_text());
+        }
+        const auto wrote = static_cast<std::size_t>(put_n);
+#else
+        const ssize_t w = ::pwrite(fd_, data.data() + done, data.size() - done, static_cast<off_t>(offset + done));
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return failf(Errc::io, "write at offset {} failed: {}", offset + done, errno_text(errno));
+        }
+        const auto wrote = static_cast<std::size_t>(w);
+#endif
+        if (wrote == 0) {
+            return failf(Errc::io, "short write at offset {}", offset + done);
+        }
+        done += wrote;
+    }
+    return {};
+}
+
+namespace {
+// A buffer aligned to the sector size. FILE_FLAG_NO_BUFFERING needs aligned buffers.
+struct AlignedBuffer {
+    explicit AlignedBuffer(std::size_t n, std::size_t align) : storage(n + align) {
+        auto p = reinterpret_cast<std::uintptr_t>(storage.data());
+        const auto a = (p + align - 1) / align * align;
+        data = storage.data() + (a - p);
+        size = n;
+    }
+    Bytes storage;
+    std::byte* data = nullptr;
+    std::size_t size = 0;
+};
+} // namespace
+
+Status FileDevice::read(u64 offset, MutableByteSpan out) {
+    if (!in_bounds(size_, offset, out.size())) {
+        return failf(Errc::out_of_range, "read beyond end of {} (offset {}, length {})", path_.string(), offset,
+                     out.size());
+    }
+    if (!needs_alignment_ || (offset % sector_ == 0 && out.size() % sector_ == 0 &&
+                              reinterpret_cast<std::uintptr_t>(out.data()) % sector_ == 0)) {
+        return raw_read(offset, out);
+    }
+    const u64 start = offset / sector_ * sector_;
+    const u64 end = align_up(offset + out.size(), sector_);
+    AlignedBuffer buf(static_cast<std::size_t>(end - start), sector_);
+    if (auto s = raw_read(start, {buf.data, buf.size}); !s) {
+        return s;
+    }
+    std::memcpy(out.data(), buf.data + (offset - start), out.size());
+    return {};
+}
+
+Status FileDevice::write(u64 offset, ByteSpan data) {
+    if (mode_ != OpenMode::read_write) {
+        return fail(Errc::permission, "device is open read-only");
+    }
+    if (!in_bounds(size_, offset, data.size())) {
+        return failf(Errc::out_of_range, "write beyond end of device (offset {})", offset);
+    }
+    if (!needs_alignment_ || (offset % sector_ == 0 && data.size() % sector_ == 0 &&
+                              reinterpret_cast<std::uintptr_t>(data.data()) % sector_ == 0)) {
+        return raw_write(offset, data);
+    }
+    const u64 start = offset / sector_ * sector_;
+    const u64 end = align_up(offset + data.size(), sector_);
+    AlignedBuffer buf(static_cast<std::size_t>(end - start), sector_);
+    if (auto s = raw_read(start, {buf.data, buf.size}); !s) {
+        return s;
+    }
+    std::memcpy(buf.data + (offset - start), data.data(), data.size());
+    return raw_write(start, {buf.data, buf.size});
+}
+
+Status FileDevice::flush() {
+    if (mode_ != OpenMode::read_write) {
+        return {};
+    }
+#ifdef _WIN32
+    if (!FlushFileBuffers(static_cast<HANDLE>(handle_))) {
+        return failf(Errc::io, "flush failed: {}", last_error_text());
+    }
+#else
+    if (::fsync(fd_) != 0) {
+        return failf(Errc::io, "fsync failed: {}", errno_text(errno));
+    }
+#endif
+    return {};
+}
+
+Status MemoryDevice::read(u64 offset, MutableByteSpan out) {
+    if (!in_bounds(data_.size(), offset, out.size())) {
+        return failf(Errc::out_of_range, "read beyond end of memory device (offset {}, length {})", offset, out.size());
+    }
+    std::memcpy(out.data(), data_.data() + offset, out.size());
+    return {};
+}
+
+Status MemoryDevice::write(u64 offset, ByteSpan in) {
+    if (!in_bounds(data_.size(), offset, in.size())) {
+        return failf(Errc::out_of_range, "write beyond end of memory device (offset {})", offset);
+    }
+    std::memcpy(data_.data() + offset, in.data(), in.size());
+    return {};
+}
+
+Status SubDevice::read(u64 offset, MutableByteSpan out) {
+    if (!in_bounds(length_, offset, out.size())) {
+        return failf(Errc::out_of_range, "read beyond end of partition (offset {})", offset);
+    }
+    return base_.read(offset_ + offset, out);
+}
+
+Status SubDevice::write(u64 offset, ByteSpan data) {
+    if (!in_bounds(length_, offset, data.size())) {
+        return failf(Errc::out_of_range, "write beyond end of partition (offset {})", offset);
+    }
+    return base_.write(offset_ + offset, data);
+}
+
+Status OverlayDevice::read(u64 offset, MutableByteSpan out) {
+    if (!in_bounds(size(), offset, out.size())) {
+        return failf(Errc::out_of_range, "read beyond end of device (offset {})", offset);
+    }
+    std::shared_lock lock(mutex_);
+    if (blocks_.empty()) {
+        lock.unlock();
+        return base_.read(offset, out);
+    }
+    std::size_t done = 0;
+    while (done < out.size()) {
+        const u64 pos = offset + done;
+        const u64 blk = pos / block_size;
+        const auto in_blk = static_cast<std::size_t>(pos % block_size);
+        const std::size_t n = std::min<std::size_t>(out.size() - done, block_size - in_blk);
+        if (auto it = blocks_.find(blk); it != blocks_.end()) {
+            std::memcpy(out.data() + done, it->second.data() + in_blk, n);
+            done += n;
+            continue;
+        }
+        std::size_t run = n;
+        u64 next = blk + 1;
+        while (done + run < out.size() && !blocks_.contains(next)) {
+            run += std::min<std::size_t>(out.size() - done - run, block_size);
+            ++next;
+        }
+        if (auto s = base_.read(pos, out.subspan(done, run)); !s) {
+            return s;
+        }
+        done += run;
+    }
+    return {};
+}
+
+Status OverlayDevice::write(u64 offset, ByteSpan data) {
+    if (!in_bounds(size(), offset, data.size())) {
+        return failf(Errc::out_of_range, "write beyond end of device (offset {})", offset);
+    }
+    std::unique_lock lock(mutex_);
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const u64 pos = offset + done;
+        const u64 blk = pos / block_size;
+        const auto in_blk = static_cast<std::size_t>(pos % block_size);
+        const std::size_t n = std::min<std::size_t>(data.size() - done, block_size - in_blk);
+        auto it = blocks_.find(blk);
+        if (it == blocks_.end()) {
+            const u64 start = blk * block_size;
+            const auto len = static_cast<std::size_t>(std::min<u64>(block_size, size() - start));
+            Bytes b(block_size);
+            if (auto s = base_.read(start, std::span(b).first(len)); !s) {
+                return s;
+            }
+            it = blocks_.emplace(blk, std::move(b)).first;
+        }
+        std::memcpy(it->second.data() + in_blk, data.data() + done, n);
+        done += n;
+    }
+    return {};
+}
+
+std::size_t OverlayDevice::dirty_blocks() const {
+    std::shared_lock lock(mutex_);
+    return blocks_.size();
+}
+
+Result<std::vector<OverlayDevice::Extent>> OverlayDevice::changes() const {
+    std::shared_lock lock(mutex_);
+    std::vector<Extent> out;
+    for (const auto& [blk, data] : blocks_) {
+        const u64 start = blk * block_size;
+        const auto len = static_cast<std::size_t>(std::min<u64>(block_size, size() - start));
+        Bytes orig(len);
+        if (auto s = base_.read(start, orig); !s) {
+            return std::unexpected(s.error());
+        }
+        std::size_t i = 0;
+        while (i < len) {
+            if (orig[i] == data[i]) {
+                ++i;
+                continue;
+            }
+            std::size_t j = i;
+            // Keep a short gap of equal bytes in the extent. This keeps the journal small.
+            while (j < len) {
+                if (orig[j] != data[j]) {
+                    ++j;
+                    continue;
+                }
+                std::size_t k = j;
+                while (k < len && orig[k] == data[k] && k - j < 16) {
+                    ++k;
+                }
+                if (k == len || k - j >= 16) {
+                    break;
+                }
+                j = k;
+            }
+            Extent e{start + i, Bytes(data.begin() + static_cast<std::ptrdiff_t>(i),
+                                      data.begin() + static_cast<std::ptrdiff_t>(j))};
+            if (!out.empty() && out.back().offset + out.back().data.size() == e.offset) {
+                out.back().data.insert(out.back().data.end(), e.data.begin(), e.data.end());
+            } else {
+                out.push_back(std::move(e));
+            }
+            i = j;
+        }
+    }
+    return out;
+}
+
+bool is_mounted(const std::filesystem::path& path, std::string* where) {
+#ifdef __linux__
+    struct stat target{};
+    if (::stat(path.c_str(), &target) != 0) {
+        return false;
+    }
+    std::vector<dev_t> devices;
+    if (S_ISBLK(target.st_mode)) {
+        devices.push_back(target.st_rdev);
+    } else if (S_ISREG(target.st_mode)) {
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator("/sys/block", ec)) {
+            const auto name = e.path().filename().string();
+            if (!name.starts_with("loop")) {
+                continue;
+            }
+            std::ifstream bf(e.path() / "loop" / "backing_file");
+            std::string backing;
+            if (!std::getline(bf, backing)) {
+                continue;
+            }
+            struct stat bst{};
+            if (::stat(backing.c_str(), &bst) == 0 && bst.st_dev == target.st_dev && bst.st_ino == target.st_ino) {
+                std::ifstream df(e.path() / "dev");
+                unsigned maj = 0;
+                unsigned min = 0;
+                char colon = 0;
+                if (df >> maj >> colon >> min) {
+                    devices.push_back(makedev(maj, min));
+                }
+            }
+        }
+    }
+    if (devices.empty()) {
+        return false;
+    }
+    std::ifstream mi("/proc/self/mountinfo");
+    std::string line;
+    while (std::getline(mi, line)) {
+        // In /proc/self/mountinfo, field 3 is major:minor and field 5 is the mount point.
+        std::istringstream ss(line);
+        std::string id;
+        std::string parent;
+        std::string majmin;
+        std::string root;
+        std::string mnt;
+        ss >> id >> parent >> majmin >> root >> mnt;
+        unsigned maj = 0;
+        unsigned min = 0;
+        if (std::sscanf(majmin.c_str(), "%u:%u", &maj, &min) != 2) {
+            continue;
+        }
+        for (auto d : devices) {
+            if (major(d) == maj && minor(d) == min) {
+                if (where != nullptr) {
+                    *where = mnt;
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+#else
+    (void)path;
+    (void)where;
+    return false;
+#endif
+}
+
+} // namespace ntfs

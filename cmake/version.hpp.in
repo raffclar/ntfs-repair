@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#pragma once
+
+#include <string_view>
+
+namespace ntfs::version {
+inline constexpr int major = @PROJECT_VERSION_MAJOR@;
+inline constexpr int minor = @PROJECT_VERSION_MINOR@;
+inline constexpr int patch = @PROJECT_VERSION_PATCH@;
+// The semantic version, with an optional pre-release suffix (for example "-rc.1").
+inline constexpr std::string_view string = "@PROJECT_VERSION@@NTFSCHK_VERSION_SUFFIX@";
+inline constexpr std::string_view git_describe = "@NTFSCHK_GIT_DESCRIBE@";
+} // namespace ntfs::version

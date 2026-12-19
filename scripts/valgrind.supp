@@ -1,0 +1,2 @@
+# Valgrind suppressions. Keep this file empty unless a leak is in a system library and cannot be fixed here.
+# Each entry must say why it is safe.

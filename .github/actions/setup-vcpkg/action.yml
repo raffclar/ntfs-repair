@@ -1,0 +1,36 @@
+name: Set up vcpkg
+description: >-
+  Clones vcpkg at the commit in vcpkg.json (builtin-baseline), bootstraps it and restores the
+  binary cache. The commit is fixed, so a build never takes ports that nobody reviewed.
+inputs:
+  triplet:
+    description: The vcpkg triplet
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Clone and bootstrap vcpkg
+      shell: bash
+      run: |
+        commit=$(python3 -c "import json; print(json.load(open('vcpkg.json'))['builtin-baseline'])")
+        git init -q "$RUNNER_TEMP/vcpkg"
+        git -C "$RUNNER_TEMP/vcpkg" fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "$commit"
+        git -C "$RUNNER_TEMP/vcpkg" checkout -q FETCH_HEAD
+        if [[ "$RUNNER_OS" == "Windows" ]]; then
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+        else
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+        fi
+        mkdir -p "$RUNNER_TEMP/vcpkg-cache"
+        {
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-cache"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$RUNNER_TEMP/vcpkg-cache,readwrite"
+          echo "VCPKG_DISABLE_METRICS=1"
+        } >> "$GITHUB_ENV"
+    - name: Restore the vcpkg binary cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-cache
+        key: vcpkg-${{ inputs.triplet }}-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+        restore-keys: vcpkg-${{ inputs.triplet }}-${{ runner.os }}-

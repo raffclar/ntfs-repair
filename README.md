@@ -1,0 +1,169 @@
+# ntfs-chkdsk
+
+A cross-platform Windows and Linux tool for checking and repairing NTFS volumes.
+
+It mirrors `chkdsk` and `chkdsk /f`, amd does three additional things for extra safety:
+
+- It never writes to the volume before the repaired volume passes a full check in memory. This is extra safety against a bad repair.
+- It writes an undo file before it change bytes, so if everything goes horribly wrong you can put the volume back the way it was (assuming you haven't remounted with writes enabled).
+- It reports the damage patterns it's seeing and has some extra handling for Linux NTFS driver issues.
+
+> [!WARNING]
+> This is version 0.1! Ideally you should make a copy of a volume before you repair it.
+
+Quick example:
+```text
+ntfs-chkdsk check /dev/sdb1
+ntfs-chkdsk repair --dry-run /dev/sdb1 
+ntfs-chkdsk repair /dev/sdb1
+```
+
+## Contents
+
+- [Install](#install)
+- [Usage](#usage)
+- [Exit codes](#exit-codes)
+- [What does it check](#what-does-it-check)
+- [How does a repair stay safe](#how-does-a-repair-stay-safe)
+- [Build from source](#build-from-source)
+- [Tests](#tests)
+- [Releases and versions](#releases-and-versions)
+- [Licence](#licence)
+
+## Install
+
+Download the archive for your system from the [releases page](https://github.com/raffclar/ntfs-chkdsk/releases). Every release is built and signed on GitHub.
+To check that a file came from this repository's release workflow:
+
+```sh
+gh attestation verify ntfs-chkdsk-0.1.0-linux-x64.tar.gz --repo raffclar/ntfs-chkdsk
+```
+
+## Usage
+
+```text
+ntfs-chkdsk check   <target>    Check a volume; never writes (like chkdsk)
+ntfs-chkdsk repair  <target>    Repair a volume (like chkdsk /f)
+ntfs-chkdsk undo    <target> --undo-file <file>
+ntfs-chkdsk info    <target>    Show the boot sector and $MFT geometry
+ntfs-chkdsk partitions <disk>   List the partitions of a disk or a disk image
+```
+
+The target must be an image file, a Linux block device (`/dev/sdb1`) or a Windows volume (`\\.\E:`).
+For a whole-disk image or device, select the volume with `--partition N` or `--offset BYTES`.
+
+Quick example on Linux:
+```sh
+# Check an unmounted partition.
+sudo ntfs-chkdsk check /dev/sdb1
+
+# Show what a repair would do before actually doing the repair
+sudo ntfs-chkdsk repair --dry-run /dev/sdb1
+
+# Repair the damage. You must confirm, or give --yes. It will also create an undo file which goes to the current directory. Make sure you keep that undo file
+sudo ntfs-chkdsk repair --undo-file sdb1.undo /dev/sdb1
+
+# You can put back the bytes that the repair changed using the undo file
+sudo ntfs-chkdsk undo --undo-file sdb1.undo /dev/sdb1
+
+# Machine-readable output for scripts.
+ntfs-chkdsk check --json volume.img > report.json
+```
+
+On Windows, you will need to run as an administrator. Use a prompt like so: `ntfs-chkdsk check \\.\E:`.
+
+> [!WARNING]
+> A repair will lock and dismount the volume first. If Windows cannot lock it, the repair will terminate.
+
+Other options: 
+
+* `-v` shows informational findings and their codes
+* `-j N` sets the worker threads
+* `--scan-clusters` reads every cluster to find bad sectors (like `chkdsk /r`, but it only reports them)
+* `--report FILE` also writes the JSON report to a file
+
+### Options that need you need to be extremely careful with
+
+- `--discard-log`: when `$LogFile` holds transactions that Windows did not apply, a repair
+  stops. Windows applies them when it mounts the volume, so mount it in Windows once if you can.
+  This option throws the transactions away, which is also what the `ntfsfix` does as well but be extremely 
+  careful if you believe there are valuable uncommitted changes.
+- `--force` (repair): write the repair even if the tool reports that it will cause more damage.
+- `--force` (undo): restore even when the volume changed after the repair; this will undoubtedly cause corrupted data
+  if you have written to the same files that the undo changes.
+
+## Exit codes
+
+The codes are the same as the codes of
+[Windows chkdsk](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/chkdsk).
+
+| Code | Meaning |
+| --- | --- |
+| 0 | No problems were found. |
+| 1 | Problems were found and fixed. |
+| 2 | Only cleanup was necessary (for example free space marked as in use), or the cleanup was done. |
+| 3 | Problems remain: the check found errors, or a repair could not fix all of them, or the volume could not be checked. A dry run returns 3 when it finds errors. |
+| 64 | The command line is not correct, or a repair or undo needs `--yes` because no terminal can ask for the required confirmation. |
+
+## What does it check
+
+The stages follow the stages of Windows chkdsk.
+
+| Stage | Checks |
+| --- | --- |
+| 0. Boot sector and system files | Primary and backup boot sectors, `$MFTMirr`, `$Volume` (dirty flag, version), `$LogFile` (clean or not), `$AttrDef`, `$UpCase` |
+| 1. File records | Update sequence (torn writes), record headers, attribute headers, instance tags, runlists, sizes, `$ATTRIBUTE_LIST` and extension records, the `$MFT` bitmap |
+| 2. Names and indexes | Every `$I30` B-tree (order, depth, down pointers, the `$BITMAP` of index blocks), every index entry against the record that it points to, records that no directory lists, link counts, directories that the root cannot reach, `$Extend` view indexes |
+| 3. Security | `$Secure`: the `$SDS` stream and its mirror copy, the `$SII` and `$SDH` indexes, security ids that are not in `$Secure` |
+| 4. Clusters | Cross-linked clusters, `$Bitmap` against the clusters that files use, `$BadClus` |
+| 5. Surface scan | Optional (`--scan-clusters`): reads every cluster |
+
+A repair rebuilds directory indexes from the file records, frees records that are damaged beyond
+repair, recovers files that no directory lists into `found.000` (as chkdsk does), corrects link
+counts, instance tags, security ids, both bitmaps, `$MFTMirr` and the boot sectors, and rebuilds
+`$SII` and `$SDH`. It does not yet move cross-linked clusters to a new place; it reports them.
+
+## Bad repair defenses
+
+1. The tool will ensure the volume is unmounted. On Linux it refuses a mounted volume (it
+   reads `/proc/self/mountinfo`, loop devices included) and opens block devices with `O_EXCL`.
+   On Windows it locks and dismounts the volume ([FSCTL_LOCK_VOLUME](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_lock_volume)).
+2. It checks the volume.
+3. It repairs a copy-on-write overlay in memory, and checks the overlay again after each pass
+   (at most four passes, and it stops when a pass makes no progress).
+4. It writes nothing unless the repaired overlay checks cleaner than the volume did.
+5. It writes the undo file (the old bytes of every range that will change, with CRC-32
+   checksums) and flushes it to disk. Only then does it write to the volume.
+6. `undo` restores the old bytes only when every range still holds the bytes that the repair
+   wrote, so it cannot damage a volume that changed after the repair.
+
+## Build from source
+
+You need CMake 3.28 or later, Ninja, [vcpkg](https://github.com/microsoft/vcpkg), and a C++26 compiler: GCC 14 or Clang 23 (both tested),
+or a current MSVC (Visual Studio 2022 or later; CI builds with the compiler of the `windows-2025` runner).
+
+```sh
+export VCPKG_ROOT=~/vcpkg              # a clone of microsoft/vcpkg
+cmake --preset gcc-release             # Linux; on Windows use msvc-release
+cmake --build --preset gcc-release
+ctest --preset gcc-release
+```
+
+```sh
+git ls-files -z -- '*.cpp' '*.hpp' | xargs -0 clang-format -i
+```
+
+## Tests
+
+[docs/testing.md](docs/testing.md) has the details.
+
+## Releases and versions
+
+The project uses [semantic versioning](https://semver.org). All releases are built on GitHub for signing by GitHub.
+
+## Licence
+
+ntfs-chkdsk is under the [MIT licence](LICENSE).
+
+The dependencies have their own permissive licences: CLI11 (BSD-3-Clause), nlohmann-json (MIT).
+The tests use Catch2 (BSL-1.0) and zstd (BSD-3-Clause).

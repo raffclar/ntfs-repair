@@ -1,0 +1,35 @@
+name: Set up LLVM
+description: >-
+  Installs clang and the libFuzzer runtime from apt.llvm.org. The signing key is checked against
+  its published fingerprint before apt trusts it.
+inputs:
+  version:
+    description: The LLVM major version
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install LLVM ${{ inputs.version }}
+      shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.version }}
+        LLVM_KEY_FINGERPRINT: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+      run: |
+        key="$RUNNER_TEMP/llvm.asc"
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+        got=$(gpg --show-keys --with-colons "$key" | awk -F: '/^fpr/ {print $10; exit}')
+        if [[ "$got" != "$LLVM_KEY_FINGERPRINT" ]]; then
+          echo "::error::apt.llvm.org key fingerprint is $got, expected $LLVM_KEY_FINGERPRINT"
+          exit 1
+        fi
+        sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg "$key"
+        codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+        echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-$LLVM_VERSION main" |
+          sudo tee /etc/apt/sources.list.d/llvm.list
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends "clang-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev" "llvm-$LLVM_VERSION"
+        {
+          echo "CC=clang-$LLVM_VERSION"
+          echo "CXX=clang++-$LLVM_VERSION"
+          echo "ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-$LLVM_VERSION"
+        } >> "$GITHUB_ENV"

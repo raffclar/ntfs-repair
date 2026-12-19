@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.28)
+
+# The single source of the version number. Release tags must be "v" + this version.
+project(ntfs-chkdsk
+    VERSION 0.1.0
+    DESCRIPTION "Portable NTFS consistency checker and repair tool"
+    HOMEPAGE_URL "https://github.com/raffclar/ntfs-chkdsk"
+    LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
+option(NTFSCHK_BUILD_TESTS "Build the test suite" ON)
+option(NTFSCHK_BUILD_FUZZERS "Build libFuzzer targets (Clang only)" OFF)
+option(NTFSCHK_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(NTFSCHK_STATIC_RUNTIME "Link the C++ runtime statically (release builds)" OFF)
+set(NTFSCHK_SANITIZERS "" CACHE STRING "Sanitizers to enable, e.g. address;undefined")
+
+include(cmake/CompilerOptions.cmake)
+include(cmake/Version.cmake)
+
+find_package(CLI11 CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+
+add_library(ntfscore STATIC
+    src/core/core.cpp
+    src/core/device.cpp
+    src/core/partition.cpp
+    src/core/boot.cpp
+    src/core/fixup.cpp
+    src/core/runlist.cpp
+    src/core/record.cpp
+    src/core/attrs.cpp
+    src/core/upcase.cpp
+    src/core/index.cpp
+    src/core/security.cpp
+    src/core/volume.cpp
+    src/core/logfile.cpp
+    src/core/findings.cpp
+    src/core/checker.cpp
+    src/core/writer.cpp
+    src/core/format.cpp
+    src/core/repair.cpp
+    src/core/journal.cpp
+    src/core/report.cpp
+)
+add_library(ntfschk::core ALIAS ntfscore)
+target_include_directories(ntfscore PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>)
+target_link_libraries(ntfscore PUBLIC nlohmann_json::nlohmann_json)
+ntfschk_set_options(ntfscore)
+find_package(Threads REQUIRED)
+target_link_libraries(ntfscore PUBLIC Threads::Threads)
+
+add_executable(ntfs-chkdsk src/cli/main.cpp)
+target_link_libraries(ntfs-chkdsk PRIVATE ntfschk::core CLI11::CLI11)
+ntfschk_set_options(ntfs-chkdsk)
+
+include(GNUInstallDirs)
+install(TARGETS ntfs-chkdsk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES README.md CHANGELOG.md LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
+
+if(NTFSCHK_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+if(NTFSCHK_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
+endif()
+
+set(CPACK_PACKAGE_NAME ntfs-chkdsk)
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION}${NTFSCHK_VERSION_SUFFIX})
+set(CPACK_GENERATOR TGZ)
+set(NTFSCHK_PACKAGE_OS linux)
+if(WIN32)
+    set(CPACK_GENERATOR ZIP)
+    set(NTFSCHK_PACKAGE_OS windows)
+endif()
+set(CPACK_PACKAGE_FILE_NAME "ntfs-chkdsk-${CPACK_PACKAGE_VERSION}-${NTFSCHK_PACKAGE_OS}-x64")
+set(CPACK_RESOURCE_FILE_README "${PROJECT_SOURCE_DIR}/README.md")
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE")
+include(CPack)

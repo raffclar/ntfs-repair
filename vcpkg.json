@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "ntfs-chkdsk",
+  "version-semver": "0.1.0",
+  "license": "MIT",
+  "description": "Portable NTFS consistency checker and repair tool",
+  "builtin-baseline": "27c5bb0a5135fc82649f2634cf0488342fd3b058",
+  "dependencies": [
+    "cli11",
+    "nlohmann-json"
+  ],
+  "features": {
+    "tests": {
+      "description": "Build the test suite",
+      "dependencies": [
+        "catch2",
+        "zstd"
+      ]
+    }
+  }
+}

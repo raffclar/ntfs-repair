@@ -1,0 +1,51 @@
+# clang-format 23. CI pins the same major version (see .github/workflows/ci.yml).
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: Latest
+ColumnLimit: 120
+IndentWidth: 4
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+PointerAlignment: Left
+ReferenceAlignment: Left
+QualifierAlignment: Left
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortLambdasOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: true
+AlwaysBreakBeforeMultilineStrings: false
+BreakTemplateDeclarations: Yes
+BreakBeforeBraces: Attach
+FixNamespaceComments: true
+NamespaceIndentation: None
+IndentCaseLabels: false
+InsertBraces: true
+InsertNewlineAtEOF: true
+KeepEmptyLines:
+  AtStartOfFile: false
+  AtStartOfBlock: false
+MaxEmptyLinesToKeep: 1
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  # The header of this file, or a header next to it.
+  - Regex: '^"[^/]*"$'
+    Priority: 1
+  - Regex: '^"ntfs/'
+    Priority: 2
+  # Third-party libraries.
+  - Regex: '^<(CLI|catch2|nlohmann|zstd)'
+    Priority: 3
+  # Platform headers. Their order matters (windows.h first), so they stay in their own block.
+  - Regex: '^<(windows|winioctl|io|fcntl|unistd|sys/|linux/)'
+    Priority: 5
+    SortPriority: 0
+  - Regex: '^<'
+    Priority: 4
+SpaceAfterTemplateKeyword: true
+SpaceBeforeCpp11BracedList: false
+Cpp11BracedListStyle: true
+...

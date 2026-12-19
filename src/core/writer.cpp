@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#include "ntfs/writer.hpp"
+
+#include "ntfs/fixup.hpp"
+
+#include <algorithm>
+
+namespace ntfs {
+
+Result<std::unique_ptr<VolumeWriter>> VolumeWriter::open(Device& dev) {
+    if (!dev.writable()) {
+        return fail(Errc::permission, "the device is not writable");
+    }
+    std::unique_ptr<VolumeWriter> w(new VolumeWriter(dev));
+    auto vol = Volume::open(dev);
+    if (!vol) {
+        return std::unexpected(vol.error());
+    }
+    w->vol_ = std::move(*vol);
+    if (auto s = w->load_bitmaps(); !s) {
+        return std::unexpected(s.error());
+    }
+    return w;
+}
+
+Status VolumeWriter::load_bitmaps() {
+    auto mft = vol_->read_record(sysfile::mft);
+    if (!mft) {
+        return std::unexpected(mft.error());
+    }
+    auto mb = vol_->read_attribute(mft->record, AttrType::bitmap);
+    if (!mb) {
+        return std::unexpected(mb.error());
+    }
+    mft_bitmap_ = std::move(*mb);
+    auto bm = vol_->read_record(sysfile::bitmap);
+    if (!bm) {
+        return std::unexpected(bm.error());
+    }
+    auto cb = vol_->read_attribute(bm->record, AttrType::data, {}, 1ULL << 31);
+    if (!cb) {
+        return std::unexpected(cb.error());
+    }
+    cluster_bitmap_ = std::move(*cb);
+    if (cluster_bitmap_.size() * 8 < vol_->cluster_count()) {
+        return fail(Errc::corrupt, "$Bitmap is smaller than the volume");
+    }
+    auto mirr = vol_->read_record(sysfile::mftmirr);
+    if (mirr) {
+        if (const auto* d = mirr->record.find(AttrType::data); d != nullptr && !d->resident) {
+            mftmirr_runs_ = d->runs;
+            mirror_records_ = d->data_size / vol_->record_size();
+        }
+    }
+    return {};
+}
+
+Result<MftRecord> VolumeWriter::load(u64 number) {
+    auto r = vol_->read_record(number);
+    if (!r) {
+        return std::unexpected(r.error());
+    }
+    return std::move(r->record);
+}
+
+Status VolumeWriter::write_raw_record(u64 number, ByteSpan raw) {
+    const u32 rs = vol_->record_size();
+    if (auto off = vol_->record_offset(number); off) {
+        if (auto s = dev_.write(*off, raw); !s) {
+            return s;
+        }
+    } else if (auto s = write_stream(vol_->mft_runs(), number * rs, raw); !s) {
+        return s;
+    }
+    if (number < mirror_records_) {
+        return write_stream(mftmirr_runs_, number * rs, raw);
+    }
+    return {};
+}
+
+Status VolumeWriter::store(const MftRecord& rec) {
+    auto raw = serialize_record(rec, vol_->record_size());
+    if (!raw) {
+        return std::unexpected(raw.error());
+    }
+    return write_raw_record(rec.number, *raw);
+}
+
+Status VolumeWriter::free_record(u64 number) {
+    u16 seq = 1;
+    if (auto old = vol_->read_record_raw(number); old && get<u32>(*old, 0) == magic_file) {
+        seq = get<u16>(*old, 0x10);
+    }
+    seq = static_cast<u16>(seq + 1);
+    if (seq == 0) {
+        seq = 1;
+    }
+    auto blank = blank_record(number, vol_->record_size(), seq);
+    if (auto s = write_raw_record(number, blank); !s) {
+        return s;
+    }
+    set_mft_bit(number, false);
+    return {};
+}
+
+bool VolumeWriter::mft_bit(u64 n) const noexcept {
+    return n / 8 < mft_bitmap_.size() && (static_cast<u8>(mft_bitmap_[n / 8]) & (1U << (n % 8))) != 0;
+}
+
+void VolumeWriter::set_mft_bit(u64 n, bool used) {
+    if (n / 8 >= mft_bitmap_.size()) {
+        return;
+    }
+    auto& b = mft_bitmap_[n / 8];
+    const auto mask = static_cast<std::byte>(1U << (n % 8));
+    b = used ? (b | mask) : (b & ~mask);
+    mft_bitmap_dirty_ = true;
+}
+
+Result<FileRef> VolumeWriter::allocate_record() {
+    const u64 count = vol_->mft_record_count();
+    for (u64 n = sysfile::first_normal; n < count; ++n) {
+        if (mft_bit(n)) {
+            continue;
+        }
+        u16 seq = 1;
+        if (auto old = vol_->read_record_raw(n); old && get<u32>(*old, 0) == magic_file) {
+            if ((get<u16>(*old, 0x16) & record_flags::in_use) != 0) {
+                continue; // the bitmap is incorrect; do not use a record that is in use
+            }
+            seq = std::max<u16>(1, get<u16>(*old, 0x10));
+        }
+        set_mft_bit(n, true);
+        return FileRef(n, seq);
+    }
+    if (auto s = grow_mft(64); !s) {
+        return std::unexpected(s.error());
+    }
+    return allocate_record();
+}
+
+Status VolumeWriter::grow_mft(u64 add_records) {
+    auto mft = load(sysfile::mft);
+    if (!mft) {
+        return std::unexpected(mft.error());
+    }
+    if (mft->find(AttrType::attribute_list) != nullptr) {
+        return fail(Errc::unsupported, "the $MFT has an attribute list; growing it is not supported");
+    }
+    auto* data = mft->find(AttrType::data);
+    auto* bitmap = mft->find(AttrType::bitmap);
+    if (data == nullptr || data->resident || bitmap == nullptr) {
+        return fail(Errc::corrupt, "the $MFT has no non-resident $DATA or no $BITMAP");
+    }
+    const u64 rs = vol_->record_size();
+    const u64 cs = vol_->cluster_size();
+    const u64 bytes = align_up(add_records * rs, cs);
+    auto runs = allocate_clusters(bytes / cs);
+    if (!runs) {
+        return std::unexpected(runs.error());
+    }
+
+    // Write the new records before the $MFT points to them. Then a reader never sees random bytes.
+    const u64 first_new = data->data_size / rs;
+    Bytes blanks;
+    blanks.reserve(bytes);
+    for (u64 n = first_new; n < first_new + bytes / rs; ++n) {
+        const Bytes b = blank_record(n, static_cast<u32>(rs));
+        blanks.insert(blanks.end(), b.begin(), b.end());
+    }
+    if (auto s = write_stream(*runs, 0, blanks); !s) {
+        return s;
+    }
+
+    const u64 vcn = data->allocated_size / cs;
+    for (auto r : *runs) {
+        r.vcn += vcn;
+        data->runs.push_back(r);
+    }
+    runlist_normalize(data->runs);
+    data->allocated_size += bytes;
+    data->data_size = data->allocated_size;
+    data->initialized_size = data->allocated_size;
+    data->highest_vcn = data->allocated_size / cs - 1;
+
+    // NTFS keeps the $MFT bitmap a multiple of 8 bytes long.
+    const u64 records = data->data_size / rs;
+    mft_bitmap_.resize(align_up(div_ceil(records, 8), 8), std::byte{0});
+    if (bitmap->resident) {
+        bitmap->value = mft_bitmap_;
+    } else {
+        if (bitmap->allocated_size < mft_bitmap_.size()) {
+            auto more = allocate_clusters(div_ceil(mft_bitmap_.size() - bitmap->allocated_size, cs));
+            if (!more) {
+                return std::unexpected(more.error());
+            }
+            const u64 bvcn = bitmap->allocated_size / cs;
+            for (auto r : *more) {
+                r.vcn += bvcn;
+                bitmap->runs.push_back(r);
+                bitmap->allocated_size += r.length * cs;
+            }
+            runlist_normalize(bitmap->runs);
+            bitmap->highest_vcn = bitmap->allocated_size / cs - 1;
+        }
+        bitmap->data_size = mft_bitmap_.size();
+        bitmap->initialized_size = mft_bitmap_.size();
+    }
+    // Map the new records first, because store() must find the records that it writes.
+    vol_->set_mft_data(*data);
+    if (auto s = store(*mft); !s) {
+        return s;
+    }
+    mft_bitmap_dirty_ = true;
+    return flush();
+}
+
+bool VolumeWriter::cluster_bit(u64 lcn) const noexcept {
+    return lcn / 8 < cluster_bitmap_.size() && (static_cast<u8>(cluster_bitmap_[lcn / 8]) & (1U << (lcn % 8))) != 0;
+}
+
+void VolumeWriter::set_cluster_bits(u64 lcn, u64 len, bool used) {
+    for (u64 c = lcn; c < lcn + len && c / 8 < cluster_bitmap_.size(); ++c) {
+        auto& b = cluster_bitmap_[c / 8];
+        const auto mask = static_cast<std::byte>(1U << (c % 8));
+        b = used ? (b | mask) : (b & ~mask);
+    }
+    cluster_bitmap_dirty_ = true;
+}
+
+void VolumeWriter::replace_cluster_bitmap(const std::vector<u64>& words) {
+    const u64 clusters = vol_->cluster_count();
+    for (u64 c = 0; c < clusters; ++c) {
+        const bool used = ((words[c / 64] >> (c % 64)) & 1U) != 0;
+        auto& b = cluster_bitmap_[c / 8];
+        const auto mask = static_cast<std::byte>(1U << (c % 8));
+        b = used ? (b | mask) : (b & ~mask);
+    }
+    cluster_bitmap_dirty_ = true;
+}
+
+Result<RunList> VolumeWriter::allocate_clusters(u64 count) {
+    const u64 clusters = vol_->cluster_count();
+    auto free_at = [&](u64 c) {
+        if (cluster_bit(c)) {
+            return false;
+        }
+        return reserved_.empty() || ((reserved_[c / 64] >> (c % 64)) & 1U) == 0;
+    };
+    // Look for one contiguous run first. If there is none, use fragments.
+    u64 start = 0;
+    u64 len = 0;
+    for (u64 i = 0; i < clusters; ++i) {
+        const u64 c = (next_cluster_hint_ + i) % clusters;
+        if (c == 0) {
+            len = 0;
+        }
+        if (free_at(c)) {
+            if (len == 0) {
+                start = c;
+            }
+            if (++len == count) {
+                set_cluster_bits(start, count, true);
+                next_cluster_hint_ = start + count;
+                return RunList{Run{0, static_cast<i64>(start), count}};
+            }
+        } else {
+            len = 0;
+        }
+    }
+    RunList runs;
+    u64 got = 0;
+    for (u64 c = 0; c < clusters && got < count; ++c) {
+        if (!free_at(c)) {
+            continue;
+        }
+        if (!runs.empty() && runs.back().lcn + static_cast<i64>(runs.back().length) == static_cast<i64>(c)) {
+            ++runs.back().length;
+        } else {
+            runs.push_back(Run{got, static_cast<i64>(c), 1});
+        }
+        ++got;
+    }
+    if (got < count) {
+        return failf(Errc::no_space, "the volume has no {} free clusters", count);
+    }
+    for (const auto& r : runs) {
+        set_cluster_bits(static_cast<u64>(r.lcn), r.length, true);
+    }
+    return runs;
+}
+
+Status VolumeWriter::write_stream(std::span<const Run> runs, u64 off, ByteSpan data) {
+    const u64 cs = vol_->cluster_size();
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const u64 pos = off + done;
+        const u64 vcn = pos / cs;
+        const u64 in_cluster = pos % cs;
+        const Run* run = nullptr;
+        for (const auto& r : runs) {
+            if (vcn >= r.vcn && vcn - r.vcn < r.length) {
+                run = &r;
+                break;
+            }
+        }
+        if (run == nullptr || run->sparse()) {
+            return failf(Errc::invalid_argument, "write to VCN {}, which has no clusters", vcn);
+        }
+        const u64 left = (run->vcn + run->length - vcn) * cs - in_cluster;
+        const auto n = static_cast<std::size_t>(std::min<u64>(data.size() - done, left));
+        const u64 dev_off = (static_cast<u64>(run->lcn) + (vcn - run->vcn)) * cs + in_cluster;
+        if (auto s = dev_.write(dev_off, data.subspan(done, n)); !s) {
+            return s;
+        }
+        done += n;
+    }
+    return {};
+}
+
+namespace {
+void sort_attributes(std::vector<Attribute>& attrs) {
+    std::ranges::stable_sort(attrs, [](const Attribute& a, const Attribute& b) {
+        if (a.type != b.type) {
+            return a.type < b.type;
+        }
+        return a.name < b.name;
+    });
+}
+
+u16 take_instance(MftRecord& rec) {
+    return rec.next_instance++;
+}
+} // namespace
+
+Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const IndexRootHeader& header,
+                                   std::span<const IndexEntry> sorted) {
+    auto loaded = load(number);
+    if (!loaded) {
+        return std::unexpected(loaded.error());
+    }
+    MftRecord rec = std::move(*loaded);
+    std::optional<u16> inst_root;
+    std::optional<u16> inst_alloc;
+    std::optional<u16> inst_bitmap;
+    RunList old_runs;
+    std::vector<Attribute> keep;
+    for (auto& a : rec.attrs) {
+        if (a.name == name && a.type == AttrType::index_root) {
+            inst_root = a.instance;
+        } else if (a.name == name && a.type == AttrType::index_allocation) {
+            inst_alloc = a.instance;
+            old_runs = a.runs;
+            if (a.lowest_vcn != 0) {
+                return fail(Errc::unsupported, "index allocation in several extents is not supported");
+            }
+        } else if (a.name == name && a.type == AttrType::bitmap) {
+            inst_bitmap = a.instance;
+        } else {
+            keep.push_back(std::move(a));
+        }
+    }
+    const u32 rs = vol_->record_size();
+    const u32 cs = vol_->cluster_size();
+    const u32 bs = header.block_size;
+    const u32 attrs_off = static_cast<u32>(align_up(0x30 + 2U * (rs / fixup_stride + 1), 8));
+    u32 used = attrs_off + 8;
+    for (const auto& a : keep) {
+        used += attribute_record_length(a);
+    }
+    const u32 name_bytes = static_cast<u32>(name.size() * 2);
+    const u32 root_hdr = static_cast<u32>(align_up(0x18 + name_bytes, 8));
+    const u32 alloc_hdr = static_cast<u32>(align_up(0x40 + name_bytes, 8)) + 32;
+    const u32 bitmap_attr = static_cast<u32>(align_up(0x18 + name_bytes, 8)) + 16;
+    if (used + root_hdr + 0x30 > rs) {
+        return failf(Errc::no_space, "record {} has no space for an index root", number);
+    }
+    IndexBuildParams p;
+    p.header = header;
+    p.vcn_per_block = bs >= cs ? bs / cs : bs / 512;
+    p.max_root_value_size = rs - used - root_hdr;
+    auto built = build_index(p, sorted);
+    if (built && built->large) {
+        const u32 room = rs - used - root_hdr;
+        p.max_root_value_size = room > alloc_hdr + bitmap_attr ? room - alloc_hdr - bitmap_attr : 0x30;
+        built = build_index(p, sorted);
+    }
+    if (!built) {
+        return std::unexpected(built.error());
+    }
+    Attribute root;
+    root.type = AttrType::index_root;
+    root.name = std::u16string(name);
+    root.value = std::move(built->root_value);
+    root.instance = inst_root ? *inst_root : take_instance(rec);
+    keep.push_back(std::move(root));
+
+    if (!built->blocks.empty()) {
+        const u64 bytes = built->blocks.size() * u64{bs};
+        const u64 need = div_ceil(bytes, cs);
+        RunList runs;
+        if (!old_runs.empty() && runlist_clusters(old_runs) >= need &&
+            std::ranges::none_of(old_runs, [](const Run& r) { return r.sparse(); })) {
+            runs = old_runs;
+            u64 have = 0;
+            RunList trimmed;
+            for (auto r : runs) {
+                if (have >= need) {
+                    set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+                    continue;
+                }
+                const u64 take = std::min(r.length, need - have);
+                if (take < r.length) {
+                    set_cluster_bits(static_cast<u64>(r.lcn) + take, r.length - take, false);
+                }
+                r.length = take;
+                have += take;
+                trimmed.push_back(r);
+            }
+            runs = std::move(trimmed);
+        } else {
+            for (const auto& r : old_runs) {
+                if (!r.sparse()) {
+                    set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+                }
+            }
+            auto fresh = allocate_clusters(need);
+            if (!fresh) {
+                return std::unexpected(fresh.error());
+            }
+            runs = std::move(*fresh);
+        }
+        for (std::size_t i = 0; i < built->blocks.size(); ++i) {
+            if (auto s = write_stream(runs, i * u64{bs}, built->blocks[i]); !s) {
+                return s;
+            }
+        }
+        Attribute alloc;
+        alloc.type = AttrType::index_allocation;
+        alloc.name = std::u16string(name);
+        alloc.resident = false;
+        alloc.runs = runs;
+        alloc.lowest_vcn = 0;
+        alloc.highest_vcn = need - 1;
+        alloc.allocated_size = need * cs;
+        alloc.data_size = bytes;
+        alloc.initialized_size = bytes;
+        alloc.instance = inst_alloc ? *inst_alloc : take_instance(rec);
+        keep.push_back(std::move(alloc));
+
+        Attribute bm;
+        bm.type = AttrType::bitmap;
+        bm.name = std::u16string(name);
+        bm.value.assign(align_up(div_ceil(built->blocks.size(), 8), 8), std::byte{0});
+        for (std::size_t i = 0; i < built->blocks.size(); ++i) {
+            bm.value[i / 8] |= static_cast<std::byte>(1U << (i % 8));
+        }
+        bm.instance = inst_bitmap ? *inst_bitmap : take_instance(rec);
+        keep.push_back(std::move(bm));
+    } else {
+        for (const auto& r : old_runs) {
+            if (!r.sparse()) {
+                set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+            }
+        }
+    }
+    sort_attributes(keep);
+    rec.attrs = std::move(keep);
+    if (name == u"$I30") {
+        rec.flags |= record_flags::directory;
+    }
+    return store(rec);
+}
+
+Result<NewFile> VolumeWriter::create_file(const NewFileSpec& spec) {
+    auto ref = allocate_record();
+    if (!ref) {
+        return std::unexpected(ref.error());
+    }
+    const u64 now = spec.timestamp != 0 ? spec.timestamp : filetime_now();
+    const u32 cs = vol_->cluster_size();
+    MftRecord rec;
+    rec.number = ref->record();
+    rec.sequence = ref->sequence();
+    rec.flags = record_flags::in_use | (spec.directory ? record_flags::directory : 0);
+    rec.link_count = spec.name_space == FileNameSpace::dos ? 0 : 1;
+
+    StandardInformation si;
+    si.creation_time = si.modification_time = si.mft_modification_time = si.access_time = now;
+    si.file_attributes = spec.file_attributes | (spec.sparse ? file_attr::sparse : 0);
+    si.security_id = spec.security_id;
+    Attribute sia;
+    sia.type = AttrType::standard_information;
+    sia.value = si.serialize();
+    sia.instance = take_instance(rec);
+    rec.attrs.push_back(std::move(sia));
+
+    FileNameAttr fn;
+    fn.parent = spec.parent;
+    fn.creation_time = fn.modification_time = fn.mft_modification_time = fn.access_time = now;
+    fn.name = spec.name;
+    fn.name_space = spec.name_space;
+    fn.file_attributes = si.file_attributes | (spec.directory ? file_attr::dup_file_name_index_present : 0);
+
+    Attribute data;
+    data.type = AttrType::data;
+    if (!spec.directory) {
+        const u64 size = spec.data.size();
+        if (spec.sparse) {
+            const u64 clusters = std::max<u64>(1, div_ceil(size, cs));
+            data.resident = false;
+            data.flags = attr_flags::sparse;
+            data.runs = {Run{0, -1, clusters}};
+            data.highest_vcn = clusters - 1;
+            data.allocated_size = clusters * cs;
+            data.data_size = size;
+            data.initialized_size = size;
+            data.compressed_size = 0;
+            data.compression_unit = 4;
+        } else if (size <= 512) {
+            data.value = spec.data;
+        } else {
+            const u64 clusters = div_ceil(size, cs);
+            auto runs = allocate_clusters(clusters);
+            if (!runs) {
+                return std::unexpected(runs.error());
+            }
+            Bytes padded = spec.data;
+            padded.resize(clusters * cs);
+            if (auto s = write_stream(*runs, 0, padded); !s) {
+                return std::unexpected(s.error());
+            }
+            data.resident = false;
+            data.runs = std::move(*runs);
+            data.highest_vcn = clusters - 1;
+            data.allocated_size = clusters * cs;
+            data.data_size = size;
+            data.initialized_size = size;
+        }
+        fn.data_size = size;
+        fn.allocated_size = data.resident ? align_up(size, 8) : data.allocated_size;
+    }
+    Attribute fna;
+    fna.type = AttrType::file_name;
+    fna.value = fn.serialize();
+    fna.resident_flags = 1; // indexed
+    fna.instance = take_instance(rec);
+    NewFile out{*ref, fna.value};
+    rec.attrs.push_back(std::move(fna));
+    if (!spec.directory) {
+        data.instance = take_instance(rec);
+        rec.attrs.push_back(std::move(data));
+    }
+    if (auto s = store(rec); !s) {
+        return std::unexpected(s.error());
+    }
+    if (spec.directory) {
+        IndexRootHeader h;
+        h.block_size = vol_->boot().index_block_size;
+        h.clusters_per_block = static_cast<u8>(h.block_size >= cs ? h.block_size / cs : h.block_size / 512);
+        if (auto s = rebuild_index(rec.number, u"$I30", h, {}); !s) {
+            return std::unexpected(s.error());
+        }
+    }
+    return out;
+}
+
+Status VolumeWriter::flush() {
+    if (mft_bitmap_dirty_) {
+        auto mft = load(sysfile::mft);
+        if (!mft) {
+            return std::unexpected(mft.error());
+        }
+        auto view = vol_->attribute(*mft, AttrType::bitmap);
+        if (!view) {
+            return std::unexpected(view.error());
+        }
+        if (view->first.resident) {
+            auto* a = mft->find(AttrType::bitmap);
+            a->value = mft_bitmap_;
+            if (auto s = store(*mft); !s) {
+                return s;
+            }
+        } else if (auto s = write_stream(view->runs, 0, mft_bitmap_); !s) {
+            return s;
+        }
+        mft_bitmap_dirty_ = false;
+    }
+    if (cluster_bitmap_dirty_) {
+        auto bm = load(sysfile::bitmap);
+        if (!bm) {
+            return std::unexpected(bm.error());
+        }
+        auto view = vol_->attribute(*bm, AttrType::data);
+        if (!view) {
+            return std::unexpected(view.error());
+        }
+        if (view->first.resident) {
+            bm->find(AttrType::data)->value = cluster_bitmap_;
+            if (auto s = store(*bm); !s) {
+                return s;
+            }
+        } else if (auto s = write_stream(view->runs, 0, cluster_bitmap_); !s) {
+            return s;
+        }
+        cluster_bitmap_dirty_ = false;
+    }
+    return dev_.flush();
+}
+
+} // namespace ntfs

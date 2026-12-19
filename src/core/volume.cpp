@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#include "ntfs/volume.hpp"
+
+#include "ntfs/fixup.hpp"
+
+#include <algorithm>
+
+namespace ntfs {
+
+Result<BootSectors> read_boot_sectors(Device& dev) {
+    BootSectors b;
+    auto p = dev.read_bytes(0, BootSector::size);
+    if (!p) {
+        return std::unexpected(p.error());
+    }
+    b.primary = std::move(*p);
+    // The backup is in the last sector of the volume. Use the position from the primary if it is
+    // valid. If not, use the last sector of the device.
+    u64 sector = dev.sector_size();
+    u64 off = dev.size() >= sector ? dev.size() - sector : 0;
+    if (auto bs = parse_boot_sector(b.primary); bs) {
+        sector = bs->bytes_per_sector;
+        off = bs->total_sectors * bs->bytes_per_sector;
+        if (off + BootSector::size > dev.size()) {
+            off = dev.size() - sector;
+        }
+    }
+    b.backup_offset = off;
+    if (auto q = dev.read_bytes(off, BootSector::size); q) {
+        b.backup = std::move(*q);
+    }
+    return b;
+}
+
+Result<std::unique_ptr<Volume>> Volume::open(Device& dev, VolumeOpenOptions opts) {
+    std::unique_ptr<Volume> v(new Volume(dev));
+    auto sectors = read_boot_sectors(dev);
+    if (!sectors) {
+        return std::unexpected(sectors.error());
+    }
+    std::vector<BootProblem> problems;
+    auto primary = parse_boot_sector(sectors->primary, &problems);
+    auto backup = sectors->backup.empty() ? Result<BootSector>(fail(Errc::corrupt, "no backup boot sector"))
+                                          : parse_boot_sector(sectors->backup);
+    // A primary for a volume larger than the device is probably wrong. A backup that fits is better.
+    const bool primary_fits = primary && primary->volume_size() <= dev.size();
+    const bool backup_fits = backup && backup->volume_size() <= dev.size();
+    if (primary && !primary_fits && backup_fits) {
+        v->open_findings_.push_back(make_finding(
+            Code::boot_primary_invalid, std::nullopt,
+            std::format("the boot sector describes {} bytes but the device has only {}; using the backup boot sector",
+                        primary->volume_size(), dev.size())));
+        primary = fail(Errc::corrupt, "the primary boot sector describes a volume larger than the device");
+    }
+    if (opts.prefer_backup_boot && backup) {
+        v->boot_ = *backup;
+        v->used_backup_boot_ = true;
+    } else if (primary) {
+        v->boot_ = *primary;
+    } else if (backup) {
+        v->boot_ = *backup;
+        v->used_backup_boot_ = true;
+    } else {
+        return failf(Errc::corrupt, "no valid NTFS boot sector: {}", primary.error().message);
+    }
+    if (v->boot_.volume_size() > dev.size()) {
+        v->open_findings_.push_back(
+            make_finding(Code::volume_too_small, std::nullopt,
+                         std::format("the boot sector describes {} bytes but the device has only {}",
+                                     v->boot_.volume_size(), dev.size())));
+    }
+    if (auto s = v->bootstrap_mft(); !s) {
+        return std::unexpected(s.error());
+    }
+    if (auto s = v->load_upcase(); !s) {
+        return std::unexpected(s.error());
+    }
+    return v;
+}
+
+std::optional<u64> Volume::record_offset(u64 number) const noexcept {
+    const u64 byte = number * boot_.mft_record_size;
+    const u64 cs = boot_.cluster_size;
+    const u64 vcn = byte / cs;
+    auto lcn = runlist_lookup(mft_runs_, vcn);
+    if (!lcn || *lcn < 0) {
+        return std::nullopt;
+    }
+    // When a cluster is smaller than a record, a record uses more than one cluster. The offset is
+    // correct only when these clusters are contiguous, so check the last byte too.
+    const u64 last_vcn = (byte + boot_.mft_record_size - 1) / cs;
+    if (last_vcn != vcn) {
+        auto lcn2 = runlist_lookup(mft_runs_, last_vcn);
+        if (!lcn2 || *lcn2 != *lcn + static_cast<i64>(last_vcn - vcn)) {
+            return std::nullopt;
+        }
+    }
+    return static_cast<u64>(*lcn) * cs + byte % cs;
+}
+
+Result<Bytes> Volume::read_record_raw(u64 number) {
+    if (number >= mft_records_ && !mft_runs_.empty()) {
+        return failf(Errc::out_of_range, "record {} is beyond the end of $MFT ({} records)", number, mft_records_);
+    }
+    if (auto off = record_offset(number); off) {
+        return dev_.read_bytes(*off, boot_.mft_record_size);
+    }
+    // The clusters of the record are not contiguous. Read through the runlist.
+    return read_runs(mft_runs_, number * boot_.mft_record_size, boot_.mft_record_size);
+}
+
+Result<RecordParse> Volume::read_record(u64 number) {
+    auto raw = read_record_raw(number);
+    if (!raw) {
+        return std::unexpected(raw.error());
+    }
+    if (auto s = apply_fixups(*raw); !s) {
+        return std::unexpected(s.error());
+    }
+    return parse_record(*raw, number, cluster_count());
+}
+
+Result<Bytes> Volume::read_runs(std::span<const Run> runs, u64 off, std::size_t len) {
+    Bytes out(len);
+    const u64 cs = boot_.cluster_size;
+    std::size_t done = 0;
+    while (done < len) {
+        const u64 pos = off + done;
+        const u64 vcn = pos / cs;
+        const u64 in_cluster = pos % cs;
+        const Run* run = nullptr;
+        for (const auto& r : runs) {
+            if (vcn >= r.vcn && vcn - r.vcn < r.length) {
+                run = &r;
+                break;
+            }
+        }
+        if (run == nullptr || run->sparse()) {
+            // Fill with zeros to the next cluster boundary, or to the next run.
+            const std::size_t n = std::min<std::size_t>(len - done, static_cast<std::size_t>(cs - in_cluster));
+            done += n;
+            continue;
+        }
+        const u64 run_bytes_left = (run->vcn + run->length - vcn) * cs - in_cluster;
+        const std::size_t n = static_cast<std::size_t>(std::min<u64>(len - done, run_bytes_left));
+        const u64 dev_off = (static_cast<u64>(run->lcn) + (vcn - run->vcn)) * cs + in_cluster;
+        if (auto s = dev_.read(dev_off, std::span(out).subspan(done, n)); !s) {
+            return std::unexpected(s.error());
+        }
+        done += n;
+    }
+    return out;
+}
+
+Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type, std::u16string_view name) {
+    AttrView view;
+    std::vector<Attribute> extents;
+    for (const auto& a : base.attrs) {
+        if (a.type == type && a.name == name) {
+            extents.push_back(a);
+        }
+    }
+    if (const auto* al = base.find(AttrType::attribute_list); al != nullptr && type != AttrType::attribute_list) {
+        Bytes list;
+        if (al->resident) {
+            list = al->value;
+        } else {
+            auto l = read_runs(al->runs, 0, static_cast<std::size_t>(std::min<u64>(al->data_size, 16ULL << 20)));
+            if (!l) {
+                return std::unexpected(l.error());
+            }
+            list = std::move(*l);
+        }
+        auto entries = parse_attribute_list(list);
+        if (!entries) {
+            return std::unexpected(entries.error());
+        }
+        for (const auto& e : *entries) {
+            if (e.type != type || e.name != name || e.ref.record() == base.number) {
+                continue;
+            }
+            auto rec = read_record(e.ref.record());
+            if (!rec) {
+                return failf(Errc::corrupt, "extension record {} of record {} is unreadable: {}", e.ref.record(),
+                             base.number, rec.error().message);
+            }
+            if (rec->record.base.record() != base.number) {
+                return failf(Errc::corrupt, "extension record {} does not belong to record {}", e.ref.record(),
+                             base.number);
+            }
+            bool found = false;
+            for (auto& a : rec->record.attrs) {
+                if (a.type == type && a.name == name && a.instance == e.instance) {
+                    extents.push_back(std::move(a));
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return failf(Errc::corrupt, "extension record {} does not hold the listed {} attribute", e.ref.record(),
+                             attr_type_name(type));
+            }
+            view.extent_records.push_back(e.ref.record());
+        }
+    }
+    if (extents.empty()) {
+        return failf(Errc::corrupt, "record {} has no {} attribute", base.number, attr_type_name(type));
+    }
+    std::ranges::sort(extents, {}, &Attribute::lowest_vcn);
+    view.first = extents.front();
+    if (!view.first.resident) {
+        for (const auto& e : extents) {
+            if (e.resident) {
+                return fail(Errc::corrupt, "attribute mixes resident and non-resident extents");
+            }
+            view.runs.insert(view.runs.end(), e.runs.begin(), e.runs.end());
+        }
+        for (std::size_t i = 1; i < extents.size(); ++i) {
+            if (extents[i].lowest_vcn != extents[i - 1].highest_vcn + 1) {
+                return failf(Errc::corrupt, "{} extents of record {} are not contiguous", attr_type_name(type),
+                             base.number);
+            }
+        }
+    }
+    return view;
+}
+
+Result<Bytes> Volume::read_attribute(const MftRecord& base, AttrType type, std::u16string_view name, u64 max_size) {
+    auto view = attribute(base, type, name);
+    if (!view) {
+        return std::unexpected(view.error());
+    }
+    if (view->first.resident) {
+        return view->first.value;
+    }
+    if (view->first.data_size > max_size) {
+        return failf(Errc::unsupported, "{} attribute of record {} is too large to load ({} bytes)",
+                     attr_type_name(type), base.number, view->first.data_size);
+    }
+    auto data = read_runs(view->runs, 0, static_cast<std::size_t>(view->first.data_size));
+    if (!data) {
+        return data;
+    }
+    // Bytes after the initialized size read as zero.
+    if (view->first.initialized_size < view->first.data_size) {
+        std::fill(data->begin() + static_cast<std::ptrdiff_t>(view->first.initialized_size), data->end(), std::byte{0});
+    }
+    return data;
+}
+
+Status Volume::bootstrap_mft() {
+    const u64 rs = boot_.mft_record_size;
+    auto load = [&](u64 lcn) -> Result<RecordParse> {
+        auto raw = dev_.read_bytes(lcn * boot_.cluster_size, static_cast<std::size_t>(rs));
+        if (!raw) {
+            return std::unexpected(raw.error());
+        }
+        if (auto s = apply_fixups(*raw); !s) {
+            return std::unexpected(s.error());
+        }
+        return parse_record(*raw, 0, cluster_count());
+    };
+    auto rec = load(boot_.mft_lcn);
+    const Attribute* data = nullptr;
+    if (rec && rec->record.in_use()) {
+        data = rec->record.find(AttrType::data);
+    }
+    if (data == nullptr || data->resident || data->runs.empty()) {
+        const std::string why = rec ? "it has no usable $DATA attribute" : rec.error().message;
+        auto mirror = load(boot_.mftmirr_lcn);
+        const Attribute* mdata = mirror && mirror->record.in_use() ? mirror->record.find(AttrType::data) : nullptr;
+        if (mdata == nullptr || mdata->resident || mdata->runs.empty()) {
+            return failf(Errc::corrupt, "cannot read $MFT: record 0 is unusable ({}) and so is its mirror copy", why);
+        }
+        open_findings_.push_back(make_finding(Code::mft_system_record_bad, 0,
+                                              std::format("$MFT record 0 is unusable ({}); using $MFTMirr", why)));
+        used_mirror_ = true;
+        rec = std::move(mirror);
+        data = rec->record.find(AttrType::data);
+    }
+    mft_data_ = *data;
+    mft_runs_ = data->runs;
+    // A fragmented $MFT can have an $ATTRIBUTE_LIST. Follow it.
+    if (rec->record.find(AttrType::attribute_list) != nullptr) {
+        auto view = attribute(rec->record, AttrType::data);
+        if (!view) {
+            return failf(Errc::corrupt, "cannot assemble $MFT runs from its attribute list: {}", view.error().message);
+        }
+        mft_runs_ = view->runs;
+        mft_data_ = view->first;
+    }
+    mft_records_ = limit_mft_records();
+    if (mft_records_ < sysfile::first_user) {
+        return failf(Errc::corrupt, "$MFT holds only {} records", mft_records_);
+    }
+    return {};
+}
+
+// The record count comes from the $DATA size, and damage can make that size very large. Use only
+// the records that the runs map and that fit in the volume. Then a bad size cannot use all memory.
+u64 Volume::limit_mft_records() {
+    const u64 rs = boot_.mft_record_size;
+    const u64 mapped = mft_runs_.empty() ? 0 : (mft_runs_.back().vcn + mft_runs_.back().length) * boot_.cluster_size;
+    const u64 limit = std::min(mapped, boot_.volume_size());
+    if (mft_data_.data_size > limit) {
+        open_findings_.push_back(make_finding(
+            Code::mft_system_record_bad, 0,
+            std::format("the $MFT size ({} bytes) is larger than the clusters it uses ({} bytes); using {} records",
+                        mft_data_.data_size, limit, limit / rs)));
+        return limit / rs;
+    }
+    return mft_data_.data_size / rs;
+}
+
+Status Volume::load_upcase() {
+    auto rec = read_record(sysfile::upcase);
+    if (rec && rec->record.in_use()) {
+        if (auto data = read_attribute(rec->record, AttrType::data); data) {
+            if (auto u = Upcase::from_bytes(*data); u) {
+                upcase_ = std::move(*u);
+                upcase_ok_ = true;
+                if (auto issues = upcase_.validate(); !issues.empty()) {
+                    open_findings_.push_back(make_finding(Code::upcase_invalid, sysfile::upcase, issues.front()));
+                }
+                return {};
+            }
+        }
+    }
+    open_findings_.push_back(make_finding(Code::upcase_invalid, sysfile::upcase,
+                                          "$UpCase cannot be read; a built-in table is used for name checks"));
+    upcase_ = Upcase::build_default();
+    return {};
+}
+
+} // namespace ntfs

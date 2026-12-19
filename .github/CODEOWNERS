@@ -1,0 +1,4 @@
+# Every change needs a review from a code owner (the ruleset turns this on).
+# Replace @raffclar with the owner of the repository if it is different.
+*         @raffclar
+/.github/ @raffclar

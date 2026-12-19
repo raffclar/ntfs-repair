@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#pragma once
+
+#include "ntfs/attrs.hpp"
+#include "ntfs/boot.hpp"
+#include "ntfs/device.hpp"
+#include "ntfs/record.hpp"
+#include "ntfs/upcase.hpp"
+
+#include <memory>
+
+namespace ntfs {
+
+struct VolumeOpenOptions {
+    bool prefer_backup_boot = false;
+};
+
+// Read access to an NTFS volume. Several threads can call all methods at the same time.
+class Volume {
+public:
+    static Result<std::unique_ptr<Volume>> open(Device& dev, VolumeOpenOptions opts = {});
+
+    [[nodiscard]] Device& device() noexcept { return dev_; }
+    [[nodiscard]] const BootSector& boot() const noexcept { return boot_; }
+    [[nodiscard]] u32 cluster_size() const noexcept { return boot_.cluster_size; }
+    [[nodiscard]] u32 record_size() const noexcept { return boot_.mft_record_size; }
+    [[nodiscard]] u64 cluster_count() const noexcept { return boot_.total_clusters(); }
+    [[nodiscard]] u64 mft_record_count() const noexcept { return mft_records_; }
+    [[nodiscard]] const RunList& mft_runs() const noexcept { return mft_runs_; }
+    [[nodiscard]] const Attribute& mft_data() const noexcept { return mft_data_; }
+    [[nodiscard]] const Upcase& upcase() const noexcept { return upcase_; }
+    [[nodiscard]] bool upcase_from_volume() const noexcept { return upcase_ok_; }
+    [[nodiscard]] bool used_backup_boot() const noexcept { return used_backup_boot_; }
+    [[nodiscard]] bool used_mft_mirror() const noexcept { return used_mirror_; }
+    // The problems that open() found. The checker reports them in stage 0.
+    [[nodiscard]] const std::vector<Finding>& open_findings() const noexcept { return open_findings_; }
+
+    // Gives the byte offset of an MFT record on the device, or nullopt when no run maps the record.
+    [[nodiscard]] std::optional<u64> record_offset(u64 number) const noexcept;
+    [[nodiscard]] Result<Bytes> read_record_raw(u64 number);
+    [[nodiscard]] Result<RecordParse> read_record(u64 number);
+
+    // Reads len bytes at byte offset off of the stream that runs describes. Sparse runs, and VCNs
+    // that no run maps, read as zeros.
+    [[nodiscard]] Result<Bytes> read_runs(std::span<const Run> runs, u64 off, std::size_t len);
+
+    // All the parts of an attribute. It follows $ATTRIBUTE_LIST into the extension records.
+    struct AttrView {
+        Attribute first; // the part with lowest_vcn 0, which holds the sizes
+        RunList runs;    // the runs of all the parts
+        std::vector<u64> extent_records;
+    };
+    [[nodiscard]] Result<AttrView> attribute(const MftRecord& base, AttrType type, std::u16string_view name = {});
+    // Reads all of an attribute value (resident or not), up to max_size bytes.
+    [[nodiscard]] Result<Bytes> read_attribute(const MftRecord& base, AttrType type, std::u16string_view name = {},
+                                               u64 max_size = 256ULL << 20);
+
+    // Takes a new $DATA attribute for the $MFT after the writer made the $MFT larger.
+    void set_mft_data(const Attribute& data) {
+        mft_data_ = data;
+        mft_runs_ = data.runs;
+        mft_records_ = limit_mft_records();
+    }
+
+private:
+    explicit Volume(Device& dev) : dev_(dev) {}
+    Status bootstrap_mft();
+    Status load_upcase();
+    [[nodiscard]] u64 limit_mft_records();
+
+    Device& dev_;
+    BootSector boot_;
+    Attribute mft_data_;
+    RunList mft_runs_;
+    u64 mft_records_ = 0;
+    Upcase upcase_;
+    bool upcase_ok_ = false;
+    bool used_backup_boot_ = false;
+    bool used_mirror_ = false;
+    std::vector<Finding> open_findings_;
+};
+
+// Reads the boot sector at offset 0, and the backup boot sector at the end of the volume.
+struct BootSectors {
+    Bytes primary;
+    Bytes backup;
+    u64 backup_offset = 0;
+};
+[[nodiscard]] Result<BootSectors> read_boot_sectors(Device& dev);
+
+} // namespace ntfs

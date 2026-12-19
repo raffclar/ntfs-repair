@@ -1,0 +1,12 @@
+/build/
+/out/
+/compile_commands.json
+/.cache/
+/vcpkg_installed/
+*.undo
+crash-*
+leak-*
+timeout-*
+.vs/
+.vscode/
+.idea/

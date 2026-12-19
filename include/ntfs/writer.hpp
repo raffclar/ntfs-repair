@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#pragma once
+
+#include "ntfs/index.hpp"
+#include "ntfs/volume.hpp"
+
+namespace ntfs {
+
+struct NewFile {
+    FileRef ref;
+    Bytes file_name; // the $FILE_NAME value, which is the key in the parent index
+};
+
+struct NewFileSpec {
+    FileRef parent;
+    std::u16string name;
+    FileNameSpace name_space = FileNameSpace::win32_and_dos;
+    bool directory = false;
+    u32 file_attributes = file_attr::archive;
+    u32 security_id = 0;
+    u64 timestamp = 0; // a FILETIME; 0 is the current time
+    Bytes data;
+    bool sparse = false; // $DATA is one sparse run of data.size() bytes
+};
+
+// Changes an NTFS volume. All writes go to the device of open(). The repair opens the writer on
+// an OverlayDevice, so nothing goes to the disk too early. The two bitmaps stay in memory until
+// flush().
+class VolumeWriter {
+public:
+    static Result<std::unique_ptr<VolumeWriter>> open(Device& dev);
+
+    [[nodiscard]] Volume& volume() noexcept { return *vol_; }
+    [[nodiscard]] const Upcase& upcase() const noexcept { return vol_->upcase(); }
+
+    [[nodiscard]] Result<MftRecord> load(u64 number);
+    Status store(const MftRecord& rec);
+    Status write_raw_record(u64 number, ByteSpan raw);
+    Status free_record(u64 number);
+    [[nodiscard]] Result<FileRef> allocate_record();
+    // Adds at least add_records free records to the end of the $MFT.
+    Status grow_mft(u64 add_records);
+
+    [[nodiscard]] bool mft_bit(u64 number) const noexcept;
+    void set_mft_bit(u64 number, bool used);
+    [[nodiscard]] bool cluster_bit(u64 lcn) const noexcept;
+    void set_cluster_bits(u64 lcn, u64 len, bool used);
+    void replace_cluster_bitmap(const std::vector<u64>& words);
+    // Sets the clusters that the writer must never use, for example clusters that the checker saw in use.
+    void reserve_clusters(const std::vector<u64>& words) { reserved_ = words; }
+    [[nodiscard]] Result<RunList> allocate_clusters(u64 count);
+
+    Status write_stream(std::span<const Run> runs, u64 offset, ByteSpan data);
+
+    // Replaces the index name in record number with a new B-tree of the sorted entries.
+    Status rebuild_index(u64 number, std::u16string_view name, const IndexRootHeader& header,
+                         std::span<const IndexEntry> sorted);
+
+    [[nodiscard]] Result<NewFile> create_file(const NewFileSpec& spec);
+
+    Status flush();
+
+private:
+    explicit VolumeWriter(Device& dev) : dev_(dev) {}
+    Status load_bitmaps();
+
+    Device& dev_;
+    std::unique_ptr<Volume> vol_;
+    Bytes mft_bitmap_;
+    Bytes cluster_bitmap_;
+    RunList mftmirr_runs_;
+    u64 mirror_records_ = 0;
+    std::vector<u64> reserved_;
+    u64 next_cluster_hint_ = 0;
+    bool mft_bitmap_dirty_ = false;
+    bool cluster_bitmap_dirty_ = false;
+};
+
+} // namespace ntfs

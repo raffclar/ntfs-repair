@@ -1,0 +1,815 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 raffclar
+#include "ntfs/repair.hpp"
+
+#include "ntfs/fixup.hpp"
+#include "ntfs/security.hpp"
+
+#include <algorithm>
+#include <map>
+
+namespace ntfs {
+
+namespace {
+
+bool needs_repair(const CheckResult& r) {
+    return std::ranges::any_of(r.findings, [](const Finding& f) { return f.repairable; }) || r.model.mft_bitmap_wrong ||
+           r.model.cluster_bitmap_wrong;
+}
+
+u64 repairable_count(const CheckResult& r) {
+    return static_cast<u64>(std::ranges::count_if(r.findings, [](const Finding& f) { return f.repairable; }));
+}
+
+class Repairer {
+public:
+    Repairer(Device& dev, const RepairOptions& opts, RepairResult& out) : dev_(dev), opts_(opts), out_(out) {}
+
+    Status pass(const CheckResult& state) {
+        const auto& m = state.model;
+        if (auto s = fix_boot(m); !s) {
+            return s;
+        }
+        auto w = VolumeWriter::open(dev_);
+        if (!w) {
+            return std::unexpected(w.error());
+        }
+        writer_ = std::move(*w);
+        writer_->reserve_clusters(m.computed_bitmap);
+        files_ = m.files;
+
+        if (m.mftmirr_wrong) {
+            if (auto s = fix_mirror(); !s) {
+                return s;
+            }
+        }
+        for (u64 n : m.records_to_free) {
+            if (auto s = writer_->free_record(n); !s) {
+                return s;
+            }
+            files_[n] = FileInfo{};
+            log(std::format("Deleted corrupt file record segment {}.", n));
+        }
+        for (u64 n : m.records_to_rewrite) {
+            if (m.records_to_free.contains(n)) {
+                continue;
+            }
+            if (auto s = rewrite_record(n, state); !s) {
+                log(std::format("Could not rewrite file record segment {}: {}", n, s.error().message));
+            }
+        }
+        for (u64 n : m.records_cross_linked) {
+            if (m.records_to_free.contains(n)) {
+                continue;
+            }
+            if (auto s = unshare_clusters(n, m); !s) {
+                log(std::format("Could not separate the cross-linked clusters of file {}: {}", n, s.error().message));
+            }
+        }
+        for (u64 n : m.records_bad_security_id) {
+            if (auto s = fix_security_id(n, m.default_security_id); !s) {
+                log(std::format("Could not fix the security id of file {}: {}", n, s.error().message));
+            }
+        }
+        if (!m.orphans_to_lost_found.empty()) {
+            if (auto s = recover_orphans(m.orphans_to_lost_found); !s) {
+                log(std::format("Could not recover orphans: {}", s.error().message));
+            }
+        }
+        std::set<u64> dirs = m.dirs_to_rebuild;
+        dirs.insert(extra_dirs_.begin(), extra_dirs_.end());
+        if (!dirs.empty()) {
+            if (auto s = rebuild_directories(dirs); !s) {
+                return s;
+            }
+        }
+        if (m.security_indexes_wrong) {
+            if (auto s = rebuild_security(); !s) {
+                log(std::format("Could not rebuild the security indexes: {}", s.error().message));
+            }
+        }
+        if (auto s = writer_->flush(); !s) {
+            return s;
+        }
+        writer_.reset();
+        return {};
+    }
+
+    // Correct the bitmaps last. They must show the volume after all the other changes.
+    Status fix_bitmaps(const CheckResult& state) {
+        const auto& m = state.model;
+        if (!m.mft_bitmap_wrong && !m.cluster_bitmap_wrong) {
+            return {};
+        }
+        auto w = VolumeWriter::open(dev_);
+        if (!w) {
+            return std::unexpected(w.error());
+        }
+        if (m.cluster_bitmap_wrong) {
+            (*w)->replace_cluster_bitmap(m.computed_bitmap);
+            log("Corrected the volume bitmap ($Bitmap).");
+        }
+        if (m.mft_bitmap_wrong) {
+            for (u64 n = 0; n < m.files.size(); ++n) {
+                if (n < 16) {
+                    (*w)->set_mft_bit(n, true);
+                } else if (n >= sysfile::first_normal || m.files[n].usable()) {
+                    (*w)->set_mft_bit(n, m.files[n].usable());
+                }
+            }
+            log("Corrected the $MFT bitmap.");
+        }
+        return (*w)->flush();
+    }
+
+    Status set_dirty(bool dirty) {
+        auto w = VolumeWriter::open(dev_);
+        if (!w) {
+            return std::unexpected(w.error());
+        }
+        auto rec = (*w)->load(sysfile::volume);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        auto* vi = rec->find(AttrType::volume_information);
+        if (vi == nullptr) {
+            return fail(Errc::corrupt, "$Volume has no $VOLUME_INFORMATION");
+        }
+        auto info = VolumeInformation::parse(vi->value);
+        if (!info) {
+            return std::unexpected(info.error());
+        }
+        const u16 before = info->flags;
+        info->flags = dirty ? static_cast<u16>(info->flags | volume_flags::dirty)
+                            : static_cast<u16>(info->flags & ~volume_flags::dirty);
+        if (info->flags == before) {
+            return {};
+        }
+        vi->value = info->serialize();
+        log(dirty ? "Marked the volume dirty, so that Windows checks it at the next start."
+                  : "Cleared the dirty flag of the volume.");
+        return (*w)->store(*rec);
+    }
+
+private:
+    void log(std::string s) {
+        if (opts_.on_action) {
+            opts_.on_action(s);
+        }
+        out_.actions.push_back(std::move(s));
+    }
+
+    Status fix_boot(const VolumeModel& m) {
+        if (!m.boot_primary_wrong && !m.boot_backup_wrong) {
+            return {};
+        }
+        auto sectors = read_boot_sectors(dev_);
+        if (!sectors) {
+            return std::unexpected(sectors.error());
+        }
+        if (m.boot_primary_wrong) {
+            log("Restored the primary boot sector from the backup boot sector.");
+            return dev_.write(0, sectors->backup);
+        }
+        auto bs = parse_boot_sector(sectors->primary);
+        if (!bs) {
+            return std::unexpected(bs.error());
+        }
+        const u64 off = bs->total_sectors * bs->bytes_per_sector;
+        if (off + BootSector::size > dev_.size()) {
+            log("The backup boot sector lies past the end of the device; it was not written.");
+            return {};
+        }
+        log("Replaced the backup boot sector with a copy of the primary boot sector.");
+        return dev_.write(off, sectors->primary);
+    }
+
+public:
+    Status reset_logfile() {
+        auto vol = Volume::open(dev_);
+        if (!vol) {
+            return std::unexpected(vol.error());
+        }
+        auto rec = (*vol)->read_record(sysfile::logfile);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        const auto* d = rec->record.find(AttrType::data);
+        if (d == nullptr || d->resident) {
+            return fail(Errc::corrupt, "$LogFile has no non-resident $DATA");
+        }
+        const u64 cs = (*vol)->cluster_size();
+        const Bytes chunk(cs, std::byte{0xFF});
+        for (const auto& r : d->runs) {
+            for (u64 c = 0; !r.sparse() && c < r.length; ++c) {
+                if (auto s = dev_.write((static_cast<u64>(r.lcn) + c) * cs, chunk); !s) {
+                    return s;
+                }
+            }
+        }
+        log("Discarded the transactions in $LogFile that Windows did not apply (--discard-log).");
+        return {};
+    }
+
+private:
+    Status fix_mirror() {
+        auto& vol = writer_->volume();
+        auto rec = vol.read_record(sysfile::mftmirr);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        const auto* d = rec->record.find(AttrType::data);
+        if (d == nullptr || d->resident) {
+            return fail(Errc::corrupt, "$MFTMirr has no non-resident $DATA");
+        }
+        const u32 rs = vol.record_size();
+        const u64 count = d->data_size / rs;
+        for (u64 i = 0; i < count; ++i) {
+            if (vol.used_mft_mirror()) {
+                auto raw = vol.read_runs(d->runs, i * rs, rs);
+                if (!raw) {
+                    return std::unexpected(raw.error());
+                }
+                auto off = vol.record_offset(i);
+                if (!off) {
+                    return fail(Errc::corrupt, "cannot locate $MFT record for the mirror copy");
+                }
+                if (auto s = dev_.write(*off, *raw); !s) {
+                    return s;
+                }
+            } else {
+                auto raw = vol.read_record_raw(i);
+                if (!raw) {
+                    return std::unexpected(raw.error());
+                }
+                if (auto s = writer_->write_stream(d->runs, i * rs, *raw); !s) {
+                    return s;
+                }
+            }
+        }
+        log(vol.used_mft_mirror() ? "Restored the first $MFT records from $MFTMirr."
+                                  : "Copied the first $MFT records to $MFTMirr.");
+        return {};
+    }
+
+    Status rewrite_record(u64 n, const CheckResult& state) {
+        auto raw = writer_->volume().read_record_raw(n);
+        if (!raw) {
+            return std::unexpected(raw.error());
+        }
+        if (auto s = apply_fixups(*raw); !s) {
+            return s;
+        }
+        auto parsed = parse_record(*raw, n, writer_->volume().cluster_count());
+        if (!parsed) {
+            return std::unexpected(parsed.error());
+        }
+        auto rec = std::move(parsed->record);
+        std::set<u32> bad_offsets;
+        for (const auto& f : parsed->findings) {
+            switch (f.code) {
+            case Code::attr_runlist_invalid:
+            case Code::attr_runlist_out_of_volume:
+            case Code::attr_sizes_invalid:
+            case Code::attr_unknown_type: bad_offsets.insert(static_cast<u32>(f.arg0)); break;
+            default: break;
+            }
+        }
+        std::vector<Attribute> keep;
+        for (auto& a : rec.attrs) {
+            bool drop = bad_offsets.contains(a.offset_in_record);
+            if (!drop && a.type == AttrType::standard_information) {
+                drop = !a.resident || !StandardInformation::parse(a.value);
+            }
+            if (!drop && a.type == AttrType::file_name) {
+                drop = !a.resident || !FileNameAttr::parse(a.value);
+            }
+            if (drop) {
+                log(std::format("Deleting corrupt attribute record ({:#x}, \"{}\") from file record segment {}.",
+                                static_cast<u32>(a.type), to_utf8(a.name), n));
+                continue;
+            }
+            keep.push_back(std::move(a));
+        }
+        if (!rec.attrs_complete) {
+            log(std::format("Deleted the corrupt end of the attribute list in file record segment {}.", n));
+        }
+        std::ranges::stable_sort(keep, [](const Attribute& a, const Attribute& b) {
+            return a.type != b.type ? a.type < b.type : a.name < b.name;
+        });
+        // Give each attribute a different instance tag below next_instance.
+        std::set<u16> used;
+        bool renumber = false;
+        for (const auto& a : keep) {
+            renumber = renumber || !used.insert(a.instance).second;
+        }
+        u16 next = 0;
+        if (renumber) {
+            for (auto& a : keep) {
+                a.instance = next++;
+            }
+            log(std::format("Cleaning up instance tags for file {:#x}.", n));
+        } else {
+            for (const auto& a : keep) {
+                next = std::max<u16>(next, static_cast<u16>(a.instance + 1));
+            }
+        }
+        if (rec.next_instance < next) {
+            log(std::format("Corrected the next instance tag of file {:#x}.", n));
+        }
+        rec.next_instance = std::max(rec.next_instance, next);
+        rec.attrs = std::move(keep);
+
+        if (std::ranges::none_of(rec.attrs,
+                                 [](const Attribute& a) { return a.type == AttrType::standard_information; }) &&
+            rec.is_base()) {
+            StandardInformation si;
+            si.creation_time = si.modification_time = si.mft_modification_time = si.access_time = filetime_now();
+            si.file_attributes = rec.is_directory() ? file_attr::directory : file_attr::archive;
+            si.security_id = state.model.default_security_id;
+            Attribute a;
+            a.type = AttrType::standard_information;
+            a.value = si.serialize();
+            a.instance = rec.next_instance++;
+            rec.attrs.insert(rec.attrs.begin(), std::move(a));
+            log(std::format("Inserted a new $STANDARD_INFORMATION attribute in file {:#x}.", n));
+        }
+        const bool has_root = rec.find(AttrType::index_root, u"$I30") != nullptr;
+        if (has_root && !rec.is_directory()) {
+            rec.flags |= record_flags::directory;
+            log(std::format("Marked file {:#x} as a directory (it has a $I30 index).", n));
+        } else if (!has_root && rec.is_directory()) {
+            rec.flags &= static_cast<u16>(~record_flags::directory);
+            log(std::format("Cleared the directory flag of file {:#x} (it has no $I30 index).", n));
+        }
+        u16 links = 0;
+        for (const auto& a : rec.attrs) {
+            if (a.type == AttrType::file_name) {
+                if (auto f = FileNameAttr::parse(a.value); f && f->name_space != FileNameSpace::dos) {
+                    ++links;
+                }
+            }
+        }
+        if (rec.is_base() && links > 0 && rec.link_count != links) {
+            log(std::format("Corrected the link count of file {:#x} from {} to {}.", n, rec.link_count, links));
+            rec.link_count = links;
+        }
+        if (rec.has_stored_number && rec.stored_number != static_cast<u32>(n)) {
+            log(std::format("Corrected the record number stored in file record segment {}.", n));
+        }
+        if (auto s = writer_->store(rec); !s) {
+            return s;
+        }
+        refresh(n, rec);
+        return {};
+    }
+
+    // The writer can grow the $MFT, so a new record can be past the end of files_.
+    FileInfo& file_info(u64 n) {
+        if (n >= files_.size()) {
+            files_.resize(n + 1);
+        }
+        return files_[n];
+    }
+
+    void refresh(u64 n, const MftRecord& rec) {
+        auto& f = file_info(n);
+        f.names.clear();
+        f.sequence = rec.sequence;
+        f.flags = rec.flags;
+        f.has_i30_root = rec.find(AttrType::index_root, u"$I30") != nullptr;
+        for (const auto& a : rec.attrs) {
+            if (a.type == AttrType::file_name) {
+                if (auto fn = FileNameAttr::parse(a.value); fn) {
+                    f.names.push_back({fn->parent, fn->name_space, fn->name, a.value, n});
+                }
+            }
+        }
+    }
+
+    // Gives record n its own copy of every run that shares a cluster with another record. The
+    // other record keeps the clusters, and both files keep the same data.
+    Status unshare_clusters(u64 n, const VolumeModel& m) {
+        const u64 clusters = writer_->volume().cluster_count();
+        std::vector<u64> others(div_ceil(clusters, 64), 0);
+        for (u64 k = 0; k < m.files.size(); ++k) {
+            if (k == n || !m.files[k].usable() || m.records_to_free.contains(k)) {
+                continue;
+            }
+            for (const auto& e : m.files[k].extents) {
+                for (u64 c = e.lcn; c < e.lcn + e.length && c < clusters; ++c) {
+                    others[c / 64] |= u64{1} << (c % 64);
+                }
+            }
+        }
+        auto shared = [&](const Run& r) {
+            for (u64 c = static_cast<u64>(r.lcn); c < static_cast<u64>(r.lcn) + r.length && c < clusters; ++c) {
+                if ((others[c / 64] >> (c % 64)) & 1U) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto rec = writer_->load(n);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        const u64 cs = writer_->volume().cluster_size();
+        u64 moved = 0;
+        for (auto& a : rec->attrs) {
+            if (a.resident) {
+                continue;
+            }
+            RunList out;
+            for (const auto& r : a.runs) {
+                if (r.sparse() || !shared(r)) {
+                    out.push_back(r);
+                    continue;
+                }
+                auto fresh = writer_->allocate_clusters(r.length);
+                if (!fresh) {
+                    return std::unexpected(fresh.error());
+                }
+                u64 done = 0;
+                for (auto piece : *fresh) {
+                    for (u64 i = 0; i < piece.length; ++i) {
+                        auto data =
+                            writer_->volume().device().read_bytes((static_cast<u64>(r.lcn) + done + i) * cs, cs);
+                        if (!data) {
+                            return std::unexpected(data.error());
+                        }
+                        if (auto s = writer_->volume().device().write((static_cast<u64>(piece.lcn) + i) * cs, *data);
+                            !s) {
+                            return s;
+                        }
+                    }
+                    piece.vcn = r.vcn + done;
+                    done += piece.length;
+                    out.push_back(piece);
+                }
+                moved += r.length;
+            }
+            runlist_normalize(out);
+            a.runs = std::move(out);
+        }
+        if (moved == 0) {
+            return {};
+        }
+        if (auto s = writer_->store(*rec); !s) {
+            return s;
+        }
+        auto& f = file_info(n);
+        f.extents.clear();
+        for (const auto& a : rec->attrs) {
+            for (const auto& r : a.runs) {
+                if (!a.resident && !r.sparse()) {
+                    f.extents.push_back({static_cast<u64>(r.lcn), r.length, ExtentKind::data});
+                }
+            }
+        }
+        log(std::format("Cross-linked file {}: copied {} clusters to a new place.", n, moved));
+        return {};
+    }
+
+    Status fix_security_id(u64 n, u32 id) {
+        auto rec = writer_->load(n);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        auto* a = rec->find(AttrType::standard_information);
+        if (a == nullptr) {
+            return {};
+        }
+        auto si = StandardInformation::parse(a->value);
+        if (!si || !si->extended) {
+            return {};
+        }
+        log(std::format("Replacing invalid security id {} with default security id {} for file {}.", si->security_id,
+                        id, n));
+        si->security_id = id;
+        a->value = si->serialize();
+        return writer_->store(*rec);
+    }
+
+    Result<FileRef> lost_and_found() {
+        const auto& upcase = writer_->upcase();
+        for (u64 n = 0; n < files_.size(); ++n) {
+            const auto& f = files_[n];
+            if (!f.usable() || !f.has_i30_root) {
+                continue;
+            }
+            for (const auto& nl : f.names) {
+                if (nl.parent.record() == sysfile::root && upcase.names_equal_ignore_case(nl.name, u"found.000")) {
+                    return FileRef(n, f.sequence);
+                }
+            }
+        }
+        NewFileSpec spec;
+        spec.parent = FileRef(sysfile::root, files_[sysfile::root].sequence);
+        spec.name = u"found.000";
+        spec.directory = true;
+        spec.file_attributes = file_attr::directory | file_attr::hidden | file_attr::system;
+        spec.security_id = files_[sysfile::root].security_id;
+        auto created = writer_->create_file(spec);
+        if (!created) {
+            return std::unexpected(created.error());
+        }
+        auto rec = writer_->load(created->ref.record());
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        file_info(created->ref.record()).state = RecordState::in_use;
+        refresh(created->ref.record(), *rec);
+        extra_dirs_.insert(sysfile::root);
+        log("Created the folder found.000 in the root directory for lost files.");
+        return created->ref;
+    }
+
+    Status recover_orphans(const std::set<u64>& orphans) {
+        auto found = lost_and_found();
+        if (!found) {
+            return std::unexpected(found.error());
+        }
+        std::set<std::u16string> taken;
+        for (u64 n : orphans) {
+            if (n >= files_.size() || !files_[n].usable() || n == found->record()) {
+                continue;
+            }
+            auto rec = writer_->load(n);
+            if (!rec) {
+                continue;
+            }
+            bool changed = false;
+            bool any_name = false;
+            for (auto& a : rec->attrs) {
+                if (a.type != AttrType::file_name) {
+                    continue;
+                }
+                auto fn = FileNameAttr::parse(a.value);
+                if (!fn) {
+                    continue;
+                }
+                any_name = true;
+                const u64 p = fn->parent.record();
+                const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
+                                       files_[p].sequence == fn->parent.sequence();
+                if (parent_ok) {
+                    continue;
+                }
+                fn->parent = *found;
+                std::u16string name = fn->name;
+                while (!taken.insert(name).second) {
+                    name = fn->name + from_utf8(std::format(".{}", n));
+                }
+                fn->name = name;
+                a.value = fn->serialize();
+                changed = true;
+                log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
+                                found->record()));
+            }
+            if (!any_name) {
+                FileNameAttr fn;
+                fn.parent = *found;
+                fn.name = from_utf8(std::format("FILE{:04}.CHK", n));
+                fn.name_space = FileNameSpace::win32_and_dos;
+                fn.file_attributes = rec->is_directory() ? file_attr::dup_file_name_index_present : 0;
+                Attribute a;
+                a.type = AttrType::file_name;
+                a.value = fn.serialize();
+                a.resident_flags = 1;
+                a.instance = rec->next_instance++;
+                rec->attrs.push_back(std::move(a));
+                std::ranges::stable_sort(rec->attrs, [](const Attribute& x, const Attribute& y) {
+                    return x.type != y.type ? x.type < y.type : x.name < y.name;
+                });
+                rec->link_count = 1;
+                changed = true;
+                log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(fn.name), n,
+                                found->record()));
+            }
+            if (changed) {
+                if (auto s = writer_->store(*rec); !s) {
+                    log(std::format("Could not recover file {}: {}", n, s.error().message));
+                    continue;
+                }
+                refresh(n, *rec);
+            }
+        }
+        extra_dirs_.insert(found->record());
+        return {};
+    }
+
+    Status rebuild_directories(const std::set<u64>& dirs) {
+        std::map<u64, std::vector<IndexEntry>> entries;
+        for (u64 d : dirs) {
+            entries[d];
+        }
+        for (u64 n = 0; n < files_.size(); ++n) {
+            const auto& f = files_[n];
+            if (!f.usable() || !f.is_base()) {
+                continue;
+            }
+            for (const auto& nl : f.names) {
+                const u64 p = nl.parent.record();
+                auto it = entries.find(p);
+                if (it == entries.end()) {
+                    continue;
+                }
+                if (files_[p].sequence != nl.parent.sequence()) {
+                    continue;
+                }
+                it->second.push_back(make_file_name_entry(FileRef(n, f.sequence), nl.value));
+            }
+        }
+        const Collator coll(Collation::file_name, &writer_->upcase());
+        const auto& boot = writer_->volume().boot();
+        for (auto& [d, list] : entries) {
+            if (!files_[d].usable() || !files_[d].has_i30_root) {
+                continue;
+            }
+            std::ranges::sort(list,
+                              [&](const IndexEntry& a, const IndexEntry& b) { return coll.compare(a.key, b.key) < 0; });
+            std::vector<IndexEntry> unique;
+            for (auto& e : list) {
+                if (!unique.empty() && coll.compare(unique.back().key, e.key) == 0) {
+                    log(std::format("Directory {:#x} has two entries with the same name; only the first one was kept.",
+                                    d));
+                    continue;
+                }
+                unique.push_back(std::move(e));
+            }
+            IndexRootHeader h;
+            h.block_size = boot.index_block_size;
+            h.clusters_per_block = static_cast<u8>(h.block_size >= boot.cluster_size ? h.block_size / boot.cluster_size
+                                                                                     : h.block_size / 512);
+            if (auto rec = writer_->load(d); rec) {
+                if (const auto* r = rec->find(AttrType::index_root, u"$I30"); r != nullptr && r->value.size() >= 0x10) {
+                    const u32 bs = get<u32>(r->value, 8);
+                    if (bs >= 512 && std::has_single_bit(bs)) {
+                        h.block_size = bs;
+                        h.clusters_per_block = get<u8>(r->value, 0x0C);
+                    }
+                }
+            }
+            if (auto s = writer_->rebuild_index(d, u"$I30", h, unique); !s) {
+                log(std::format("Could not rebuild index $I30 of file {:#x}: {}", d, s.error().message));
+                continue;
+            }
+            log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
+        }
+        return {};
+    }
+
+    Status rebuild_security() {
+        auto& vol = writer_->volume();
+        auto rec = writer_->load(sysfile::secure);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        auto view = vol.attribute(*rec, AttrType::data, u"$SDS");
+        if (!view) {
+            return std::unexpected(view.error());
+        }
+        auto sds = vol.read_attribute(*rec, AttrType::data, u"$SDS", 1ULL << 30);
+        if (!sds) {
+            return std::unexpected(sds.error());
+        }
+        auto scan = scan_sds(*sds);
+        std::vector<SdsEntry> good;
+        for (auto& e : scan.entries) {
+            if (!validate_security_descriptor(e.descriptor)) {
+                continue;
+            }
+            const u32 h = security_hash(e.descriptor);
+            if (h != e.hash) {
+                e.hash = h;
+                const auto hdr = sds_header_bytes(e);
+                if (auto s = writer_->write_stream(view->runs, e.offset, hdr); !s) {
+                    return s;
+                }
+                if (e.offset + sds_block_size + hdr.size() <= view->first.data_size) {
+                    if (auto s = writer_->write_stream(view->runs, e.offset + sds_block_size, hdr); !s) {
+                        return s;
+                    }
+                }
+                log(std::format("Corrected the hash of security descriptor {}.", e.security_id));
+            }
+            good.push_back(std::move(e));
+        }
+        IndexRootHeader h;
+        h.indexed_type = 0;
+        h.block_size = vol.boot().index_block_size;
+        h.clusters_per_block = static_cast<u8>(h.block_size >= vol.cluster_size() ? h.block_size / vol.cluster_size()
+                                                                                  : h.block_size / 512);
+        std::vector<IndexEntry> sii;
+        std::vector<IndexEntry> sdh;
+        for (const auto& e : good) {
+            Bytes k1(4);
+            put<u32>(k1, 0, e.security_id);
+            sii.push_back(make_view_entry(k1, sds_header_bytes(e)));
+            Bytes k2(8);
+            put<u32>(k2, 0, e.hash);
+            put<u32>(k2, 4, e.security_id);
+            sdh.push_back(make_view_entry(k2, sds_header_bytes(e)));
+        }
+        const Collator c1(Collation::ntofs_ulong, nullptr);
+        const Collator c2(Collation::ntofs_security_hash, nullptr);
+        std::ranges::sort(sii, [&](const IndexEntry& a, const IndexEntry& b) { return c1.compare(a.key, b.key) < 0; });
+        std::ranges::sort(sdh, [&](const IndexEntry& a, const IndexEntry& b) { return c2.compare(a.key, b.key) < 0; });
+        h.collation = Collation::ntofs_ulong;
+        if (auto s = writer_->rebuild_index(sysfile::secure, u"$SII", h, sii); !s) {
+            return s;
+        }
+        h.collation = Collation::ntofs_security_hash;
+        if (auto s = writer_->rebuild_index(sysfile::secure, u"$SDH", h, sdh); !s) {
+            return s;
+        }
+        log(std::format("Rebuilt the $SII and $SDH indexes of $Secure ({} descriptors).", good.size()));
+        return {};
+    }
+
+    Device& dev_;
+    const RepairOptions& opts_;
+    RepairResult& out_;
+    std::unique_ptr<VolumeWriter> writer_;
+    std::vector<FileInfo> files_;
+    std::set<u64> extra_dirs_;
+};
+
+} // namespace
+
+Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
+    if (!dev.writable()) {
+        return fail(Errc::permission, "the device is not writable");
+    }
+    RepairResult out;
+    auto first = check_volume(dev, opts.check);
+    if (!first) {
+        return std::unexpected(first.error());
+    }
+    out.before = std::move(*first);
+    if (!out.before.completed) {
+        return fail(Errc::unsupported, "the check could not complete, so a repair is not safe");
+    }
+    if (out.before.count(Code::logfile_unclean) > 0 && !opts.discard_log) {
+        return fail(Errc::unsupported,
+                    "$LogFile holds transactions that Windows did not apply. Mount the volume once in Windows to apply "
+                    "them, or use --discard-log to throw them away");
+    }
+    Repairer r(dev, opts, out);
+    CheckResult state = out.before;
+    if (state.count(Code::logfile_unclean) > 0) {
+        if (auto s = r.reset_logfile(); !s) {
+            return std::unexpected(s.error());
+        }
+        auto fresh = check_volume(dev, opts.check);
+        if (!fresh) {
+            return std::unexpected(fresh.error());
+        }
+        state = std::move(*fresh);
+    }
+    u64 last = ~0ULL;
+    for (unsigned pass = 0; pass < opts.max_passes && needs_repair(state); ++pass) {
+        const u64 now = repairable_count(state);
+        if (pass > 0 && now >= last && !state.model.mft_bitmap_wrong && !state.model.cluster_bitmap_wrong) {
+            break; // no progress
+        }
+        last = now;
+        ++out.passes;
+        if (auto s = r.pass(state); !s) {
+            return std::unexpected(s.error());
+        }
+        auto mid = check_volume(dev, opts.check);
+        if (!mid) {
+            return std::unexpected(mid.error());
+        }
+        if (auto s = r.fix_bitmaps(*mid); !s) {
+            return std::unexpected(s.error());
+        }
+        auto again = check_volume(dev, opts.check);
+        if (!again) {
+            return std::unexpected(again.error());
+        }
+        state = std::move(*again);
+    }
+    out.clean = state.completed && state.count_at_least(Severity::minor) == 0;
+    const bool was_dirty = (out.before.volume.flags & volume_flags::dirty) != 0;
+    if (out.clean && was_dirty) {
+        if (auto s = r.set_dirty(false); !s) {
+            return std::unexpected(s.error());
+        }
+    } else if (!out.clean && out.passes > 0) {
+        if (auto s = r.set_dirty(true); !s) {
+            return std::unexpected(s.error());
+        }
+    }
+    auto final_check = check_volume(dev, opts.check);
+    if (!final_check) {
+        return std::unexpected(final_check.error());
+    }
+    out.after = std::move(*final_check);
+    out.clean = out.after.completed && out.after.count_at_least(Severity::minor) == 0;
+    return out;
+}
+
+} // namespace ntfs
