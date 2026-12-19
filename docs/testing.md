@@ -54,7 +54,7 @@ build/fuzz/tests/ntfs-fixture fuzz-seeds corpus
 build/fuzz/fuzz/fuzz_volume -max_total_time=600 -jobs=8 -workers=8 corpus/fuzz_volume
 ```
 
-It copies each input that fails into `fuzz/regressions/<target>/`. The name of the file will state what was found.
+libFuzzer writes each input that fails to the current folder (`crash-*`, `leak-*`, `timeout-*`). Copy it into `fuzz/regressions/<target>/` and give it a name that states what it found. Then each build replays it (`ctest -L fuzz`).
 
 ## Oracles
 

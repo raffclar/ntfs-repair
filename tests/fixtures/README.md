@@ -2,7 +2,7 @@
 
 These files are small, real NTFS volumes.
 
-Our the tests check them, repair them and compare the result with what `manifest.json` says.
+The tests check them, repair them and compare the result with what `manifest.json` says.
 
 ## What is in this folder
 
