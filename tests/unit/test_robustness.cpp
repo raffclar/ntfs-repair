@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 raffclar
 // Random damage must never crash the checker or the repair. The repair must never make a volume
-// worse. The sanitizer and Valgrind builds also run this test.
+// worse. The sanitizer build also runs this test. Valgrind does not run it, because it is [slow].
 #include "support.hpp"
 
 #include "ntfs/repair.hpp"
@@ -52,6 +52,8 @@ TEST_CASE("random damage never crashes and the repair never makes things worse",
     const u64 mft_bytes = 48ULL * (*vol)->record_size();
 
     const unsigned iterations = 60;
+    unsigned repaired = 0;
+    unsigned refused = 0;
     for (unsigned seed = 1; seed <= iterations; ++seed) {
         CAPTURE(seed);
         std::mt19937_64 rng(seed);
@@ -64,9 +66,15 @@ TEST_CASE("random damage never crashes and the repair never makes things worse",
         }
         OverlayDevice ov(dev);
         auto rep = repair_volume(ov, {});
+        // A repair can refuse a volume, but it must say why, and it must not write.
         if (!rep) {
+            INFO(rep.error().message);
+            CHECK_FALSE(rep.error().message.empty());
+            CHECK(dev.data() == img);
+            ++refused;
             continue;
         }
+        ++repaired;
         CHECK(dev.data() == img);
         auto after = check_volume(ov);
         REQUIRE(after.has_value());
@@ -76,6 +84,11 @@ TEST_CASE("random damage never crashes and the repair never makes things worse",
             CHECK(after->count_at_least(Severity::minor) == 0);
         }
     }
+    // Most damage is in records that the repair can free or rebuild. If most repairs fail, the
+    // test checks almost nothing.
+    INFO(std::format("{} repaired, {} refused", repaired, refused));
+    CHECK(repaired >= iterations / 2);
+    WARN(std::format("{} repaired, {} refused", repaired, refused));
 }
 
 TEST_CASE("truncated images are rejected without a crash", "[robustness]") {
