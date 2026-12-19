@@ -2196,3 +2196,36 @@ TEST_CASE("a directory that shares clusters gets new clusters when its index is 
     CHECK(walk.findings.empty());
     CHECK(walk.entries.size() >= 200);
 }
+
+TEST_CASE("a sequence number of 0 in an attribute list entry is not checked", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    const u64 ext = move_to_extension(*dev, big->record(), AttrType::data);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(big->record());
+        REQUIRE(base.has_value());
+        auto* al = base->find(AttrType::attribute_list);
+        REQUIRE(al != nullptr);
+        auto list = parse_attribute_list(al->value);
+        REQUIRE(list.has_value());
+        for (auto& e : *list) {
+            if (e.ref.record() == ext) {
+                e.ref = FileRef(ext, 0);
+            }
+        }
+        al->value = serialize_attribute_list(*list);
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    CHECK((*vol)->attribute(rec->record, AttrType::data).has_value());
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::attr_list_entry_dangling) == 0);
+}

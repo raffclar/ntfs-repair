@@ -303,7 +303,10 @@ Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type,
             // number in the list. A base record has the base reference 0, which also is the
             // number of $MFT, so a base record must never pass as an extension of $MFT.
             const auto& x = rec->record;
-            if (x.is_base() || !x.in_use() || x.base.record() != base.number || x.sequence != e.ref.sequence()) {
+            // ntfs-3g and the Linux driver read a sequence number of 0 in a list entry as "do not
+            // check".
+            if (x.is_base() || !x.in_use() || x.base.record() != base.number ||
+                (e.ref.sequence() != 0 && x.sequence != e.ref.sequence())) {
                 return failf(Errc::corrupt, "record {} is not an extension record of record {}", e.ref.record(),
                              base.number);
             }

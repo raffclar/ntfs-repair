@@ -703,7 +703,8 @@ private:
                     continue;
                 }
                 const bool listed = std::ranges::find(f.extensions, t) != f.extensions.end();
-                if (!listed || files[t].sequence != e.ref.sequence()) {
+                // A sequence number of 0 in a list entry means "do not check" (ntfs-3g, Linux).
+                if (!listed || (e.ref.sequence() != 0 && files[t].sequence != e.ref.sequence())) {
                     add(Code::attr_list_entry_dangling, n,
                         std::format("$ATTRIBUTE_LIST of record {} points to record {} for a {} attribute, but that "
                                     "record is not a valid extension of it",
