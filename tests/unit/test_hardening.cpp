@@ -738,6 +738,101 @@ TEST_CASE("a primary boot sector with a size between $MFTMirr and the real size 
     CHECK(Bytes(dev->data().begin() + at, dev->data().begin() + at + 512) == user);
 }
 
+TEST_CASE("a size error in a split attribute keeps the size of all pieces", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    u64 size = 0;
+    {
+        // Split $DATA: the base record keeps the first k clusters, an extension record the rest.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(ref->record());
+        REQUIRE(base.has_value());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        const u64 k = 10;
+        REQUIRE(all.length > k);
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        MftRecord ext;
+        ext.number = er->record();
+        ext.sequence = er->sequence();
+        ext.flags = record_flags::in_use;
+        ext.base = base->ref();
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        tail.instance = ext.next_instance++;
+        ext.attrs.push_back(tail);
+        d->runs = {Run{0, all.lcn, k}};
+        d->highest_vcn = k - 1;
+        size = d->data_size;
+        // The damage: one bit flip makes the initialized size larger than the data size.
+        d->initialized_size = d->data_size + 4096;
+        std::vector<AttrListEntry> list;
+        for (const auto& a : base->attrs) {
+            list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
+        }
+        list.push_back({AttrType::data, 0, k, ext.ref(), tail.instance, {}});
+        std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+            return a.type != b.type ? a.type < b.type : a.lowest_vcn < b.lowest_vcn;
+        });
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = serialize_attribute_list(list);
+        al.instance = base->next_instance++;
+        base->attrs.push_back(al);
+        std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(ext).has_value());
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE(before->count(Code::attr_sizes_invalid) > 0);
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    for (const auto& a : rep->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK_FALSE(rep->data_loss.any());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(ref->record());
+    REQUIRE(rec.has_value());
+    const auto* d = rec->record.find(AttrType::data);
+    REQUIRE(d != nullptr);
+    CHECK(d->data_size == size);
+    CHECK(d->initialized_size <= d->data_size);
+}
+
+TEST_CASE("a data size past the end of the runs is counted as data loss", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/other.bin");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        auto rec = (*w)->load(ref->record());
+        auto* d = rec->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE_FALSE(d->resident);
+        d->data_size = d->allocated_size + 8192;
+        d->initialized_size = d->data_size;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    REQUIRE(rep.has_value());
+    CHECK(rep->data_loss.sizes_cut == 1);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);

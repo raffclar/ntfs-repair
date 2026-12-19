@@ -290,11 +290,15 @@ private:
         }
         const u64 clusters = writer_->volume().cluster_count();
         const u64 cs = writer_->volume().cluster_size();
+        // Count the loss here, and add it to the result only when the store succeeds.
+        DataLoss loss;
+        // Read the list before the loop below moves the attributes out of rec.
+        const auto pieces = later_pieces(rec);
         std::vector<Attribute> keep;
         for (auto& a : rec.attrs) {
             bool drop = bad_offsets.contains(a.offset_in_record);
             if (!drop && size_offsets.contains(a.offset_in_record) && !a.resident) {
-                drop = !fix_attribute_header(a, n, clusters, cs);
+                drop = !fix_attribute_header(pieces, a, n, clusters, cs, loss);
             }
             if (!drop && a.type == AttrType::standard_information) {
                 drop = !a.resident || !StandardInformation::parse(a.value);
@@ -305,13 +309,13 @@ private:
             if (drop) {
                 log(std::format("Deleting corrupt attribute record ({:#x}, \"{}\") from file record segment {}.",
                                 static_cast<u32>(a.type), to_utf8(a.name), n));
-                ++out_.data_loss.attributes_deleted;
+                ++loss.attributes_deleted;
                 continue;
             }
             keep.push_back(std::move(a));
         }
         if (!rec.attrs_complete) {
-            ++out_.data_loss.attribute_tails_cut;
+            ++loss.attribute_tails_cut;
             log(std::format("Deleted the corrupt end of the attribute list in file record segment {}.", n));
         }
         std::ranges::stable_sort(keep, [](const Attribute& a, const Attribute& b) {
@@ -403,14 +407,44 @@ private:
         if (auto s = writer_->store(rec); !s) {
             return s;
         }
+        out_.data_loss += loss;
         refresh(n, rec);
         return {};
+    }
+
+    // The attributes that have a later piece (lowest_vcn > 0) in the attribute list of rec.
+    // When the list cannot be read, unknown is true: then each attribute can have more pieces.
+    struct LaterPieces {
+        bool unknown = false;
+        std::set<std::pair<AttrType, std::u16string>> attrs;
+        [[nodiscard]] bool has(const Attribute& a) const { return unknown || attrs.contains({a.type, a.name}); }
+    };
+    LaterPieces later_pieces(const MftRecord& rec) {
+        LaterPieces p;
+        const auto* al = rec.find(AttrType::attribute_list);
+        if (al == nullptr) {
+            return p;
+        }
+        auto bytes = al->resident ? Result<Bytes>(al->value)
+                                  : writer_->volume().read_attribute(rec, AttrType::attribute_list, u"");
+        auto list =
+            bytes ? parse_attribute_list(*bytes) : Result<std::vector<AttrListEntry>>(std::unexpected(bytes.error()));
+        if (!list) {
+            p.unknown = true;
+            return p;
+        }
+        for (const auto& e : *list) {
+            if (e.lowest_vcn > 0) {
+                p.attrs.insert({e.type, e.name});
+            }
+        }
+        return p;
     }
 
     // Corrects the header of a non-resident attribute, as chkdsk does, instead of deleting it.
     // A run outside the volume becomes a sparse run: those clusters are lost, the rest stays.
     // Gives false when the runs cannot be used at all.
-    bool fix_attribute_header(Attribute& a, u64 n, u64 clusters, u64 cs) {
+    bool fix_attribute_header(const LaterPieces& pieces, Attribute& a, u64 n, u64 clusters, u64 cs, DataLoss& loss) {
         if (a.lowest_vcn != 0) {
             return false;
         }
@@ -420,22 +454,37 @@ private:
                 (r.lcn < 0 || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn))) {
                 lost += r.length;
                 r.lcn = -1;
+                ++loss.ranges_zeroed;
             }
         }
         if (lost > 0) {
             log(std::format("Replaced {} clusters outside the volume with a sparse range in file {}.", lost, n));
-            ++out_.data_loss.ranges_zeroed;
         }
         const u64 vcns = runlist_clusters(a.runs);
-        if (vcns == 0 && a.data_size > 0) {
+        if ((vcns == 0 && a.data_size > 0) || vcns > std::numeric_limits<u64>::max() / cs) {
             return false;
         }
-        if (a.highest_vcn + 1 != vcns) {
+        if (vcns > 0 && a.highest_vcn + 1 != vcns) {
             a.highest_vcn = vcns - 1;
             log(std::format("Corrected the last VCN of attribute {:#x} of file {}.", static_cast<u32>(a.type), n));
         }
+        // The sizes of a first piece that goes on in other records are the sizes of all pieces.
+        // The runs of this piece cannot correct them, so only the initialized size changes.
+        if (pieces.has(a)) {
+            if (a.initialized_size > a.data_size) {
+                a.initialized_size = a.data_size;
+                log(std::format("Corrected the initialized size of attribute {:#x} of file {}.",
+                                static_cast<u32>(a.type), n));
+            }
+            return true;
+        }
         const u64 allocated = vcns * cs;
         if (a.allocated_size != allocated || a.data_size > allocated || a.initialized_size > a.data_size) {
+            if (a.data_size > allocated) {
+                ++loss.sizes_cut;
+                log(std::format("Cut attribute {:#x} of file {} from {} to {} bytes: its runs end there.",
+                                static_cast<u32>(a.type), n, a.data_size, allocated));
+            }
             a.allocated_size = allocated;
             a.data_size = std::min(a.data_size, allocated);
             a.initialized_size = std::min(a.initialized_size, a.data_size);
@@ -917,6 +966,9 @@ std::string describe(const DataLoss& loss) {
     }
     if (loss.ranges_zeroed > 0) {
         parts.push_back(std::format("replaces {} runs outside the volume with zeros", loss.ranges_zeroed));
+    }
+    if (loss.sizes_cut > 0) {
+        parts.push_back(std::format("makes {} attributes smaller than their recorded size", loss.sizes_cut));
     }
     std::string s;
     for (std::size_t i = 0; i < parts.size(); ++i) {

@@ -20,8 +20,17 @@ struct DataLoss {
     u64 attributes_deleted = 0;  // attributes that the repair cannot correct
     u64 attribute_tails_cut = 0; // records that lost the attributes after a corrupt attribute header
     u64 ranges_zeroed = 0;       // runs outside the volume that became sparse ranges
+    u64 sizes_cut = 0;           // attributes whose data size became smaller
     [[nodiscard]] bool any() const noexcept {
-        return records_freed + attributes_deleted + attribute_tails_cut + ranges_zeroed > 0;
+        return records_freed + attributes_deleted + attribute_tails_cut + ranges_zeroed + sizes_cut > 0;
+    }
+    DataLoss& operator+=(const DataLoss& o) noexcept {
+        records_freed += o.records_freed;
+        attributes_deleted += o.attributes_deleted;
+        attribute_tails_cut += o.attribute_tails_cut;
+        ranges_zeroed += o.ranges_zeroed;
+        sizes_cut += o.sizes_cut;
+        return *this;
     }
 };
 
