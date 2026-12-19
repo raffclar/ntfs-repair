@@ -5,7 +5,9 @@ function(ntfschk_set_options target)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /EHsc /sdl /guard:cf)
         target_link_options(${target} PRIVATE /guard:cf)
         # Shadow stacks (Intel CET) on x64.
-        if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+        # The target architecture of the compiler, not of the build machine: a cross build for
+        # ARM64 on an x64 machine must not get /CETCOMPAT.
+        if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
             target_link_options(${target} PRIVATE /CETCOMPAT)
         endif()
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
