@@ -1571,3 +1571,53 @@ TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     CHECK(r->clean);
     CHECK(record_bytes(*dev, sysfile::root) == root);
 }
+
+TEST_CASE("growing the $MFT writes the records after its data size", "[hardening]") {
+    auto dev = volume();
+    u64 rs = 0;
+    u64 alloc = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        auto mft = (*vol)->read_record(sysfile::mft);
+        REQUIRE(mft.has_value());
+        alloc = mft->record.find(AttrType::data)->allocated_size;
+        // Put bytes that are not a record into the last 4 records, which are not in use.
+        for (u64 n = (alloc / rs) - 4; n < alloc / rs; ++n) {
+            auto r = (*vol)->read_record(n);
+            REQUIRE(r.has_value());
+            REQUIRE_FALSE(r->record.in_use());
+            auto off = (*vol)->record_offset(n);
+            REQUIRE(off.has_value());
+            REQUIRE(dev->write(*off, Bytes(rs, std::byte{0xA5})).has_value());
+        }
+    }
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto mft = (*w)->load(sysfile::mft);
+        REQUIRE(mft.has_value());
+        auto* data = mft->find(AttrType::data);
+        data->data_size = data->initialized_size = alloc - (4 * rs);
+        REQUIRE((*w)->store(*mft).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        REQUIRE((*w)->grow_mft(64).has_value());
+    }
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto mft = (*vol)->read_record(sysfile::mft);
+    REQUIRE(mft.has_value());
+    const u64 records = mft->record.find(AttrType::data)->data_size / rs;
+    REQUIRE(records > alloc / rs);
+    for (u64 n = (alloc / rs) - 4; n < records; ++n) {
+        CAPTURE(n);
+        auto r = (*vol)->read_record(n);
+        REQUIRE(r.has_value());
+        CHECK(r->record.stored_number == n);
+    }
+}

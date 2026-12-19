@@ -196,8 +196,23 @@ Status VolumeWriter::grow_mft(u64 add_records) {
         return std::unexpected(runs.error());
     }
 
+    // The records between the initialized size and the allocated size were never written. The
+    // growth makes them part of the $MFT, so write blank records there first.
+    const u64 first_slack = div_ceil(std::min(data->initialized_size, data->data_size), rs);
+    const u64 first_new = data->allocated_size / rs;
+    if (first_slack < first_new) {
+        Bytes slack;
+        slack.reserve((first_new - first_slack) * rs);
+        for (u64 n = first_slack; n < first_new; ++n) {
+            const Bytes b = blank_record(n, static_cast<u32>(rs));
+            slack.insert(slack.end(), b.begin(), b.end());
+        }
+        if (auto s = write_stream(data->runs, first_slack * rs, slack); !s) {
+            return s;
+        }
+    }
+
     // Write the new records before the $MFT points to them. Then a reader never sees random bytes.
-    const u64 first_new = data->data_size / rs;
     Bytes blanks;
     blanks.reserve(bytes);
     for (u64 n = first_new; n < first_new + bytes / rs; ++n) {
