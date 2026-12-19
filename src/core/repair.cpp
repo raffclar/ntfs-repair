@@ -1160,7 +1160,17 @@ std::vector<std::string> new_problems(const CheckResult& before, const CheckResu
     // A problem is its code and its record. A repair that fixes a problem in one place and makes
     // the same kind of problem in another place has the same count, but a new key.
     using Key = std::pair<Code, u64>;
-    auto keys = [](const CheckResult& c) {
+    // The check keeps only some findings of each code. When it left some out (in either result),
+    // the kept ones are not the same set, so compare only the counts of that code.
+    std::set<Code> capped;
+    for (const auto* c : {&before, &after}) {
+        for (const auto& [code, n] : c->suppressed) {
+            if (n > 0) {
+                capped.insert(code);
+            }
+        }
+    }
+    auto keys = [&](const CheckResult& c) {
         std::set<Key> s;
         for (const auto& f : c.findings) {
             if (f.severity >= Severity::cleanup) {
@@ -1172,7 +1182,8 @@ std::vector<std::string> new_problems(const CheckResult& before, const CheckResu
     const auto old = keys(before);
     std::vector<std::string> out;
     for (const auto& f : after.findings) {
-        if (f.severity >= Severity::cleanup && !old.contains({f.code, f.record.value_or(~u64{0})})) {
+        if (f.severity >= Severity::cleanup && !capped.contains(f.code) &&
+            !old.contains({f.code, f.record.value_or(~u64{0})})) {
             out.push_back(std::format("new {}{}: {}", code_name(f.code),
                                       f.record ? std::format(" in record {}", *f.record) : std::string(), f.message));
         }

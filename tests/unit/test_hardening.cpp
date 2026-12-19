@@ -2059,3 +2059,22 @@ TEST_CASE("a hiberfil.sys that cannot be read counts as hibernated", "[hardening
     // Variant 2 is a file of zeros that can be read: Windows is not hibernated.
     CHECK(r->model.hibernated == (variant != 2));
 }
+
+TEST_CASE("the gate compares only counts for a code over the findings cap", "[hardening]") {
+    RepairResult r;
+    r.before.completed = r.after.completed = true;
+    // Before: 2000 findings are kept and 10 are left out. After: the repair fixed the first 10,
+    // so the 2000 that are kept now include the 10 that were left out before.
+    for (u64 n = 100; n < 2100; ++n) {
+        r.before.findings.push_back(make_finding(Code::index_entry_target_free, n, "x"));
+    }
+    r.before.suppressed[Code::index_entry_target_free] = 10;
+    for (u64 n = 110; n < 2110; ++n) {
+        r.after.findings.push_back(make_finding(Code::index_entry_target_free, n, "x"));
+    }
+    CHECK(new_problems(r.before, r.after).empty());
+    CHECK(repair_regressions(r).empty());
+    // More findings after the repair is still a regression.
+    r.after.suppressed[Code::index_entry_target_free] = 50;
+    CHECK_FALSE(repair_regressions(r).empty());
+}
