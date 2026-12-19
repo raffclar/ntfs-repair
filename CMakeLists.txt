@@ -70,6 +70,12 @@ if(NTFSCHK_BUILD_TESTS)
 endif()
 
 if(NTFSCHK_BUILD_FUZZERS)
+    if(NOT NTFSCHK_BUILD_TESTS)
+        message(FATAL_ERROR "NTFSCHK_BUILD_FUZZERS needs NTFSCHK_BUILD_TESTS: fuzz_volume uses the test support library")
+    endif()
+    # libFuzzer needs coverage of the library code, not only of the small fuzz harness files.
+    target_compile_options(ntfscore PRIVATE -fsanitize=fuzzer-no-link)
+    target_link_options(ntfscore INTERFACE -fsanitize=fuzzer-no-link)
     add_subdirectory(fuzz)
 endif()
 
