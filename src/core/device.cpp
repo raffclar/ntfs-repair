@@ -70,6 +70,10 @@ Result<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::path
             return failf(Errc::io, "cannot get size of {}: {}", path.string(), last_error_text());
         }
         dev->size_ = static_cast<u64>(len.Length.QuadPart);
+        // A volume handle cannot read past the end of the file system without this call, and the
+        // backup boot sector is in the last sector. It fails on a disk handle, which needs nothing.
+        // See https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_allow_extended_dasd_io
+        (void)DeviceIoControl(h, FSCTL_ALLOW_EXTENDED_DASD_IO, nullptr, 0, nullptr, 0, &ret, nullptr);
         DISK_GEOMETRY geo{};
         if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY, nullptr, 0, &geo, sizeof(geo), &ret, nullptr) &&
             geo.BytesPerSector >= 512) {
