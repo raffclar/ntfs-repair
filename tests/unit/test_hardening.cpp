@@ -2113,3 +2113,29 @@ TEST_CASE("a write open of an image file that another program holds with flock i
     std::filesystem::remove(path);
 }
 #endif
+
+TEST_CASE("a wrong compression unit is corrected by the repair", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(big->record());
+        REQUIRE(rec.has_value());
+        auto* d = rec->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE_FALSE(d->resident);
+        d->compression_unit = 7;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE(before->count(Code::attr_header_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->after.count(Code::attr_header_invalid) == 0);
+    CHECK(r->clean);
+}

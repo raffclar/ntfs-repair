@@ -402,6 +402,14 @@ private:
             if (!drop && a.type == AttrType::standard_information) {
                 drop = !a.resident || !StandardInformation::parse(a.value);
             }
+            // The check accepts a compression unit of 0 or 4 (16 clusters), and 4 for a compressed
+            // attribute. Write 4 for a compressed attribute and 0 for any other.
+            if (!drop && !a.resident) {
+                const bool compressed = (a.flags & attr_flags::compression_mask) != 0;
+                if ((a.compression_unit != 0 && a.compression_unit != 4) || (compressed && a.compression_unit == 0)) {
+                    a.compression_unit = compressed ? 4 : 0;
+                }
+            }
             if (!drop && a.type == AttrType::file_name) {
                 drop = !a.resident || !FileNameAttr::parse(a.value);
             }
