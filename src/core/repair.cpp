@@ -838,6 +838,7 @@ private:
                 if (!unique.empty() && coll.compare(unique.back().key, e.key) == 0) {
                     log(std::format("Directory {:#x} has two entries with the same name; only the first one was kept.",
                                     d));
+                    ++out_.data_loss.entries_dropped;
                     continue;
                 }
                 unique.push_back(std::move(e));
@@ -961,6 +962,21 @@ std::vector<std::string> repair_regressions(const RepairResult& r) {
             out.push_back(std::format("{} {} after the repair, {} before", n, code_name(code), old));
         }
     }
+    // Some codes give one finding with an amount in arg0. A larger amount is a regression too.
+    auto amount = [](const CheckResult& c, Code code) {
+        u64 sum = 0;
+        for (const auto& f : c.findings) {
+            sum += f.code == code ? f.arg0 : 0;
+        }
+        return sum;
+    };
+    for (Code code : {Code::bitmap_used_marked_free}) {
+        const u64 a = amount(r.after, code);
+        const u64 b = amount(r.before, code);
+        if (a > b) {
+            out.push_back(std::format("{} reports {} clusters after the repair, {} before", code_name(code), a, b));
+        }
+    }
     if (r.after.worst() > r.before.worst()) {
         out.push_back(std::format("the worst problem is {} after the repair, {} before", severity_name(r.after.worst()),
                                   severity_name(r.before.worst())));
@@ -982,6 +998,10 @@ std::string describe(const DataLoss& loss) {
     }
     if (loss.ranges_zeroed > 0) {
         parts.push_back(std::format("replaces {} runs outside the volume with zeros", loss.ranges_zeroed));
+    }
+    if (loss.entries_dropped > 0) {
+        parts.push_back(std::format("leaves {} directory entries with a name that is already used out of the index",
+                                    loss.entries_dropped));
     }
     if (loss.sizes_cut > 0) {
         parts.push_back(std::format("makes {} attributes smaller than their recorded size", loss.sizes_cut));

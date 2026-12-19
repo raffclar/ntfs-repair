@@ -904,6 +904,18 @@ TEST_CASE("discard-log does not write through a $LogFile run outside the volume"
     CHECK(*now == user);
 }
 
+TEST_CASE("the gate finds a bitmap problem that grows", "[hardening]") {
+    RepairResult r;
+    r.before.completed = r.after.completed = true;
+    Finding f = make_finding(Code::bitmap_used_marked_free, sysfile::bitmap, "before", 5);
+    r.before.findings.push_back(f);
+    f.arg0 = 500;
+    r.after.findings.push_back(f);
+    const auto regressions = repair_regressions(r);
+    REQUIRE(regressions.size() == 1);
+    CHECK(regressions.front().find("500") != std::string::npos);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
