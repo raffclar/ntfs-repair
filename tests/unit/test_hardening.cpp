@@ -1838,3 +1838,49 @@ TEST_CASE("a step that fails before it changes anything is skipped, and the repa
     CHECK(r->after.count(Code::link_count_mismatch) == 0);
     CHECK(r->clean);
 }
+
+TEST_CASE("a record that cannot be read keeps its directory entry and its bitmap bit", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    auto readme = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(readme.has_value());
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        // A file that the index of /docs still lists, so that the repair rebuilds the index.
+        REQUIRE((*w)->free_record(readme->record()).has_value());
+        // A wrong $MFT bitmap bit, so that the repair corrects the $MFT bitmap.
+        (*w)->set_mft_bit(readme->record(), true);
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(big->record());
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    BadClusterDevice bad(*dev, off, off + 1024);
+    OverlayDevice ov(bad);
+    RepairOptions opts;
+    auto r = repair_volume(ov, opts);
+    REQUIRE(r.has_value());
+    CHECK(r->before.count(Code::record_unreadable) == 1);
+    CHECK(r->before.count(Code::index_entry_target_free) >= 1);
+    CHECK(r->data_loss.records_freed == 0);
+    CHECK(r->data_loss.entries_dropped == 0);
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Rebuilt index"); }));
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto docs_ref = test::find_path(*dev, "/docs");
+    REQUIRE(docs_ref.has_value());
+    auto docs = (*vol)->read_record(docs_ref->record());
+    REQUIRE(docs.has_value());
+    auto walk = walk_index(**vol, docs->record, u"$I30");
+    CHECK(
+        std::ranges::any_of(walk.entries, [&](const IndexEntry& e) { return e.file_ref().record() == big->record(); }));
+    CHECK_FALSE(std::ranges::any_of(walk.entries,
+                                    [&](const IndexEntry& e) { return e.file_ref().record() == readme->record(); }));
+    auto w = VolumeWriter::open(ov);
+    REQUIRE(w.has_value());
+    CHECK((*w)->mft_bit(big->record()));
+    CHECK_FALSE((*w)->mft_bit(readme->record()));
+}

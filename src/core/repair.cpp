@@ -135,7 +135,7 @@ public:
         std::set<u64> dirs = m.dirs_to_rebuild;
         dirs.insert(extra_dirs_.begin(), extra_dirs_.end());
         if (!dirs.empty()) {
-            if (auto s = rebuild_directories(dirs); !s) {
+            if (auto s = rebuild_directories(dirs, m.entries_to_keep); !s) {
                 return s;
             }
         }
@@ -169,6 +169,8 @@ public:
             for (u64 n = 0; n < m.files.size(); ++n) {
                 if (n < 16) {
                     (*w)->set_mft_bit(n, true);
+                } else if (m.files[n].state == RecordState::unreadable) {
+                    continue; // keep the bit of a record that cannot be read
                 } else if (n >= sysfile::first_normal || m.files[n].usable()) {
                     (*w)->set_mft_bit(n, m.files[n].usable());
                 }
@@ -994,10 +996,14 @@ private:
         return {};
     }
 
-    Status rebuild_directories(const std::set<u64>& dirs) {
+    Status rebuild_directories(const std::set<u64>& dirs, const std::map<u64, std::vector<IndexEntry>>& keep) {
         std::map<u64, std::vector<IndexEntry>> entries;
         for (u64 d : dirs) {
-            entries[d];
+            auto& list = entries[d];
+            // The entries of records that cannot be read stay. Their names are not known.
+            if (auto k = keep.find(d); k != keep.end()) {
+                list = k->second;
+            }
         }
         for (u64 n = 0; n < files_.size(); ++n) {
             const auto& f = files_[n];

@@ -426,7 +426,7 @@ private:
                             // A read error is not damage in the record: the repair must not free
                             // it. A system record that cannot be read stops a mount.
                             const u64 n = first + i;
-                            files[n].state = RecordState::corrupt;
+                            files[n].state = RecordState::unreadable;
                             local.push_back(make_finding(
                                 n < sysfile::first_user ? Code::mft_system_record_bad : Code::record_unreadable, n,
                                 std::format("cannot read the record: {}", one.error().message)));
@@ -638,6 +638,10 @@ private:
                 continue;
             }
             const u64 b = f.base.record();
+            // The base record cannot be read, so it can list this extension. Keep the extension.
+            if (b < nrec_ && files[b].state == RecordState::unreadable) {
+                continue;
+            }
             // When the parse of the base record stopped early, the attribute list can be in the
             // part that was not read. Keep the extension: it can hold the only copy of the data.
             const bool ok = b < nrec_ && files[b].usable() && files[b].is_base() &&
@@ -811,7 +815,8 @@ private:
         }
         for (u64 n = 0; n < nrec_; ++n) {
             const auto& f = files[n];
-            if (f.state == RecordState::corrupt || (f.usable() && !f.attrs_complete)) {
+            if (f.state == RecordState::corrupt || f.state == RecordState::unreadable ||
+                (f.usable() && !f.attrs_complete)) {
                 res_.model.cluster_owners_unknown = true;
             }
             if (!owner_ok(n)) {
@@ -1074,6 +1079,7 @@ private:
             entries_total += walk.entries.size();
             std::unordered_set<std::u16string> seen;
             std::unordered_set<std::u16string> seen_upper;
+            std::vector<IndexEntry> kept;
             const Upcase& up = vol_->upcase();
             for (const auto& e : walk.entries) {
                 const FileRef ref = e.file_ref();
@@ -1097,6 +1103,11 @@ private:
                     bad(Code::index_entry_invalid,
                         std::format("index entry {} in index $I30 of file {} says its parent is {}", nm, d,
                                     key->parent.record()));
+                    continue;
+                }
+                if (t < nrec_ && files[t].state == RecordState::unreadable) {
+                    // The record cannot be read, so its names are not known. Keep the entry.
+                    kept.push_back(e);
                     continue;
                 }
                 if (t >= nrec_ || files[t].state != RecordState::in_use) {
@@ -1158,6 +1169,9 @@ private:
             for (auto& [t, in] : ok) {
                 children[d].push_back(t);
                 indexed[t].push_back(std::move(in));
+            }
+            if (!kept.empty()) {
+                res_.model.entries_to_keep[d] = std::move(kept);
             }
             if (rebuild) {
                 res_.model.dirs_to_rebuild.insert(d);

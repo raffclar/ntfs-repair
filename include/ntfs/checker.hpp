@@ -37,7 +37,9 @@ struct Extent {
     ExtentKind kind = ExtentKind::data;
 };
 
-enum class RecordState : u8 { unused, in_use, corrupt };
+// unreadable: the $MFT bitmap marks the record used, but a read error stops the check from reading
+// it. Its contents are not known, so the repair keeps it, its directory entries and its bitmap bit.
+enum class RecordState : u8 { unused, in_use, corrupt, unreadable };
 
 struct FileInfo {
     RecordState state = RecordState::unused;
@@ -102,6 +104,9 @@ struct VolumeModel {
     // checker cannot see. Then the bitmap repair only adds bits and never removes them.
     bool cluster_owners_unknown = false;
     bool hibernated = false; // hiberfil.sys says that Windows is hibernated (Fast Startup)
+    // For each directory, its index entries that point to an unreadable record. A rebuild of the
+    // index keeps them.
+    std::map<u64, std::vector<IndexEntry>> entries_to_keep;
     std::set<u64> records_bad_security_id;
     std::set<u32> security_ids;
     u32 default_security_id = 0;
