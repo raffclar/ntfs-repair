@@ -203,12 +203,29 @@ public:
         }
         const u64 cs = (*vol)->cluster_size();
         const Bytes chunk(cs, std::byte{0xFF});
+        // Check all runs before the first write, so that a bad run causes no write at all.
+        std::vector<u64> starts;
         for (const auto& r : d->runs) {
-            for (u64 c = 0; !r.sparse() && c < r.length; ++c) {
-                if (auto s = dev_.write((static_cast<u64>(r.lcn) + c) * cs, chunk); !s) {
+            if (r.sparse()) {
+                continue;
+            }
+            auto at = (*vol)->map_run(r, r.vcn, 0);
+            if (!at) {
+                return failf(Errc::corrupt, "$LogFile was not reset: {}", at.error().message);
+            }
+            starts.push_back(at->device_offset);
+        }
+        std::size_t i = 0;
+        for (const auto& r : d->runs) {
+            if (r.sparse()) {
+                continue;
+            }
+            for (u64 c = 0; c < r.length; ++c) {
+                if (auto s = dev_.write(starts[i] + c * cs, chunk); !s) {
                     return s;
                 }
             }
+            ++i;
         }
         log("Discarded the transactions in $LogFile that Windows did not apply (--discard-log).");
         return {};

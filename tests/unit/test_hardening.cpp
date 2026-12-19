@@ -871,6 +871,39 @@ TEST_CASE("the clusters of a system file with a bad runlist stay in use", "[hard
     }
 }
 
+TEST_CASE("discard-log does not write through a $LogFile run outside the volume", "[hardening]") {
+    auto dev = volume();
+    REQUIRE(test::corrupt(*dev, "logfile-unclean").has_value());
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 target = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load(big->record());
+        target = static_cast<u64>(file->find(AttrType::data)->runs.front().lcn);
+        auto rec = (*w)->load(sysfile::logfile);
+        REQUIRE(rec.has_value());
+        auto* d = rec->find(AttrType::data);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        // With 4 KiB clusters, the byte offset of LCN 2^52 + target wraps to the offset of target.
+        d->runs = {Run{0, all.lcn, all.length - 1}, Run{all.length - 1, (i64{1} << 52) + static_cast<i64>(target), 1}};
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    const auto at = static_cast<std::ptrdiff_t>(target * 4096);
+    const Bytes user(dev->data().begin() + at, dev->data().begin() + at + 4096);
+    OverlayDevice ov(*dev);
+    RepairOptions o;
+    o.discard_log = true;
+    auto r = repair_volume(ov, o);
+    CHECK_FALSE(r.has_value());
+    auto now = ov.read_bytes(target * 4096, 4096);
+    REQUIRE(now.has_value());
+    CHECK(*now == user);
+}
+
 TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     auto dev = volume(65536, 32ULL << 20);
     auto vol = Volume::open(*dev);
