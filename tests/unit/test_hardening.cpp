@@ -2486,3 +2486,28 @@ TEST_CASE("a hiberfil.sys record that cannot be read or is corrupt counts as hib
     REQUIRE(r.has_value());
     CHECK(r->model.hibernated == (variant != 2));
 }
+
+TEST_CASE("the refusal to grow a $MFT that shares clusters changes nothing", "[hardening]") {
+    auto dev = volume();
+    {
+        // The last records of the $MFT were never written.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto mft = (*w)->load(sysfile::mft);
+        REQUIRE(mft.has_value());
+        auto* data = mft->find(AttrType::data);
+        REQUIRE(data != nullptr);
+        const u64 rs = (*w)->volume().record_size();
+        REQUIRE(data->initialized_size > 8 * rs);
+        data->initialized_size -= 4 * rs;
+        REQUIRE((*w)->store(*mft).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    (*w)->keep_runs_of({sysfile::mft});
+    const u64 before = (*w)->changes();
+    auto s = (*w)->grow_mft(64);
+    REQUIRE_FALSE(s.has_value());
+    CHECK((*w)->changes() == before);
+}

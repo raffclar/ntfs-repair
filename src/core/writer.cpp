@@ -193,21 +193,21 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     const u64 rs = vol_->record_size();
     const u64 cs = vol_->cluster_size();
     const u64 bytes = align_up(add_records * rs, cs);
+    // The records between the initialized size and the allocated size were never written. The
+    // growth makes them part of the $MFT, so write blank records there first. These clusters can
+    // hold the data of another file when the $MFT shares them. Then keep them, as store() keeps
+    // the runs of such a record. Refuse before the allocation, so that the refusal changes nothing.
+    const u64 first_slack = div_ceil(std::min(data->initialized_size, data->data_size), rs);
+    const u64 first_new = data->allocated_size / rs;
+    if (first_slack < first_new && shared_records_.contains(sysfile::mft)) {
+        return fail(Errc::unsupported, "the $MFT shares clusters with another file, so it cannot grow");
+    }
     auto runs = allocate_clusters(bytes / cs);
     if (!runs) {
         return std::unexpected(runs.error());
     }
 
-    // The records between the initialized size and the allocated size were never written. The
-    // growth makes them part of the $MFT, so write blank records there first.
-    const u64 first_slack = div_ceil(std::min(data->initialized_size, data->data_size), rs);
-    const u64 first_new = data->allocated_size / rs;
     if (first_slack < first_new) {
-        // These clusters can hold the data of another file when the $MFT shares them. Then keep
-        // them, as store() keeps the runs of such a record.
-        if (shared_records_.contains(sysfile::mft)) {
-            return fail(Errc::unsupported, "the $MFT shares clusters with another file, so it cannot grow");
-        }
         Bytes slack;
         slack.reserve((first_new - first_slack) * rs);
         for (u64 n = first_slack; n < first_new; ++n) {
