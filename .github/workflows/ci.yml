@@ -346,7 +346,7 @@ jobs:
           path: tools
       - name: Compare with Windows chkdsk
         shell: pwsh
-        run: scripts/windows/chkdsk-oracle.ps1 -Tools tools -Fixtures tests/fixtures -Work "$env:RUNNER_TEMP\oracle"
+        run: ./scripts/windows/chkdsk-oracle.ps1 -Tools tools -Fixtures tests/fixtures -Work "$env:RUNNER_TEMP\oracle"
       - name: Keep the chkdsk logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

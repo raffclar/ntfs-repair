@@ -22,8 +22,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
-$fixture = Join-Path $Tools 'ntfs-fixture.exe'
-$chkdsk = Join-Path $Tools 'ntfs-repair.exe'
+# Use full paths. A native command does not find a relative path that has no ".\".
+$Tools = (Resolve-Path $Tools).Path
+$Fixtures = (Resolve-Path $Fixtures).Path
+$Work = (Resolve-Path $Work).Path
+
+# The artifact keeps the folders under build/msvc-release, so a tool can be in a subfolder.
+function Find-Tool([string] $Name) {
+    $found = Get-ChildItem -Path $Tools -Filter $Name -File -Recurse | Select-Object -First 1
+    if (-not $found) { throw "$Name is not in $Tools" }
+    return $found.FullName
+}
+$fixture = Find-Tool 'ntfs-fixture.exe'
+$chkdsk = Find-Tool 'ntfs-repair.exe'
 
 function Invoke-WindowsChkdsk([string] $Image, [string] $Name) {
     $vhd = Join-Path $Work "$Name.vhd"
@@ -58,6 +69,7 @@ $rows = [System.Collections.Generic.List[string]]::new()
 foreach ($base in $manifest.bases) {
     $img = Join-Path $Work "$($base.name).img"
     & $fixture materialize $Fixtures $base.name $img
+    if ($LASTEXITCODE -ne 0) { throw "materialize failed for $($base.name)" }
     $code = Invoke-WindowsChkdsk $img $base.name
     # A base without expect_clean must check clean, as in tests/unit/test_fixtures.cpp.
     $expectClean = if ($null -eq $base.expect_clean) { $true } else { [bool]$base.expect_clean }
@@ -70,6 +82,7 @@ foreach ($base in $manifest.bases) {
 foreach ($case in $manifest.cases) {
     $img = Join-Path $Work "$($case.name).img"
     & $fixture materialize $Fixtures $case.name $img
+    if ($LASTEXITCODE -ne 0) { throw "materialize failed for $($case.name)" }
     $damaged = Invoke-WindowsChkdsk $img "$($case.name).damaged"
 
     $repairArgs = @('repair', '--yes', '--quiet', '--no-progress', '--allow-data-loss', '--undo-file', "$img.undo")
