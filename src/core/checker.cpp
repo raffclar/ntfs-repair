@@ -559,6 +559,11 @@ private:
             corrupt(Code::record_magic_invalid, std::format("signature 0x{:08x} is not FILE", magic));
             return;
         }
+        // The sequence number is in the first sector, before any fixup. A corrupt record keeps it,
+        // so that a stale reference to the record can be found.
+        if (raw.size() >= 0x12) {
+            fi.sequence = get<u16>(raw, 0x10);
+        }
         if (auto s = apply_fixups(raw); !s) {
             corrupt(Code::record_fixup_failed, s.error().message);
             return;
@@ -1054,8 +1059,11 @@ private:
             for (const auto& e : walk.entries) {
                 auto key = FileNameAttr::parse(e.key);
                 const u64 t = e.file_ref().record();
+                // A corrupt record with another sequence number is not the file of a stale entry.
+                const bool same = e.file_ref().sequence() == 0 || t >= nrec_ || files[t].sequence == 0 ||
+                                  files[t].sequence == e.file_ref().sequence();
                 if (key && hiberfil(key->name) &&
-                    (unknown_record(t) || (t < nrec_ && files[t].state == RecordState::corrupt))) {
+                    (unknown_record(t) || (t < nrec_ && files[t].state == RecordState::corrupt && same))) {
                     broken.insert(t);
                 }
             }
