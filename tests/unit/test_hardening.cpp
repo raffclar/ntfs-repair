@@ -3952,3 +3952,26 @@ TEST_CASE("a first piece whose last VCN is after the start of the next piece kee
     REQUIRE(after.has_value());
     CHECK(after->count_at_least(Severity::minor) == 0);
 }
+
+TEST_CASE("the $MFT does not grow when the volume uses the runs of the mirror copy", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 c1 = clusters_before(*dev, "/many/file-0010.txt");
+    REQUIRE(all.length > c1 + 4);
+    const u64 len = all.length - c1;
+    const u64 z = free_zero_clusters(*dev, len + 2);
+    // Record 0: one bad run of all the clusters after c1. The mirror copy: two bad runs of one
+    // cluster. The mirror copy wins.
+    const RunList primary{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z + 2), len}};
+    const RunList mirror{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z), 1},
+                         Run{c1 + 1, all.lcn + static_cast<i64>(c1 + 1), 1}, Run{c1 + 2, static_cast<i64>(z + 1), 1},
+                         Run{c1 + 3, all.lcn + static_cast<i64>(c1 + 3), all.length - c1 - 3}};
+    set_mft_runs(*dev, primary, mirror);
+    const Bytes before = dev->data();
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    REQUIRE((*w)->volume().used_mft_mirror());
+    CHECK_FALSE((*w)->grow_mft(16).has_value());
+    REQUIRE((*w)->flush().has_value());
+    CHECK(dev->data() == before);
+}

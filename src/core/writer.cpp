@@ -196,6 +196,12 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     if (data == nullptr || data->resident || bitmap == nullptr) {
         return fail(Errc::corrupt, "the $MFT has no non-resident $DATA or no $BITMAP");
     }
+    // The volume can use the runs of the mirror copy of record 0. Record 0 then holds other runs,
+    // and a store of it would make the volume use the runs that it did not use.
+    if (data->runs != vol_->mft_runs()) {
+        return fail(Errc::unsupported,
+                    "record 0 of $MFT does not hold the runs that the volume uses, so it cannot grow");
+    }
     const u64 rs = vol_->record_size();
     const u64 cs = vol_->cluster_size();
     const u64 bytes = align_up(add_records * rs, cs);
