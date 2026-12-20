@@ -51,6 +51,8 @@ inline constexpr std::array expectations = {
                 true},
     Expectation{"runlist-out-of-volume", {"attr_runlist_out_of_volume"}, exit_code::errors, exit_code::fixed, true},
     Expectation{"extension-orphan", {"extension_record_orphan"}, exit_code::cleanup, exit_code::cleanup, true},
+    Expectation{
+        "mft-run-sparse", {"mft_system_record_bad", "mftmirr_mismatch"}, exit_code::errors, exit_code::fixed, true},
     Expectation{"ntfs3-damage",
                 {"index_entry_target_free", "file_name_parent_invalid", "record_missing_file_name", "volume_dirty"},
                 exit_code::errors,

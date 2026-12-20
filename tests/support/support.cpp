@@ -285,6 +285,8 @@ constexpr std::array kinds = {
     CorruptionKind{"runlist-out-of-volume", "Move the $DATA run of /docs/other.bin past the end of the volume."},
     CorruptionKind{"extension-orphan",
                    "Make a free record an extension of /docs/notes.txt, which has no attribute list."},
+    CorruptionKind{"mft-run-sparse", "Make the runs of $MFT record 0 sparse from the record of /many/file-0100.txt on. "
+                                     "$MFTMirr keeps the good copy."},
     CorruptionKind{"ntfs3-damage", "The damage that the Linux ntfs3 driver left on 2026-12-19: stale entries, a lost "
                                    "parent, a missing $FILE_NAME and the dirty flag."},
 };
@@ -466,6 +468,33 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         a.instance = ext.next_instance++;
         ext.attrs.push_back(std::move(a));
         return store(ext);
+    }
+    if (kind == "mft-run-sparse") {
+        TRY_ASSIGN(ref, find_path(dev, "/many/file-0100.txt"));
+        const u64 cut = ref.record() * rs / cs;
+        if (cut * cs / rs < sysfile::first_normal) {
+            return fail(Errc::invalid_argument, "the cut would remove system records");
+        }
+        const u64 mirror_at = vol.boot().mftmirr_lcn * cs;
+        TRY_ASSIGN(mirror, dev.read_bytes(mirror_at, rs));
+        TRY_ASSIGN(rec, w->load(sysfile::mft));
+        auto* d = rec.find(AttrType::data);
+        RunList runs;
+        for (const auto& r : d->runs) {
+            if (r.vcn + r.length <= cut) {
+                runs.push_back(r);
+                continue;
+            }
+            if (r.vcn < cut) {
+                runs.push_back(Run{r.vcn, r.lcn, cut - r.vcn});
+            }
+            const u64 from = std::max(r.vcn, cut);
+            runs.push_back(Run{from, -1, r.vcn + r.length - from});
+        }
+        d->runs = std::move(runs);
+        TRY(store(rec));
+        // The store also wrote the damaged record 0 to $MFTMirr. Put the good copy back.
+        return dev.write(mirror_at, mirror);
     }
     if (kind == "ntfs3-damage") {
         w.reset();

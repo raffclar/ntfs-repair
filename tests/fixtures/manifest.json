@@ -436,6 +436,24 @@
     },
     {
       "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--mft-run-sparse.xor.zst",
+      "description": "Make the runs of $MFT record 0 sparse from the record of /many/file-0100.txt on. $MFTMirr keeps the good copy.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "mft_system_record_bad",
+          "mftmirr_mismatch"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "mft-run-sparse",
+      "name": "fmt-4k-tree--mft-run-sparse",
+      "sha256": "11570420378fca76b7d268ec8a05e0ca7d11539b0aa8ccc5444a9c86602a9f29"
+    },
+    {
+      "base": "fmt-4k-tree",
       "delta": "cases/fmt-4k-tree--ntfs3-damage.xor.zst",
       "description": "The damage that the Linux ntfs3 driver left on 2026-12-19: stale entries, a lost parent, a missing $FILE_NAME and the dirty flag.",
       "expect": {
@@ -829,6 +847,24 @@
       "kind": "extension-orphan",
       "name": "mkntfs-4k-tree--extension-orphan",
       "sha256": "06e6bf45e2b20fdfdfb41fef18d34a30365392cd03dc029f4b8e18d54dd189bf"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--mft-run-sparse.xor.zst",
+      "description": "Make the runs of $MFT record 0 sparse from the record of /many/file-0100.txt on. $MFTMirr keeps the good copy.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "mft_system_record_bad",
+          "mftmirr_mismatch"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "mft-run-sparse",
+      "name": "mkntfs-4k-tree--mft-run-sparse",
+      "sha256": "2b5c77d78c42a9c5391e525afd33aec707e041d5241c26c34cc8d3296c1f1104"
     },
     {
       "base": "mkntfs-4k-tree",
