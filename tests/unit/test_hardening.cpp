@@ -3448,10 +3448,12 @@ TEST_CASE("a cut $MFT and a root index that cannot be read count as hibernated",
     CHECK(r->model.hibernated);
 }
 
-TEST_CASE("the option not to assume hibernation does not work when hiberfil.sys is there", "[hardening]") {
+TEST_CASE("the option not to assume hibernation does not work when a record shows hiberfil.sys", "[hardening]") {
     // 0: the record of hiberfil.sys is corrupt, but the root index lists it.
     // 1: hiberfil.sys starts with "hibr".
-    const auto variant = GENERATE(0, 1);
+    // 2: as 0, but the corrupt record has sequence number 0, so it can be another file. The entry
+    //    can be stale, and the option works.
+    const auto variant = GENERATE(0, 1, 2);
     CAPTURE(variant);
     auto dev = volume();
     u64 off = 0;
@@ -3481,25 +3483,29 @@ TEST_CASE("the option not to assume hibernation does not work when hiberfil.sys 
         REQUIRE(o.has_value());
         off = *o;
     }
-    if (variant == 0) {
+    if (variant != 1) {
         // A torn write: the last bytes of the first sector do not match the update sequence.
         dev->data()[off + 510] ^= std::byte{0xff};
+    }
+    if (variant == 2) {
+        dev->data()[off + 0x10] = std::byte{0};
+        dev->data()[off + 0x11] = std::byte{0};
     }
     auto r = check_volume(*dev);
     REQUIRE(r.has_value());
     REQUIRE(r->model.hibernated);
     CHECK(r->model.hibernation_proven == (variant == 1));
-    CHECK(r->model.hiberfil_found);
+    CHECK(r->model.hiberfil_found == (variant != 2));
     {
         OverlayDevice ov(*dev);
         auto refused = repair_volume(ov, {});
         REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error().message.find("--not-hibernated") == std::string::npos);
+        CHECK((refused.error().message.find("--not-hibernated") != std::string::npos) == (variant == 2));
     }
     OverlayDevice ov(*dev);
     RepairOptions o;
     o.assume_not_hibernated = true;
-    CHECK_FALSE(repair_volume(ov, o).has_value());
+    CHECK(repair_volume(ov, o).has_value() == (variant == 2));
 }
 
 TEST_CASE("the option not to assume hibernation works when the hibernation is a guess", "[hardening]") {

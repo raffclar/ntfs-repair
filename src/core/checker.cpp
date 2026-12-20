@@ -1091,6 +1091,7 @@ private:
         bool root_complete = false;
         if (auto root = vol_->read_record(sysfile::root); root) {
             std::set<u64> broken;
+            bool backed = false; // a corrupt record with the sequence number of the entry
             const auto walk = walk_index(*vol_, root->record, u"$I30");
             root_complete = walk.complete;
             for (const auto& e : walk.entries) {
@@ -1102,11 +1103,15 @@ private:
                 if (key && hiberfil(key->name) &&
                     (unknown_record(t) || (t < nrec_ && files[t].state == RecordState::corrupt && same))) {
                     broken.insert(t);
+                    // A stale entry can name a record that cannot be read, or a corrupt record of
+                    // another file. Only a matching sequence number shows that hiberfil.sys is there.
+                    backed = backed || (t < nrec_ && files[t].state == RecordState::corrupt &&
+                                        e.file_ref().sequence() != 0 && files[t].sequence == e.file_ref().sequence());
                 }
             }
+            res_.model.hiberfil_found = res_.model.hiberfil_found || backed;
             for (u64 t : broken) {
                 res_.model.hibernated = true;
-                res_.model.hiberfil_found = true;
                 add(Code::volume_hibernated, t,
                     std::format("the file record of hiberfil.sys ({}) cannot be read, so the check cannot tell if "
                                 "Windows is hibernated; it assumes that it is",
