@@ -3148,3 +3148,45 @@ TEST_CASE("the repair cuts the runs of a first piece after its last VCN and keep
     CHECK(runlist_clusters(view->runs) == total);
     CHECK(r->data_loss.sizes_cut == 1);
 }
+
+TEST_CASE("a corrupt hiberfil.sys record and a root index that cannot be read count as hibernated", "[hardening]") {
+    auto dev = volume();
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"hiberfil.sys";
+        s.data = Bytes(8192, std::byte{0});
+        std::ranges::copy(std::string_view("hibr"), reinterpret_cast<char*>(s.data.data()));
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        // The root index lists the file.
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        auto entries = walk_index((*w)->volume(), *root, u"$I30").entries;
+        entries.push_back(make_file_name_entry(made->ref, made->file_name));
+        const Collator coll(Collation::file_name, &(*w)->upcase());
+        std::ranges::sort(entries, [&](const auto& a, const auto& b) { return coll.compare(a.key, b.key) < 0; });
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(made->ref.record());
+        REQUIRE(o.has_value());
+        off = *o;
+        auto ro = (*w)->volume().record_offset(sysfile::root);
+        REQUIRE(ro.has_value());
+        // A torn write in the root record: the root index cannot be read.
+        dev->data()[*ro + 510] ^= std::byte{0xff};
+    }
+    dev->data()[off + 510] ^= std::byte{0xff};
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->model.hibernated);
+    OverlayDevice ov(*dev);
+    auto rep = repair_volume(ov, {});
+    CHECK_FALSE(rep.has_value());
+}

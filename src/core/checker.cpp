@@ -1044,9 +1044,14 @@ private:
         };
         // The names of a record that cannot be read or is corrupt are not known. The root index
         // can still give its name.
+        // When the root index cannot be read in full, a record that cannot be read can be
+        // hiberfil.sys. Then the state is not known, unless a readable record has the name.
+        bool root_complete = false;
         if (auto root = vol_->read_record(sysfile::root); root) {
             std::set<u64> broken;
-            for (const auto& e : walk_index(*vol_, root->record, u"$I30").entries) {
+            const auto walk = walk_index(*vol_, root->record, u"$I30");
+            root_complete = walk.structure_ok;
+            for (const auto& e : walk.entries) {
                 auto key = FileNameAttr::parse(e.key);
                 const u64 t = e.file_ref().record();
                 if (key && hiberfil(key->name) &&
@@ -1060,6 +1065,27 @@ private:
                     std::format("the file record of hiberfil.sys ({}) cannot be read, so the check cannot tell if "
                                 "Windows is hibernated; it assumes that it is",
                                 t));
+            }
+        }
+        if (!root_complete && !res_.model.hibernated) {
+            auto named_here = [&](const FileInfo& f) {
+                return f.usable() && f.is_base() && std::ranges::any_of(f.names, [&](const NameLink& nl) {
+                           return nl.parent.record() == sysfile::root && hiberfil(nl.name);
+                       });
+            };
+            const bool found = std::ranges::any_of(files, named_here);
+            u64 lost = mft_end_ < nrec_ ? mft_end_ : nrec_;
+            for (u64 n = sysfile::first_user; n < nrec_ && lost == nrec_; ++n) {
+                if (files[n].state == RecordState::unreadable || files[n].state == RecordState::corrupt) {
+                    lost = n;
+                }
+            }
+            if (!found && lost < nrec_) {
+                res_.model.hibernated = true;
+                add(Code::volume_hibernated, sysfile::root,
+                    std::format("the root index cannot be read in full and record {} cannot be read, so the check "
+                                "cannot tell if Windows is hibernated; it assumes that it is",
+                                lost));
             }
         }
         for (u64 n = sysfile::first_user; n < nrec_; ++n) {
