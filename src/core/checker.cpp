@@ -120,6 +120,22 @@ bool test_bit(ByteSpan bits, u64 i) noexcept {
     return i / 8 < bits.size() && (static_cast<u8>(bits[i / 8]) & (1U << (i % 8))) != 0;
 }
 
+// True when the bytes hold the name hiberfil.sys in UTF-16LE, in any case.
+bool holds_hiberfil_name(ByteSpan raw) noexcept {
+    constexpr std::string_view name = "hiberfil.sys";
+    for (std::size_t i = 0; i + 2 * name.size() <= raw.size(); ++i) {
+        bool same = true;
+        for (std::size_t j = 0; j < name.size() && same; ++j) {
+            const auto lo = static_cast<char>(std::tolower(static_cast<int>(raw[i + 2 * j])));
+            same = lo == name[j] && raw[i + 2 * j + 1] == std::byte{0};
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Sets the bits [first, first + len). Gives the number of these bits that were set before.
 u64 set_range(std::vector<u64>& words, u64 first, u64 len, u64* first_dup) {
     u64 dups = 0;
@@ -1082,9 +1098,24 @@ private:
                        });
             };
             const bool found = std::ranges::any_of(files, named_here);
+            // A record that can be hiberfil.sys: it cannot be read or is corrupt. Both states need
+            // a record in use (its $MFT bitmap bit, or the in-use flag of a corrupt record). The
+            // readable bytes of a corrupt record must hold the name; when they do not, the record
+            // is not hiberfil.sys.
+            auto can_be_hiberfil = [&](u64 n) {
+                const auto& f = files[n];
+                if (f.state != RecordState::unreadable && f.state != RecordState::corrupt) {
+                    return false;
+                }
+                if (f.state == RecordState::corrupt) {
+                    auto raw = vol_->read_runs(vol_->mft_runs(), n * vol_->record_size(), vol_->record_size());
+                    return !raw || holds_hiberfil_name(*raw);
+                }
+                return true;
+            };
             u64 lost = mft_end_ < nrec_ ? mft_end_ : nrec_;
             for (u64 n = sysfile::first_user; n < nrec_ && lost == nrec_; ++n) {
-                if (files[n].state == RecordState::unreadable || files[n].state == RecordState::corrupt) {
+                if (can_be_hiberfil(n)) {
                     lost = n;
                 }
             }

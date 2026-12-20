@@ -3384,3 +3384,36 @@ TEST_CASE("a root index with a duplicate entry and a record that cannot be read 
     CHECK(r->count(Code::record_unreadable) == 1);
     CHECK_FALSE(r->model.hibernated);
 }
+
+TEST_CASE("a record that cannot be hiberfil.sys does not count as hibernated when the root cannot be read",
+          "[hardening]") {
+    // 0: a corrupt record whose bytes do not hold the name hiberfil.sys.
+    // 1: a corrupt record whose bytes hold the name hiberfil.sys: it still counts.
+    const auto variant = GENERATE(0, 1);
+    CAPTURE(variant);
+    auto dev = volume();
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = variant == 1 ? u"HIBERFIL.SYS" : u"plain.txt";
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(made->ref.record());
+        REQUIRE(o.has_value());
+        off = *o;
+        auto ro = (*w)->volume().record_offset(sysfile::root);
+        REQUIRE(ro.has_value());
+        // A torn write in the root record: the root index cannot be read.
+        dev->data()[*ro + 510] ^= std::byte{0xff};
+    }
+    // A broken FILE signature.
+    dev->data()[off] ^= std::byte{0xff};
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::record_magic_invalid) == 1);
+    CHECK(r->model.hibernated == (variant == 1));
+}
