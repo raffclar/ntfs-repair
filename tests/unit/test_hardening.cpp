@@ -2826,6 +2826,31 @@ TEST_CASE("a $MFT run that points to the wrong clusters makes the volume use the
     CHECK(now == damaged);
 }
 
+TEST_CASE("the records in a $MFT run that does not hold $MFT records are not known", "[hardening]") {
+    auto dev = volume();
+    const std::string_view path = "/many/file-0039.txt";
+    const u64 cut = clusters_before(*dev, path);
+    const Run all = mft_run(*dev);
+    const u64 to = free_zero_clusters(*dev, all.length - cut);
+    const RunList moved{Run{0, all.lcn, cut}, Run{cut, static_cast<i64>(to), all.length - cut}};
+    set_mft_runs(*dev, moved, moved);
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->model.cluster_owners_unknown);
+    CHECK(r->count(Code::index_entry_target_free) == 0);
+    CHECK(r->count(Code::mft_bitmap_mismatch_free) == 0);
+    auto fixed = repair_volume(*dev, {});
+    REQUIRE(fixed.has_value());
+    CHECK_FALSE(fixed->data_loss.any());
+    // Put the runs back. The names of the files after the cut must still be there.
+    set_mft_runs(*dev, {all}, {all});
+    auto ok = check_volume(*dev);
+    REQUIRE(ok.has_value());
+    CHECK(ok->count(Code::file_name_not_indexed) == 0);
+    CHECK(ok->count(Code::mft_bitmap_mismatch_used) == 0);
+    CHECK(test::find_path(*dev, path).has_value());
+}
+
 TEST_CASE("the $MFTMirr copy of record 0 is not used when its first run is not where the boot sector says",
           "[hardening]") {
     auto dev = volume();

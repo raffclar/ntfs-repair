@@ -262,6 +262,15 @@ private:
         // The runs of $MFT can map fewer records than its size. The records after the cut are
         // not known, but they can be in use. Do not delete their names or their clusters.
         mft_end_ = std::max(nrec_, vol_->mft_data().data_size / vol_->record_size());
+        // A run of $MFT that does not hold $MFT records (for example one that points to the wrong
+        // clusters) gives records that read as free or as damage. Their content is not known.
+        bad_mft_ranges_ = vol_->bad_mft_record_ranges();
+        for (const auto& [first, end] : bad_mft_ranges_) {
+            add(Code::mft_system_record_bad, sysfile::mft,
+                std::format("$MFT records {} to {} are in a run that does not hold $MFT records; their content is "
+                            "not known",
+                            first, end - 1));
+        }
 
         if (auto r0 = vol_->read_record(sysfile::mft); r0) {
             if (auto bm = vol_->read_attribute(r0->record, AttrType::bitmap); bm) {
@@ -423,6 +432,10 @@ private:
             if (!raw) {
                 // Read the records one at a time. Then a bad sector does not hide the other records.
                 for (u64 i = 0; i < count; ++i) {
+                    if (in_bad_mft_run(first + i)) {
+                        files[first + i].state = RecordState::unreadable;
+                        continue;
+                    }
                     auto one = first + i == sysfile::mft && vol_->used_mft_mirror()
                                    ? dev_.read_bytes(vol_->boot().mftmirr_lcn * vol_->cluster_size(), rs)
                                    : vol_->read_record_raw(first + i);
@@ -442,6 +455,10 @@ private:
                 }
             } else {
                 for (u64 i = 0; i < count; ++i) {
+                    if (in_bad_mft_run(first + i)) {
+                        files[first + i].state = RecordState::unreadable;
+                        continue;
+                    }
                     Bytes one(raw->begin() + static_cast<std::ptrdiff_t>(i * rs),
                               raw->begin() + static_cast<std::ptrdiff_t>((i + 1) * rs));
                     // The volume uses the $MFTMirr copy of record 0. The repair restores record 0
@@ -1646,6 +1663,10 @@ private:
 
     // True for a record that the checker cannot read: a record with a read error, or a record
     // after the cut of a $MFT whose runs map fewer records than its size.
+    [[nodiscard]] bool in_bad_mft_run(u64 n) const {
+        return std::ranges::any_of(bad_mft_ranges_, [&](const auto& r) { return n >= r.first && n < r.second; });
+    }
+
     [[nodiscard]] bool unknown_record(u64 n) const {
         if (n < nrec_) {
             return res_.model.files[n].state == RecordState::unreadable;
@@ -1661,6 +1682,7 @@ private:
     std::unique_ptr<Volume> vol_;
     u64 nrec_ = 0;
     u64 mft_end_ = 0;
+    std::vector<std::pair<u64, u64>> bad_mft_ranges_;
     Bytes mft_bitmap_;
     std::mutex model_mutex_;
     std::vector<std::vector<u64>> children_;

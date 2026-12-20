@@ -541,6 +541,23 @@ u64 Volume::bad_mft_runs(const RunList& runs, u64 initialized) const {
     return static_cast<u64>(std::ranges::count_if(runs, [&](const Run& r) { return mft_run_bad(r, initialized); }));
 }
 
+std::vector<std::pair<u64, u64>> Volume::bad_mft_record_ranges() const {
+    const u64 cs = boot_.cluster_size;
+    const u64 rs = boot_.mft_record_size;
+    std::vector<std::pair<u64, u64>> out;
+    for (const auto& r : mft_runs_) {
+        if (r.sparse() || !mft_run_bad(r, mft_data_.initialized_size)) {
+            continue;
+        }
+        const u64 first = div_ceil(r.vcn * cs, rs);
+        const u64 end = std::min((r.vcn + r.length) * cs / rs, mft_records_);
+        if (first < end) {
+            out.emplace_back(first, end);
+        }
+    }
+    return out;
+}
+
 u64 Volume::mapped_bytes(const RunList& runs) const {
     const u64 cs = boot_.cluster_size;
     const u64 limit = std::min(boot_.total_clusters(), dev_.size() / cs);

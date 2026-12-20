@@ -35,6 +35,9 @@ public:
     [[nodiscard]] bool used_mft_mirror() const noexcept { return used_mirror_; }
     // True when record 0 and its $MFTMirr copy have different runs, and neither copy is better.
     [[nodiscard]] bool mft_copies_disagree() const noexcept { return mft_copies_disagree_; }
+    // The records [first, end) in runs of $MFT that do not hold $MFT records (for example a run
+    // that points to the wrong clusters). Their content is not known.
+    [[nodiscard]] std::vector<std::pair<u64, u64>> bad_mft_record_ranges() const;
     // The problems that open() found. The checker reports them in stage 0.
     [[nodiscard]] const std::vector<Finding>& open_findings() const noexcept { return open_findings_; }
 
