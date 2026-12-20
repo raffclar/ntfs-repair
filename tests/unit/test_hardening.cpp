@@ -2257,3 +2257,69 @@ TEST_CASE("the runs of an extent past its last VCN are cut when the extents are 
     CHECK(runlist_clusters(view->runs) == last + 1);
     CHECK(std::ranges::is_sorted(view->runs, {}, &Run::vcn));
 }
+
+namespace {
+// Makes the clusters of $MFT after the first cut clusters a sparse run in record 0, as damage to
+// the runlist does. The store also writes the damaged record 0 to $MFTMirr. With keep_mirror, the
+// mirror copy then gets its old bytes back. Gives the number of records that the cut runs map.
+u64 cut_mft_runs(MemoryDevice& dev, u64 cut, bool keep_mirror) {
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    const u64 cs = (*w)->volume().cluster_size();
+    const u64 rs = (*w)->volume().record_size();
+    const auto mirror_at = static_cast<std::ptrdiff_t>((*w)->volume().boot().mftmirr_lcn * cs);
+    const Bytes mirror(dev.data().begin() + mirror_at,
+                       dev.data().begin() + mirror_at + static_cast<std::ptrdiff_t>(rs));
+    auto mft = (*w)->load(sysfile::mft);
+    REQUIRE(mft.has_value());
+    auto* data = mft->find(AttrType::data);
+    REQUIRE(data != nullptr);
+    REQUIRE(data->runs.size() == 1);
+    const Run all = data->runs.front();
+    REQUIRE(all.length > cut);
+    data->runs = {Run{0, all.lcn, cut}, Run{cut, -1, all.length - cut}};
+    REQUIRE((*w)->store(*mft).has_value());
+    REQUIRE((*w)->flush().has_value());
+    if (keep_mirror) {
+        std::ranges::copy(mirror, dev.data().begin() + mirror_at);
+    }
+    return cut * cs / rs;
+}
+
+// Gives the number of clusters of $MFT that hold the records before the record of the file at
+// path. The cut must leave the system files in the part that the runs map.
+u64 clusters_before(MemoryDevice& dev, std::string_view path) {
+    auto ref = test::find_path(dev, path);
+    REQUIRE(ref.has_value());
+    auto vol = Volume::open(dev);
+    REQUIRE(vol.has_value());
+    const u64 cut = ref->record() * (*vol)->record_size() / (*vol)->cluster_size();
+    REQUIRE(cut * (*vol)->cluster_size() / (*vol)->record_size() >= sysfile::first_user);
+    return cut;
+}
+} // namespace
+
+TEST_CASE("a sparse run in $MFT record 0 makes the volume use the runs of the $MFTMirr copy", "[hardening]") {
+    auto dev = volume();
+    const std::string_view path = "/many/file-0039.txt";
+    const u64 cut = clusters_before(*dev, path);
+    cut_mft_runs(*dev, cut, true);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->used_mft_mirror());
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::index_entry_target_free) == 0);
+    CHECK(r->count(Code::mftmirr_mismatch) == 1);
+
+    auto fixed = repair_volume(*dev, {});
+    REQUIRE(fixed.has_value());
+    CHECK(fixed->clean);
+    CHECK_FALSE(fixed->data_loss.any());
+    // The repair copies the mirror copy to record 0, not the damaged record 0 to the mirror.
+    auto after = Volume::open(*dev);
+    REQUIRE(after.has_value());
+    CHECK_FALSE((*after)->used_mft_mirror());
+    CHECK((*after)->mft_runs().size() == 1);
+    CHECK(test::find_path(*dev, path).has_value());
+}

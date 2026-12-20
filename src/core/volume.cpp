@@ -418,6 +418,25 @@ Status Volume::bootstrap_mft() {
         rec = std::move(mirror);
         data = rec->record.find(AttrType::data);
     }
+    // A damaged runlist in record 0 (for example a run made sparse) maps fewer records than the
+    // $DATA size. Then use the runlist of the mirror copy if it maps more records.
+    if (!used_mirror_ && rec->record.find(AttrType::attribute_list) == nullptr &&
+        mapped_bytes(data->runs) < data->data_size) {
+        auto mirror = load(boot_.mftmirr_lcn);
+        const Attribute* mdata = mirror && mirror->record.in_use() ? mirror->record.find(AttrType::data) : nullptr;
+        if (mdata != nullptr && !mdata->resident && !mdata->runs.empty() &&
+            mirror->record.find(AttrType::attribute_list) == nullptr &&
+            mapped_bytes(mdata->runs) > mapped_bytes(data->runs)) {
+            open_findings_.push_back(make_finding(
+                Code::mft_system_record_bad, 0,
+                std::format("the runs of $MFT record 0 map {} bytes, and the runs of its $MFTMirr copy map {} "
+                            "bytes; using $MFTMirr",
+                            mapped_bytes(data->runs), mapped_bytes(mdata->runs))));
+            used_mirror_ = true;
+            rec = std::move(mirror);
+            data = rec->record.find(AttrType::data);
+        }
+    }
     mft_data_ = *data;
     mft_runs_ = data->runs;
     // A fragmented $MFT can have an $ATTRIBUTE_LIST. Follow it. Its extension records must be
@@ -445,10 +464,14 @@ Status Volume::bootstrap_mft() {
 // copy of a failing disk) stay. A small crafted image cannot make the checker allocate memory for
 // millions of records, and a crafted run cannot make the sum or the product wrap.
 u64 Volume::mapped_mft_bytes() const {
+    return mapped_bytes(mft_runs_);
+}
+
+u64 Volume::mapped_bytes(const RunList& runs) const {
     const u64 cs = boot_.cluster_size;
     const u64 limit = std::min(boot_.total_clusters(), dev_.size() / cs);
     u64 vcn = 0;
-    for (const auto& r : mft_runs_) {
+    for (const auto& r : runs) {
         if (r.vcn != vcn || r.sparse() || r.lcn < 0 || static_cast<u64>(r.lcn) >= limit) {
             break;
         }

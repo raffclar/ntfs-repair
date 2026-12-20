@@ -338,7 +338,9 @@ private:
         for (u64 i = 0; i < count; ++i) {
             auto primary = vol.read_record_raw(i);
             auto mirror = vol.read_runs(d->runs, i * rs, rs);
-            const bool p_ok = primary && good(*primary, i);
+            // When the runs of record 0 map fewer records than the runs of the mirror copy, the
+            // volume uses the mirror copy. Then the mirror copy is the better copy of record 0.
+            const bool p_ok = primary && good(*primary, i) && !(i == sysfile::mft && vol.used_mft_mirror());
             const bool m_ok = mirror && good(*mirror, i);
             if (p_ok) {
                 if (auto s = writer_->write_stream(d->runs, i * rs, *primary); !s) {

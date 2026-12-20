@@ -77,6 +77,7 @@ private:
     Status load_upcase();
     [[nodiscard]] u64 limit_mft_records();
     [[nodiscard]] u64 mapped_mft_bytes() const;
+    [[nodiscard]] u64 mapped_bytes(const RunList& runs) const;
 
     Device& dev_;
     BootSector boot_;
