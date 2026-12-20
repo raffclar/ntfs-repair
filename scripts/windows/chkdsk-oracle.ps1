@@ -14,8 +14,9 @@ For each fixture, the script wraps the volume in a fixed VHD, mounts it read-onl
      problem. For the kinds in fix_damaged, "chkdsk /f" on a writable copy of the damaged image is
      in the logs, for comparison.
   4. Volumes that Windows formats and fills (Format-Volume, 8.3 names on and off, hard links,
-     alternate data streams, compressed and sparse files, reparse points, object IDs): Windows
-     chkdsk and "ntfs-repair check" must both find no problem.
+     alternate data streams, compressed and sparse files, reparse points, object IDs, files with
+     an $ATTRIBUTE_LIST, a USN journal, quotas, ACLs, EFS): Windows chkdsk, "ntfs-repair check" on
+     the VHD and "ntfs-repair check" on the mounted volume (\\.\X:) must all find no problem.
 Items 3 and 4 are the important ones: they show that our repairs give volumes that Windows
 accepts, and that "check" accepts the volumes that Windows makes.
 
@@ -152,6 +153,30 @@ function Add-WindowsData([string] $Letter, [string] $Log) {
             Set-Content -Path (Join-Path $cs 'NAME.txt') -Value 'upper'
         }
     }
+    # Many names and many streams do not fit in one record, so the files get an $ATTRIBUTE_LIST.
+    $links = New-Item -ItemType Directory -Path (Join-Path $root 'links')
+    $target = Join-Path $links 'many links.txt'
+    Set-Content -Path $target -Value 'target'
+    Step 'hard links' {
+        foreach ($i in 1..150) { New-Item -ItemType HardLink -Path (Join-Path $links "link number $i.txt") -Target $target | Out-Null }
+    }
+    $streams = Join-Path $links 'many streams.txt'
+    Set-Content -Path $streams -Value 'streams'
+    Step 'streams' { foreach ($i in 1..120) { Set-Content -Path $streams -Stream "stream number $i" -Value $i } }
+    # Holes in the free space: a file written after this has many runs, and an $ATTRIBUTE_LIST.
+    $holes = New-Item -ItemType Directory -Path (Join-Path $root 'holes')
+    $chunk = [byte[]]::new(8192)
+    foreach ($i in 1..600) { [System.IO.File]::WriteAllBytes((Join-Path $holes "hole $i.bin"), $chunk) }
+    foreach ($i in 1..600) { if ($i % 2 -eq 0) { Remove-Item (Join-Path $holes "hole $i.bin") } }
+    $frag = [byte[]]::new(2400KB)
+    [System.Random]::new(2).NextBytes($frag)
+    [System.IO.File]::WriteAllBytes((Join-Path $holes 'fragmented.bin'), $frag)
+    Step 'fragments of fragmented.bin' { fsutil file queryextents (Join-Path $holes 'fragmented.bin') | Measure-Object -Line }
+    Step 'USN journal' { fsutil usn createjournal m=1048576 a=131072 $Letter }
+    Step 'quotas' { fsutil quota track $Letter }
+    Step 'ACL' { icacls $first /grant 'Users:(M)' }
+    Step 'ACL on a directory' { icacls $links.FullName /grant 'Users:(OI)(CI)(RX)' /T }
+    Step 'EFS' { cipher.exe /e /a (Join-Path $long 'x.txt') }
 }
 
 # Makes a fixed VHD with one partition, formats it with Format-Volume and fills it.
@@ -220,10 +245,19 @@ foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096 }, @{ Name
     # The VHD is a raw disk image with a footer, so "check" reads it with --partition 1.
     & $chkdsk check --no-progress --verbose --partition 1 $vhd *> (Join-Path $Work "$name.check.txt")
     $ours = $LASTEXITCODE
-    $ok = $windows -eq 0 -and $ours -eq 0
-    $rows.Add("| $name | made by Windows: $windows | | check: $ours | | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
+    # The same check on the mounted volume, through the Windows volume path \\.\X:.
+    $letter = Mount-Vhd $vhd
+    try {
+        & $chkdsk check --no-progress --verbose "\\.\$letter" *> (Join-Path $Work "$name.check-live.txt")
+        $live = $LASTEXITCODE
+    } finally {
+        Dismount-DiskImage -ImagePath $vhd | Out-Null
+    }
+    $ok = $windows -eq 0 -and $ours -eq 0 -and $live -eq 0
+    $rows.Add("| $name | made by Windows: $windows | | check: $ours, on \\.\X: $live | | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
     if ($windows -ne 0) { $failures.Add("$($name): Windows chkdsk exit $windows on a volume that Windows made") }
     if ($ours -ne 0) { $failures.Add("$($name): ntfs-repair check exit $ours on a volume that Windows made") }
+    if ($live -ne 0) { $failures.Add("$($name): ntfs-repair check exit $live on the mounted volume \\.\$letter") }
     # Keep a volume that fails for the artifact.
     if ($ok) { Remove-Item $vhd }
 }

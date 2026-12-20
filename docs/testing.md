@@ -72,8 +72,9 @@ They are two independent NTFS repair tools in our CI:
     For the kinds in `fix_damaged`, the logs also have `chkdsk /f` on a writable copy of the damaged
     case. Do not mount other damaged cases writable: the mount itself can stop or repair the volume.
   - The script formats two volumes with Windows and fills them (8.3 names on and off, hard links,
-    streams, compressed and sparse files, reparse points). Windows `chkdsk` and `ntfs-repair check`
-    must both find no problem on them.
+    streams, compressed and sparse files, reparse points, files with an `$ATTRIBUTE_LIST`, a USN
+    journal, quotas, ACLs and EFS). Windows `chkdsk`, `ntfs-repair check` on the VHD and
+    `ntfs-repair check` on the mounted volume (`\\.\X:`) must all find no problem on them.
 
 ## Mount check
 
