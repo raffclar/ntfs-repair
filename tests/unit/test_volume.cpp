@@ -205,6 +205,22 @@ TEST_CASE("the $AttrDef of a formatted volume gives collation rule 0 for $FILE_N
     CHECK(found);
 }
 
+TEST_CASE("a formatted volume has a $LogFile of the size that mkntfs gives", "[volume]") {
+    // Windows chkdsk says "CHKDSK is adjusting the size of the log file" for a smaller log.
+    for (const auto& [size, log] : {std::pair{3ULL << 20, 512ULL << 10}, std::pair{8ULL << 20, 2ULL << 20}}) {
+        CAPTURE(size);
+        auto dev = test::make_volume({}, size, false);
+        REQUIRE(dev.has_value());
+        auto vol = Volume::open(**dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(sysfile::logfile);
+        REQUIRE(rec.has_value());
+        const auto* data = rec->record.find(AttrType::data);
+        REQUIRE(data != nullptr);
+        CHECK(data->data_size == log);
+    }
+}
+
 TEST_CASE("a formatted volume has the default quota record", "[volume]") {
     // Windows chkdsk says "Default quota record is missing from index $Q" without it.
     auto dev = test::make_volume({}, 4ULL << 20, false);

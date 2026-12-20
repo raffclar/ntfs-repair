@@ -134,7 +134,17 @@ private:
         mft_bitmap_runs_ = take(clusters_for(mft_bitmap_bytes_));
         u64 log = o_.logfile_size;
         if (log == 0) {
-            log = std::clamp<u64>(dev_.size() / 64, 256 * 1024, 64ULL << 20);
+            // The sizes of mkntfs. Windows chkdsk adjusts a log file that is too small.
+            const u64 size = dev_.size();
+            if (size < 2048ULL * 1024) {
+                log = 256 * 1024;
+            } else if (size < 4'000'000) {
+                log = 512 * 1024;
+            } else if (size <= 200ULL << 20) {
+                log = 2048 * 1024;
+            } else {
+                log = std::clamp<u64>(size / 100, 4ULL << 20, 64ULL << 20);
+            }
         }
         log_bytes_ = align_up(log, std::max<u64>(cs, 4096));
         log_runs_ = take(clusters_for(log_bytes_));
