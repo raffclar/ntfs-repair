@@ -48,3 +48,18 @@ TEST_CASE("file name collation sorts like NTFS", "[upcase]") {
     CHECK(again->up(u'z') == u'Z');
     CHECK_FALSE(Upcase::from_bytes(Bytes(100)).has_value());
 }
+
+TEST_CASE("the default $UpCase table is the table that Windows accepts", "[upcase]") {
+    // Windows chkdsk said "bad on-disk uppercase table" for the old table. mkntfs writes this table,
+    // and Windows accepts it.
+    const auto up = Upcase::build_default();
+    CHECK(crc32(up.to_bytes()) == 0xCEE8CFFAU);
+    CHECK(up.up(char16_t{0x0250}) == char16_t{0x2C6F});
+    CHECK(up.up(char16_t{0x2C65}) == char16_t{0x023A});
+    CHECK(up.up(char16_t{0xA78C}) == char16_t{0xA78B});
+    // These code points have no upper case in the table.
+    CHECK(up.up(char16_t{0x03C2}) == char16_t{0x03C2});
+    CHECK(up.up(char16_t{0x0525}) == char16_t{0x0525});
+    CHECK(up.up(char16_t{0x1E9B}) == char16_t{0x1E9B});
+    CHECK(up.up(char16_t{0xA661}) == char16_t{0xA661});
+}
