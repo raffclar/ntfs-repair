@@ -305,7 +305,7 @@ Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type,
             const auto& x = rec->record;
             // ntfs-3g and the Linux driver read a sequence number of 0 in a list entry as "do not
             // check".
-            if (x.is_base() || !x.in_use() || x.base.record() != base.number ||
+            if (x.is_base() || !x.in_use() || x.base.record() != base.number || x.base.sequence() != base.sequence ||
                 (e.ref.sequence() != 0 && x.sequence != e.ref.sequence())) {
                 return failf(Errc::corrupt, "record {} is not an extension record of record {}", e.ref.record(),
                              base.number);

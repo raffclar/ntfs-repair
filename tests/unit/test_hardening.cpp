@@ -2665,3 +2665,38 @@ TEST_CASE("the runs of one extent after a highest_vcn that is too low still read
     // The check reads the same bytes that the repair keeps.
     CHECK(*data == before);
 }
+
+TEST_CASE("an extension with a stale base reference is not joined for a list entry with sequence 0", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    const u64 ext = move_to_extension(*dev, big->record(), AttrType::data);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(big->record());
+        REQUIRE(base.has_value());
+        auto* al = base->find(AttrType::attribute_list);
+        REQUIRE(al != nullptr);
+        auto list = parse_attribute_list(al->value);
+        REQUIRE(list.has_value());
+        for (auto& e : *list) {
+            if (e.ref.record() == ext) {
+                e.ref = FileRef(ext, 0);
+            }
+        }
+        al->value = serialize_attribute_list(*list);
+        REQUIRE((*w)->store(*base).has_value());
+        // The extension belongs to an earlier file in the same base record.
+        auto x = (*w)->load(ext);
+        REQUIRE(x.has_value());
+        x->base = FileRef(big->record(), static_cast<u16>(big->sequence() + 1));
+        REQUIRE((*w)->store(*x).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    CHECK_FALSE((*vol)->attribute(rec->record, AttrType::data).has_value());
+}
