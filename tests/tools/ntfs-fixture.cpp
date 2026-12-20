@@ -171,7 +171,7 @@ Result<Bytes> materialize(const fs::path& dir, std::string_view name) {
     // Unpacks a base and checks it against its SHA-256 in the manifest.
     auto base_image = [&](std::string_view base) -> std::optional<Result<Bytes>> {
         for (const auto& b : m.at("bases")) {
-            if (b.at("name") != base) {
+            if (b.at("name").get<std::string>() != base) {
                 continue;
             }
             auto img = unpack(dir / b.at("file").get<std::string>());
@@ -186,7 +186,7 @@ Result<Bytes> materialize(const fs::path& dir, std::string_view name) {
         return std::move(*img);
     }
     for (const auto& c : m.at("cases")) {
-        if (c.at("name") != name) {
+        if (c.at("name").get<std::string>() != name) {
             continue;
         }
         auto found = base_image(c.at("base").get<std::string>());

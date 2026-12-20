@@ -7,7 +7,9 @@
 #include <fstream>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -216,7 +218,7 @@ Result<ParsedUndo> parse_undo(ByteSpan d) {
         if (!in_bounds(d.size(), pos, extent_header_size)) {
             return fail(Errc::corrupt, "the undo file is truncated");
         }
-        ParsedUndo::Item it{get<u64>(d, pos), get<u32>(d, pos + 12), get<u32>(d, pos + 16), {}};
+        ParsedUndo::Item it{get<u64>(d, pos), get<u32>(d, pos + 12), get<u32>(d, pos + 16), {}, {}};
         const u32 len = get<u32>(d, pos + 8);
         if (!in_bounds(d.size(), pos + extent_header_size, len)) {
             return fail(Errc::corrupt, "the undo file is truncated");
