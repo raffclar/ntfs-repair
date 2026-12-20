@@ -3733,3 +3733,27 @@ TEST_CASE("an attribute list that cannot be read does not make the repair cut th
     REQUIRE(d != nullptr);
     CHECK(runlist_clusters(d->runs) == total);
 }
+
+TEST_CASE("the bad records of a $MFT run include a record that starts in the run before", "[hardening]") {
+    auto dev = volume(512);
+    const Run all = mft_run(*dev);
+    u64 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        REQUIRE((*vol)->cluster_size() == 512);
+    }
+    // An odd cluster count before the moved run, so that a record has a part on each side.
+    u64 c1 = clusters_before(*dev, "/many/file-0010.txt");
+    c1 += c1 % 2 == 0 ? 1 : 0;
+    REQUIRE(all.length > c1 + 1);
+    const u64 z = free_zero_clusters(*dev, all.length - c1);
+    const RunList moved{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z), all.length - c1}};
+    set_mft_runs(*dev, moved, moved);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    const auto bad = (*vol)->bad_mft_record_ranges();
+    REQUIRE(bad.size() == 1);
+    CHECK(bad.front().first == c1 * 512 / rs);
+}

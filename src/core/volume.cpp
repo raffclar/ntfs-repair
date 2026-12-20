@@ -558,8 +558,10 @@ std::vector<std::pair<u64, u64>> Volume::bad_mft_record_ranges() const {
         if (r.sparse() || !mft_run_bad(r, mft_data_.initialized_size)) {
             continue;
         }
-        const u64 first = div_ceil(r.vcn * cs, rs);
-        const u64 end = std::min((r.vcn + r.length) * cs / rs, mft_records_);
+        // Every record with a part in the run. With clusters smaller than a record, a record can
+        // start in the run before and end in this one, or start here and end in the next run.
+        const u64 first = r.vcn * cs / rs;
+        const u64 end = std::min(div_ceil((r.vcn + r.length) * cs, rs), mft_records_);
         if (first < end) {
             out.emplace_back(first, end);
         }
