@@ -49,7 +49,8 @@ Bytes attrdef_table() {
         MutableByteSpan e(t.data() + off, 0xA0);
         write_utf16(e, 0, d.name);
         put<u32>(e, 0x80, d.type);
-        put<u32>(e, 0x88, d.type == 0x30 ? 1U : 0U);
+        // The collation rule stays 0 for each type, also for $FILE_NAME. Windows chkdsk says "Errors
+        // were found in the Attribute Definition Table" when it is 1.
         put<u32>(e, 0x8C, d.flags);
         put<u64>(e, 0x90, static_cast<u64>(d.min));
         put<u64>(e, 0x98, static_cast<u64>(d.max));

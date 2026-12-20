@@ -185,6 +185,26 @@ TEST_CASE("a formatted volume has records 12 to 15 in use, as its $MFT bitmap sa
     CHECK(r->findings.empty());
 }
 
+TEST_CASE("the $AttrDef of a formatted volume gives collation rule 0 for $FILE_NAME", "[volume]") {
+    // Windows chkdsk says "Errors were found in the Attribute Definition Table" for rule 1.
+    auto dev = test::make_volume({}, 4ULL << 20, false);
+    REQUIRE(dev.has_value());
+    auto vol = Volume::open(**dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(sysfile::attrdef);
+    REQUIRE(rec.has_value());
+    auto table = (*vol)->read_attribute(rec->record, AttrType::data, u"");
+    REQUIRE(table.has_value());
+    bool found = false;
+    for (std::size_t off = 0; off + 0xA0 <= table->size(); off += 0xA0) {
+        if (get<u32>(*table, off + 0x80) == 0x30) {
+            found = true;
+            CHECK(get<u32>(*table, off + 0x88) == 0);
+        }
+    }
+    CHECK(found);
+}
+
 TEST_CASE("a formatted volume has the default quota record", "[volume]") {
     // Windows chkdsk says "Default quota record is missing from index $Q" without it.
     auto dev = test::make_volume({}, 4ULL << 20, false);
