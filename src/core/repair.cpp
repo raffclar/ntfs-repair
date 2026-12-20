@@ -669,6 +669,31 @@ private:
             return !r.sparse() &&
                    (r.lcn < 0 || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn));
         };
+        // A first piece that goes on in other records. The next piece starts after highest_vcn, so
+        // highest_vcn must stay.
+        const bool goes_on = pieces.has(a);
+        if (goes_on) {
+            // Runs after highest_vcn overlap the next piece. The reader does not use them, so a cut
+            // loses nothing.
+            RunList cut;
+            bool changed = false;
+            for (const auto& r : a.runs) {
+                if (r.vcn > a.highest_vcn) {
+                    changed = true;
+                    break;
+                }
+                Run c = r;
+                const u64 room = a.highest_vcn - r.vcn;
+                c.length = room < r.length ? room + 1 : r.length;
+                changed = changed || c.length != r.length;
+                cut.push_back(c);
+            }
+            if (changed) {
+                a.runs = std::move(cut);
+                log(std::format("Cut the runs of attribute {:#x} of file {} after VCN {}, where its next piece starts.",
+                                static_cast<u32>(a.type), n, a.highest_vcn));
+            }
+        }
         // In a compressed attribute, a new hole inside a compression unit reads as compressed
         // data, not as zeros. So such an attribute cannot get a hole.
         if ((a.flags & attr_flags::compression_mask) != 0 && std::ranges::any_of(a.runs, outside)) {
@@ -685,6 +710,8 @@ private:
         }
         if (lost > 0) {
             log(std::format("Replaced {} clusters outside the volume with a sparse range in file {}.", lost, n));
+        }
+        if (lost > 0) {
             // A hole needs the sparse flag. Then the header also holds the size of the clusters in use,
             // of all pieces. The later pieces get the sparse flag after the store.
             a.flags |= attr_flags::sparse;
@@ -708,26 +735,7 @@ private:
         if ((vcns == 0 && a.data_size > 0) || vcns > std::numeric_limits<u64>::max() / cs) {
             return false;
         }
-        if (pieces.has(a)) {
-            // The next piece starts after highest_vcn, so highest_vcn must stay. Runs after it
-            // overlap the next piece (the reader does not use them): cut them.
-            if (vcns > a.highest_vcn + 1) {
-                RunList cut;
-                for (const auto& r : a.runs) {
-                    if (r.vcn > a.highest_vcn) {
-                        break;
-                    }
-                    Run c = r;
-                    const u64 room = a.highest_vcn - r.vcn;
-                    c.length = room < r.length ? room + 1 : r.length;
-                    cut.push_back(c);
-                }
-                a.runs = std::move(cut);
-                ++loss.sizes_cut;
-                log(std::format("Cut the runs of attribute {:#x} of file {} after VCN {}, where its next piece starts.",
-                                static_cast<u32>(a.type), n, a.highest_vcn));
-            }
-        } else if (vcns > 0 && a.highest_vcn + 1 != vcns) {
+        if (!goes_on && vcns > 0 && a.highest_vcn + 1 != vcns) {
             a.highest_vcn = vcns - 1;
             log(std::format("Corrected the last VCN of attribute {:#x} of file {}.", static_cast<u32>(a.type), n));
         }

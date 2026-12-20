@@ -3147,7 +3147,8 @@ TEST_CASE("the repair cuts the runs of a first piece after its last VCN and keep
     INFO((view.has_value() ? std::string() : view.error().message));
     REQUIRE(view.has_value());
     CHECK(runlist_clusters(view->runs) == total);
-    CHECK(r->data_loss.sizes_cut == 1);
+    // The reader never used the runs after the last VCN, so the cut loses nothing.
+    CHECK_FALSE(r->data_loss.any());
 }
 
 TEST_CASE("a corrupt hiberfil.sys record and a root index that cannot be read count as hibernated", "[hardening]") {
@@ -3565,4 +3566,61 @@ TEST_CASE("a mirror copy of record 0 whose first run is not where the boot secto
     dev->data()[mft_at] ^= std::byte{0xff};
     auto vol = Volume::open(*dev);
     CHECK_FALSE(vol.has_value());
+}
+
+TEST_CASE("a first piece whose last VCN is the largest VCN is not cut in each pass", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    {
+        // Split $DATA in two extents. The highest_vcn of the first extent is the largest VCN.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(big->record());
+        REQUIRE(base.has_value());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        REQUIRE(all.length >= 4);
+        const u64 k = all.length / 2;
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        MftRecord ext;
+        ext.number = er->record();
+        ext.sequence = er->sequence();
+        ext.flags = record_flags::in_use;
+        ext.base = base->ref();
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        tail.instance = ext.next_instance++;
+        ext.attrs.push_back(tail);
+        d->highest_vcn = std::numeric_limits<u64>::max();
+        std::vector<AttrListEntry> list;
+        for (const auto& a : base->attrs) {
+            list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
+        }
+        list.push_back({AttrType::data, 0, k, ext.ref(), tail.instance, {}});
+        std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+            return a.type != b.type ? a.type < b.type : a.lowest_vcn < b.lowest_vcn;
+        });
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = serialize_attribute_list(list);
+        al.instance = base->next_instance++;
+        base->attrs.push_back(al);
+        std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(ext).has_value());
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, RepairOptions{});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(std::ranges::none_of(r->actions, [](const std::string& a) { return a.starts_with("Cut the runs"); }));
+    CHECK(r->data_loss.sizes_cut == 0);
 }
