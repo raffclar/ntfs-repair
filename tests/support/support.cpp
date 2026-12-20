@@ -111,9 +111,8 @@ public:
         pending_[parent.record()].push_back(make_file_name_entry(file, a.value));
         rec->attrs.push_back(std::move(a));
         sort(*rec);
-        if (ns != FileNameSpace::dos) {
-            ++rec->link_count;
-        }
+        // Windows counts a DOS name in the link count too.
+        ++rec->link_count;
         return w_.store(*rec);
     }
 

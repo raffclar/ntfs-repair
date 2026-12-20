@@ -609,7 +609,7 @@ Result<NewFile> VolumeWriter::create_file(const NewFileSpec& spec) {
     rec.number = ref->record();
     rec.sequence = ref->sequence();
     rec.flags = record_flags::in_use | (spec.directory ? record_flags::directory : 0);
-    rec.link_count = spec.name_space == FileNameSpace::dos ? 0 : 1;
+    rec.link_count = 1;
 
     StandardInformation si;
     si.creation_time = si.modification_time = si.mft_modification_time = si.access_time = now;

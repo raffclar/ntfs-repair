@@ -37,6 +37,9 @@ All notable changes to this project are in this file. The format follows
 - A repair is refused when it leaves a problem that the volume did not have, more of a problem,
   or a worse one. `--force` overrides this. A failed check after the write returns exit code 3.
 - A `--report` file that cannot be written returns exit code 3.
+- The expected link count of a file now includes its DOS name, as Windows writes it: a file with a
+  Win32 name and a separate DOS name has link count 2. Before, `check` reported
+  `link_count_mismatch` on most files of a Windows volume with 8.3 names on.
 - Findings over the `--max-findings` limit are the same for each `-j` value.
 - An unclean `$LogFile` is now an `info` finding, so `check` returns 0 for it. Windows with Fast
   Startup leaves the log unclean on a healthy volume. A repair still needs `--discard-log`.

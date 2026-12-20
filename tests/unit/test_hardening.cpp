@@ -5226,3 +5226,42 @@ TEST_CASE("one DOS name pairs with only one Win32 name in a directory", "[harden
     g.names.push_back(NameLink{FileRef(6, 6), FileNameSpace::dos, u"LONGNA~1.TXT", {}, 0});
     CHECK(correct_namespace(g, dir, FileNameSpace::win32, u"Long name one.txt") == FileNameSpace::posix);
 }
+
+TEST_CASE("a DOS name counts in the link count, as Windows counts it", "[hardening]") {
+    auto dev = volume();
+    auto f = test::find_path(*dev, "/docs/LongFileName.txt");
+    REQUIRE(f.has_value());
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(f->record());
+        REQUIRE(rec.has_value());
+        // A Win32 name and its DOS name: two $FILE_NAME attributes and two index entries.
+        CHECK(rec->record.link_count == 2);
+    }
+    auto c = check_volume(*dev);
+    REQUIRE(c.has_value());
+    CHECK(c->count(Code::link_count_mismatch) == 0);
+    // A link count that leaves out the DOS name is wrong, and the repair counts the DOS name.
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(f->record());
+        REQUIRE(rec.has_value());
+        rec->link_count = 1;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto bad = check_volume(*dev);
+    REQUIRE(bad.has_value());
+    CHECK(bad->count(Code::link_count_mismatch) == 1);
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto after = (*vol)->read_record(f->record());
+    REQUIRE(after.has_value());
+    CHECK(after->record.link_count == 2);
+}

@@ -844,14 +844,15 @@ private:
                     res_.model.records_to_rewrite.insert(n);
                 }
             }
-            u16 expected = 0;
-            for (const auto& nl : f.names) {
-                expected = static_cast<u16>(expected + (nl.name_space == FileNameSpace::dos ? 0 : 1));
-            }
-            if (f.is_directory() && expected > 1) {
+            // Windows counts each $FILE_NAME in the link count, a DOS name too: each name has its own
+            // entry in the index of the directory. A Win32 and DOS name is one attribute.
+            const auto expected = static_cast<u16>(f.names.size());
+            const auto links = static_cast<u16>(
+                std::ranges::count_if(f.names, [](const NameLink& nl) { return nl.name_space != FileNameSpace::dos; }));
+            if (f.is_directory() && links > 1) {
                 add(Code::directory_hard_link, n,
                     std::format("directory {} has {} names; a directory can have only one name (and its DOS name)", n,
-                                expected));
+                                links));
             }
             if (!f.names.empty() && f.link_count != expected) {
                 add(Code::link_count_mismatch, n,
