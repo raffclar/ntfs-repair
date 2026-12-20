@@ -299,6 +299,16 @@ void VolumeWriter::replace_cluster_bitmap(const std::vector<u64>& words) {
     ++bitmap_changes_;
 }
 
+void VolumeWriter::release_clusters(const ClusterMark& mark, std::span<const Run> runs) {
+    for (const auto& r : runs) {
+        if (!r.sparse()) {
+            set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+        }
+    }
+    bitmap_changes_ = mark.changes;
+    cluster_bitmap_dirty_ = mark.dirty;
+}
+
 Result<RunList> VolumeWriter::allocate_clusters(u64 count) {
     const u64 clusters = vol_->cluster_count();
     auto free_at = [&](u64 c) {

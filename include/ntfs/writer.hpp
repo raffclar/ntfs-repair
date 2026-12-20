@@ -55,6 +55,15 @@ public:
     // Sets the clusters that the writer must never use, for example clusters that the checker saw in use.
     void reserve_clusters(const std::vector<u64>& words) { reserved_ = words; }
     [[nodiscard]] Result<RunList> allocate_clusters(u64 count);
+    // The state of the cluster bitmap before a step allocates clusters that it can give back.
+    struct ClusterMark {
+        u64 changes = 0;
+        bool dirty = false;
+    };
+    [[nodiscard]] ClusterMark cluster_mark() const noexcept { return {bitmap_changes_, cluster_bitmap_dirty_}; }
+    // Frees the clusters of runs, which allocate_clusters gave after mark, and sets the change
+    // count back to mark. Use it only when nothing that the step wrote refers to these clusters.
+    void release_clusters(const ClusterMark& mark, std::span<const Run> runs);
     // Sets the records whose clusters another record also uses. rebuild_index gives such a record
     // new clusters, and keeps its old clusters in use for the other record.
     void keep_runs_of(std::set<u64> records) { shared_records_ = std::move(records); }

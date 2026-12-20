@@ -2511,3 +2511,31 @@ TEST_CASE("the refusal to grow a $MFT that shares clusters changes nothing", "[h
     REQUIRE_FALSE(s.has_value());
     CHECK((*w)->changes() == before);
 }
+
+TEST_CASE("a read error in a cross-linked cluster skips the step that separates the clusters", "[hardening]") {
+    auto dev = volume();
+    REQUIRE(test::corrupt(*dev, "cross-link").has_value());
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 from = 0;
+    u64 to = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(big->record());
+        REQUIRE(rec.has_value());
+        const auto* data = rec->find(AttrType::data);
+        REQUIRE(data != nullptr);
+        REQUIRE_FALSE(data->runs.empty());
+        const u64 cs = (*w)->volume().cluster_size();
+        // Every cluster of big.bin, so the shared clusters too, gives a read error.
+        from = static_cast<u64>(data->runs.front().lcn) * cs;
+        to = from + data->runs.front().length * cs;
+    }
+    BadClusterDevice bad(*dev, from, to);
+    OverlayDevice ov(bad);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(std::ranges::any_of(
+        r->actions, [](const std::string& a) { return a.starts_with("Did not separate the cross-linked clusters"); }));
+}

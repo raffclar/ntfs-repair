@@ -817,6 +817,14 @@ private:
         }
         const u64 cs = writer_->volume().cluster_size();
         u64 moved = 0;
+        // Until the record is stored, only the new clusters hold copies. On a failure, free them
+        // again, so that the step changed nothing and the repair can skip it.
+        const auto mark = writer_->cluster_mark();
+        RunList taken;
+        auto give_back = [&](Error e) -> Status {
+            writer_->release_clusters(mark, taken);
+            return std::unexpected(std::move(e));
+        };
         for (auto& a : rec->attrs) {
             if (a.resident) {
                 continue;
@@ -829,19 +837,20 @@ private:
                 }
                 auto fresh = writer_->allocate_clusters(r.length);
                 if (!fresh) {
-                    return std::unexpected(fresh.error());
+                    return give_back(fresh.error());
                 }
+                taken.insert(taken.end(), fresh->begin(), fresh->end());
                 u64 done = 0;
                 for (auto piece : *fresh) {
                     for (u64 i = 0; i < piece.length; ++i) {
                         auto data =
                             writer_->volume().device().read_bytes((static_cast<u64>(r.lcn) + done + i) * cs, cs);
                         if (!data) {
-                            return std::unexpected(data.error());
+                            return give_back(data.error());
                         }
                         if (auto s = writer_->volume().device().write((static_cast<u64>(piece.lcn) + i) * cs, *data);
                             !s) {
-                            return s;
+                            return give_back(s.error());
                         }
                     }
                     piece.vcn = r.vcn + done;
