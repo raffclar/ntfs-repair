@@ -608,13 +608,16 @@ private:
             u64 first_vcn = ~u64{0};      // the lowest VCN of the later pieces
             std::optional<u64> used;      // the clusters in use in the later pieces
             std::vector<FileRef> records; // the records that hold the later pieces
+            bool agrees = true;           // each later piece starts at the VCN that the list gives
         };
         bool unknown = false;
         std::map<std::pair<AttrType, std::u16string>, Info> attrs;
         [[nodiscard]] bool has(const Attribute& a) const { return unknown || attrs.contains({a.type, a.name}); }
+        // The later pieces of the attribute, when the list and the pieces agree. When they do not,
+        // the start of the next piece is not known.
         [[nodiscard]] const Info* find(const Attribute& a) const {
             const auto it = attrs.find({a.type, a.name});
-            return it == attrs.end() ? nullptr : &it->second;
+            return it == attrs.end() || !it->second.agrees ? nullptr : &it->second;
         }
     };
     LaterPieces later_pieces(const MftRecord& rec) {
@@ -636,6 +639,14 @@ private:
                 auto& info = p.attrs[{e.type, e.name}];
                 info.first_vcn = std::min(info.first_vcn, e.lowest_vcn);
                 info.records.push_back(e.ref);
+                // The reader joins the pieces by the lowest VCN in each piece. It must be the VCN
+                // that the list gives.
+                auto seg = e.ref.record() == rec.number ? Result<MftRecord>(rec) : writer_->load(e.ref.record());
+                const bool same = seg && std::ranges::any_of(seg->attrs, [&](const Attribute& a) {
+                                      return a.type == e.type && a.name == e.name && a.instance == e.instance &&
+                                             !a.resident && a.lowest_vcn == e.lowest_vcn;
+                                  });
+                info.agrees = info.agrees && same;
             }
         }
         // The clusters in use in the later pieces. A hole in the first piece changes the

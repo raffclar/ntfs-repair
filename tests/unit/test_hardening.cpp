@@ -3622,8 +3622,9 @@ TEST_CASE("a mirror copy of record 0 whose first run is not where the boot secto
 
 // Splits $DATA of a file with one run in two extents. The second extent starts at VCN k, half of
 // the clusters. The runs of the first extent map k - first_runs_less clusters, and its highest_vcn
-// is k - 1 + first_highest_more. Gives the number of clusters of the attribute.
-u64 split_data(MemoryDevice& dev, u64 number, u64 first_runs_less, i64 first_highest_more) {
+// is k - 1 + first_highest_more. The attribute list says that the second extent starts at
+// k - list_less. Gives the number of clusters of the attribute.
+u64 split_data(MemoryDevice& dev, u64 number, u64 first_runs_less, i64 first_highest_more, u64 list_less = 0) {
     auto w = VolumeWriter::open(dev);
     REQUIRE(w.has_value());
     auto base = (*w)->load(number);
@@ -3654,7 +3655,7 @@ u64 split_data(MemoryDevice& dev, u64 number, u64 first_runs_less, i64 first_hig
     for (const auto& a : base->attrs) {
         list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
     }
-    list.push_back({AttrType::data, 0, k, ext.ref(), tail.instance, {}});
+    list.push_back({AttrType::data, 0, k - list_less, ext.ref(), tail.instance, {}});
     std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
         return a.type != b.type ? a.type < b.type : a.lowest_vcn < b.lowest_vcn;
     });
@@ -4324,4 +4325,25 @@ TEST_CASE("a check knows the records of zeros that an earlier check found in use
     auto told = check_volume(*dev, o);
     REQUIRE(told.has_value());
     CHECK(told->model.entries_of_zero_records.size() == 1);
+}
+
+TEST_CASE("the runs of a first piece are not cut when the attribute list gives another start for the next piece",
+          "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    // The highest_vcn of the first extent is one cluster too high, and the list says that the
+    // second extent starts 2 clusters before its real start.
+    const u64 total = split_data(*dev, big->record(), 0, 1, 2);
+    const u64 k = total / 2;
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    const auto* d = rec->record.find(AttrType::data);
+    REQUIRE(d != nullptr);
+    CHECK(runlist_clusters(d->runs) == k);
 }
