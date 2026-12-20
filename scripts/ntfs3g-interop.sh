@@ -59,12 +59,12 @@ while read -r kind name; do
             failures=$((failures + 1))
             continue
         fi
-        # check exits with 1, 2 or 3 when it finds problems. A higher exit is a crash or a usage
-        # error, and fails the image.
+        # The manifest expects a clean volume, so the check after the repair must exit with 0. Exit
+        # 3 also means that the volume could not be checked.
         rc=0
         json=$("$chkdsk" check --json -v "$img") || rc=$?
-        if ((rc > 3)); then
-            echo "FAIL  $name (the check after the repair exited with $rc)"
+        if ((rc != 0)); then
+            echo "FAIL  $name (the check after the repair exited with $rc, but the manifest expects a clean volume)"
             failures=$((failures + 1))
             continue
         fi
