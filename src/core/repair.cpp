@@ -708,8 +708,11 @@ private:
                             ? a.highest_vcn + 1 - mapped
                             : 0;
         // In a compressed attribute, a new hole inside a compression unit reads as compressed
-        // data, not as zeros. So such an attribute cannot get a hole.
-        if ((a.flags & attr_flags::compression_mask) != 0 && (gap > 0 || std::ranges::any_of(a.runs, outside))) {
+        // data, not as zeros. So such an attribute cannot get a hole. Only $DATA of a user file can
+        // be sparse: a sparse index or bitmap is not valid.
+        const bool hole_ok =
+            (a.flags & attr_flags::compression_mask) == 0 && a.type == AttrType::data && n >= sysfile::first_user;
+        if (!hole_ok && (gap > 0 || std::ranges::any_of(a.runs, outside))) {
             return false;
         }
         u64 lost = 0;

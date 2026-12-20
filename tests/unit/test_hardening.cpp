@@ -4180,3 +4180,32 @@ TEST_CASE("a corrupt record whose name hiberfil.sys crosses the end of a sector 
     REQUIRE(r.has_value());
     CHECK(r->model.hibernated);
 }
+
+TEST_CASE("an index allocation with a run outside the volume does not become sparse", "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(many->record());
+        REQUIRE(rec.has_value());
+        auto* ia = rec->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(ia != nullptr);
+        REQUIRE_FALSE(ia->runs.empty());
+        ia->runs.back().lcn = static_cast<i64>((*w)->volume().cluster_count() + 100);
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.ranges_zeroed == 0);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(many->record());
+    REQUIRE(rec.has_value());
+    if (const auto* ia = rec->record.find(AttrType::index_allocation, u"$I30"); ia != nullptr) {
+        CHECK((ia->flags & attr_flags::sparse) == 0);
+    }
+}
