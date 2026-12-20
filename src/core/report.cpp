@@ -46,7 +46,8 @@ std::vector<std::string> diagnose(const CheckResult& r) {
     if (r.count(Code::volume_hibernated) > 0) {
         out.emplace_back(
             "Windows is hibernated or used Fast Startup, so the volume is still in use by Windows. A repair is "
-            "refused. Start Windows and shut it down fully, or turn off Fast Startup.");
+            "refused. Start Windows and shut it down fully, or turn off Fast Startup. If hiberfil.sys cannot be read, "
+            "delete it in Windows with 'powercfg /h off'.");
     }
     if (r.count(Code::logfile_unclean) > 0) {
         out.emplace_back(

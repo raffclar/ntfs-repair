@@ -1374,7 +1374,7 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
             Errc::unsupported,
             "Windows is hibernated (or shut down with Fast Startup), and it will write its cached data back over "
             "a repair. Start Windows and shut it down fully (hold Shift when you click Shut down), or turn off "
-            "Fast Startup, then repair");
+            "Fast Startup, then repair. If hiberfil.sys cannot be read, delete it in Windows with 'powercfg /h off'");
     }
     if (out.before.count(Code::logfile_unclean) > 0 && !opts.discard_log) {
         return fail(Errc::unsupported,

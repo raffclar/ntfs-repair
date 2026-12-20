@@ -2435,3 +2435,44 @@ TEST_CASE("a user file that still shares clusters with a system file stops the r
     CHECK(r.error().message.find("system file") != std::string::npos);
     CHECK(dev->data() == before);
 }
+
+TEST_CASE("a hiberfil.sys record that cannot be read or is corrupt counts as hibernated", "[hardening]") {
+    const auto variant = GENERATE(0, 1);
+    CAPTURE(variant);
+    auto dev = volume();
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"hiberfil.sys";
+        s.data = Bytes(8192, std::byte{0});
+        std::ranges::copy(std::string_view("hibr"), reinterpret_cast<char*>(s.data.data()));
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        // The root index lists the file.
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        auto entries = walk_index((*w)->volume(), *root, u"$I30").entries;
+        entries.push_back(make_file_name_entry(made->ref, made->file_name));
+        const Collator coll(Collation::file_name, &(*w)->upcase());
+        std::ranges::sort(entries, [&](const auto& a, const auto& b) { return coll.compare(a.key, b.key) < 0; });
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(made->ref.record());
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    if (variant == 0) {
+        // A torn write: the last bytes of the first sector do not match the update sequence.
+        dev->data()[off + 510] ^= std::byte{0xff};
+    }
+    BadClusterDevice bad(*dev, variant == 1 ? off : 0, variant == 1 ? off + 1024 : 0);
+    auto r = check_volume(bad);
+    REQUIRE(r.has_value());
+    CHECK(r->model.hibernated);
+}

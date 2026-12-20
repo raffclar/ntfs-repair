@@ -1006,21 +1006,43 @@ private:
     // hibernated: a repair of a hibernated volume is lost when Windows resumes.
     void check_hibernation() {
         const auto& files = res_.model.files;
+        auto hiberfil = [](std::u16string_view name) {
+            if (name.size() != 12) {
+                return false;
+            }
+            std::string ascii;
+            for (char16_t c : name) {
+                ascii += static_cast<char>(c < 0x80 ? std::tolower(static_cast<int>(c)) : '?');
+            }
+            return ascii == "hiberfil.sys";
+        };
+        // The names of a record that cannot be read or is corrupt are not known. The root index
+        // can still give its name.
+        if (auto root = vol_->read_record(sysfile::root); root) {
+            std::set<u64> broken;
+            for (const auto& e : walk_index(*vol_, root->record, u"$I30").entries) {
+                auto key = FileNameAttr::parse(e.key);
+                const u64 t = e.file_ref().record();
+                if (key && hiberfil(key->name) &&
+                    (unknown_record(t) || (t < nrec_ && files[t].state == RecordState::corrupt))) {
+                    broken.insert(t);
+                }
+            }
+            for (u64 t : broken) {
+                res_.model.hibernated = true;
+                add(Code::volume_hibernated, t,
+                    std::format("the file record of hiberfil.sys ({}) cannot be read, so the check cannot tell if "
+                                "Windows is hibernated; it assumes that it is",
+                                t));
+            }
+        }
         for (u64 n = sysfile::first_user; n < nrec_; ++n) {
             const auto& f = files[n];
             if (!f.usable() || !f.is_base()) {
                 continue;
             }
-            const bool named = std::ranges::any_of(f.names, [](const NameLink& nl) {
-                if (nl.parent.record() != sysfile::root || nl.name.size() != 12) {
-                    return false;
-                }
-                std::string ascii;
-                for (char16_t c : nl.name) {
-                    ascii += static_cast<char>(c < 0x80 ? std::tolower(static_cast<int>(c)) : '?');
-                }
-                return ascii == "hiberfil.sys";
-            });
+            const bool named = std::ranges::any_of(
+                f.names, [&](const NameLink& nl) { return nl.parent.record() == sysfile::root && hiberfil(nl.name); });
             if (!named) {
                 continue;
             }
