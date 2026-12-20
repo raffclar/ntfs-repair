@@ -579,7 +579,8 @@ private:
             }
         };
         if (magic == 0) {
-            fi.zeros_marked_used = bit;
+            // Also a bit of the other copy of record 0: the bitmap of the copy in use can be damaged.
+            fi.zeros_marked_used = bit || test_bit(vol_->mft_bitmap_bits(), n);
             if (bit && n >= sysfile::first_normal) {
                 out.push_back(
                     make_finding(Code::mft_bitmap_mismatch_free, n,

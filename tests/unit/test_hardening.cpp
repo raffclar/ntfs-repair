@@ -4262,3 +4262,40 @@ TEST_CASE("a $MFT run shorter than one record that points to the header of anoth
     REQUIRE(bad.size() == 1);
     CHECK(bad.front().first == c1 * 512 / rs);
 }
+
+TEST_CASE("a moved $MFT run is found also when the $MFT bitmap of record 0 reads as zeros", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 cut = clusters_before(*dev, "/many/file-0010.txt");
+    const u64 z = free_zero_clusters(*dev, all.length - cut + 8);
+    // Record 0: a run moved onto zeroed clusters. The mirror copy is good.
+    const RunList moved{Run{0, all.lcn, cut}, Run{cut, static_cast<i64>(z), all.length - cut}};
+    set_mft_runs(*dev, moved, {all});
+    {
+        // The $BITMAP of record 0 also reads as zeros.
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        const u64 cs = (*vol)->cluster_size();
+        const u64 at = (*vol)->boot().mft_lcn * cs;
+        Bytes raw(dev->data().begin() + static_cast<std::ptrdiff_t>(at),
+                  dev->data().begin() + static_cast<std::ptrdiff_t>(at + (*vol)->record_size()));
+        REQUIRE(apply_fixups(raw).has_value());
+        auto parsed = parse_record(raw, 0, (*vol)->cluster_count());
+        REQUIRE(parsed.has_value());
+        auto* b = parsed->record.find(AttrType::bitmap);
+        REQUIRE(b != nullptr);
+        if (b->resident) {
+            std::ranges::fill(b->value, std::byte{0});
+        } else {
+            const u64 len = runlist_clusters(b->runs);
+            REQUIRE(len <= 8);
+            b->runs = {Run{0, static_cast<i64>(z + all.length - cut), len}};
+        }
+        auto out = serialize_record(parsed->record, (*vol)->record_size());
+        REQUIRE(out.has_value());
+        std::ranges::copy(*out, dev->data().begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->used_mft_mirror());
+}

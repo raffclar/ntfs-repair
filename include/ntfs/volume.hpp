@@ -38,6 +38,9 @@ public:
     [[nodiscard]] bool used_mft_mirror() const noexcept { return used_mirror_; }
     // True when record 0 and its $MFTMirr copy have different runs, and neither copy is better.
     [[nodiscard]] bool mft_copies_disagree() const noexcept { return mft_copies_disagree_; }
+    // The $MFT bitmap that the run check uses: of the copy of record 0 in use, or of both copies
+    // (joined by OR) when their runs differ.
+    [[nodiscard]] ByteSpan mft_bitmap_bits() const noexcept { return mft_bitmap_bits_; }
     // The records [first, end) in runs of $MFT that do not hold $MFT records (for example a run
     // that points to the wrong clusters). Their content is not known.
     [[nodiscard]] std::vector<std::pair<u64, u64>> bad_mft_record_ranges() const;
