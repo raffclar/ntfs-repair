@@ -3417,3 +3417,21 @@ TEST_CASE("a record that cannot be hiberfil.sys does not count as hibernated whe
     CHECK(r->count(Code::record_magic_invalid) == 1);
     CHECK(r->model.hibernated == (variant == 1));
 }
+
+TEST_CASE("a cut $MFT and a root index that cannot be read count as hibernated", "[hardening]") {
+    auto dev = volume();
+    const u64 cut = clusters_before(*dev, "/many/file-0039.txt");
+    (void)cut_mft_runs(*dev, cut, false);
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto ro = (*vol)->record_offset(sysfile::root);
+        REQUIRE(ro.has_value());
+        // A torn write in the root record: the root index cannot be read.
+        dev->data()[*ro + 510] ^= std::byte{0xff};
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    // hiberfil.sys can be after the cut.
+    CHECK(r->model.hibernated);
+}

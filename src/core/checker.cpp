@@ -1113,18 +1113,22 @@ private:
                 }
                 return true;
             };
-            u64 lost = mft_end_ < nrec_ ? mft_end_ : nrec_;
-            for (u64 n = sysfile::first_user; n < nrec_ && lost == nrec_; ++n) {
+            // The records after a cut of the $MFT runs are not known.
+            std::optional<u64> lost;
+            if (mft_end_ > nrec_) {
+                lost = nrec_;
+            }
+            for (u64 n = sysfile::first_user; n < nrec_ && !lost; ++n) {
                 if (can_be_hiberfil(n)) {
                     lost = n;
                 }
             }
-            if (!found && lost < nrec_) {
+            if (!found && lost) {
                 res_.model.hibernated = true;
                 add(Code::volume_hibernated, sysfile::root,
                     std::format("the root index cannot be read in full and record {} cannot be read, so the check "
                                 "cannot tell if Windows is hibernated; it assumes that it is",
-                                lost));
+                                *lost));
             }
         }
         for (u64 n = sysfile::first_user; n < nrec_; ++n) {
