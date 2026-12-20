@@ -3511,6 +3511,41 @@ TEST_CASE("a new record is not put in a $MFT run that does not hold $MFT records
     }
 }
 
+TEST_CASE("record 0 with a bad run is not copied over a mirror copy that has another bad run", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 c1 = clusters_before(*dev, "/many/file-0039.txt");
+    const u64 c2 = c1 + (all.length - c1) / 2;
+    REQUIRE(c1 < c2);
+    REQUIRE(c2 < all.length);
+    const u64 to = free_zero_clusters(*dev, c2 - c1);
+    // Record 0: the second run points to zeroed clusters. The mirror copy: the third run is sparse.
+    const RunList primary{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(to), c2 - c1},
+                          Run{c2, all.lcn + static_cast<i64>(c2), all.length - c2}};
+    const RunList mirror{Run{0, all.lcn, c2}, Run{c2, -1, all.length - c2}};
+    set_mft_runs(*dev, primary, mirror);
+    u64 mirror_at = 0;
+    u32 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        CHECK_FALSE((*vol)->used_mft_mirror());
+        CHECK_FALSE((*vol)->bad_mft_record_ranges().empty());
+        mirror_at = (*vol)->boot().mftmirr_lcn * (*vol)->cluster_size();
+        rs = (*vol)->record_size();
+    }
+    auto mirror_copy = [&](const Device& d) {
+        Bytes b(rs);
+        REQUIRE(const_cast<Device&>(d).read(mirror_at, b).has_value());
+        return b;
+    };
+    const Bytes before = mirror_copy(*dev);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(mirror_copy(ov) == before);
+}
+
 TEST_CASE("a mirror copy of record 0 whose first run is not where the boot sector says is not used", "[hardening]") {
     auto dev = volume();
     const Run all = mft_run(*dev);

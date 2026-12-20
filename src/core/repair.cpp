@@ -366,6 +366,7 @@ private:
         const u32 rs = vol.record_size();
         const u64 count = std::min<u64>(mirror_records, d->data_size / rs);
         const u64 clusters = vol.cluster_count();
+        const bool bad_mft_runs = !vol.bad_mft_record_ranges().empty();
         auto good = [&](const Bytes& raw, u64 i) {
             Bytes copy = raw;
             if (!apply_fixups(copy)) {
@@ -383,6 +384,12 @@ private:
             if (i == sysfile::mft && vol.mft_copies_disagree()) {
                 log("The two copies of $MFT record 0 have different runs, and neither copy is better; neither copy "
                     "was written.");
+                continue;
+            }
+            // When a run of $MFT holds no $MFT records, the runs of the copy in use are wrong too.
+            // The other copy can hold the right runs, so keep it.
+            if (i == sysfile::mft && bad_mft_runs) {
+                log("A run of $MFT does not hold $MFT records, so neither copy of $MFT record 0 was written.");
                 continue;
             }
             const bool m_ok = mirror && good(*mirror, i);
