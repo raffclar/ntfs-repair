@@ -439,16 +439,18 @@ private:
     }
 
     // True when no record is corrupt, cannot be read or reads as zeros while in use, so the names of
-    // all files are known.
-    [[nodiscard]] bool all_records_known() const {
+    // all files are known. With zeros_known, a record of zeros that the $MFT bitmap marks in use does
+    // not count: the caller knows every name that such a record can have lost.
+    [[nodiscard]] bool all_records_known(bool zeros_known = false) const {
         const auto& vol = writer_->volume();
         if (!vol.bad_mft_record_ranges().empty() ||
             vol.mft_data().data_size / vol.record_size() > vol.mft_record_count()) {
             return false; // records in a bad run of $MFT, or after a cut of its runs, are not known
         }
         // A record that reads as zeros, but that the $MFT bitmap marks in use, lost its names too.
-        return std::ranges::none_of(files_, [](const FileInfo& f) {
-            return f.state == RecordState::corrupt || f.state == RecordState::unreadable || f.zeros_marked_used;
+        return std::ranges::none_of(files_, [&](const FileInfo& f) {
+            return f.state == RecordState::corrupt || f.state == RecordState::unreadable ||
+                   (f.zeros_marked_used && !zeros_known);
         });
     }
 
@@ -482,6 +484,11 @@ private:
         DataLoss loss;
         // Read the list before the loop below moves the attributes out of rec.
         const auto pieces = later_pieces(rec);
+        // When the walk of the directory index reads every block that an entry uses, the rebuild
+        // knows every name in the index. A name that points to a record of zeros is then counted
+        // as lost when the index is rebuilt, and a free record of zeros (a leak) holds no name.
+        const bool i30_walk_complete = rec.find(AttrType::index_allocation, u"$I30") != nullptr &&
+                                       walk_index(writer_->volume(), rec, u"$I30").complete;
         bool made_sparse = false;
         std::vector<PieceRef> sparse_pieces;
         std::vector<Attribute> keep;
@@ -510,7 +517,7 @@ private:
                 // The blocks of a directory index hold only names that the files also hold. When
                 // every record can be read, a rebuild of the index from those names loses nothing.
                 if (a.type == AttrType::index_allocation && a.name == u"$I30" &&
-                    !bad_offsets.contains(a.offset_in_record) && all_records_known()) {
+                    !bad_offsets.contains(a.offset_in_record) && all_records_known(i30_walk_complete)) {
                     extra_dirs_.insert(n);
                     continue;
                 }

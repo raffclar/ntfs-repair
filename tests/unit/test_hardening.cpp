@@ -5092,3 +5092,56 @@ TEST_CASE("the diagnosis of a cut $MFT does not say that the two copies of recor
     CHECK(std::ranges::none_of(
         notes, [](const std::string& s) { return s.find("two copies of $MFT record 0") != std::string::npos; }));
 }
+
+TEST_CASE("a free record of zeros that the $MFT bitmap marks in use does not block an index rebuild that loses no name",
+          "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        // A leak: a free record of zeros that the $MFT bitmap marks in use.
+        const u32 rs = (*w)->volume().record_size();
+        u64 leak = 0;
+        for (u64 n = (*w)->volume().mft_record_count(); n-- > sysfile::first_user;) {
+            if (!(*w)->mft_bit(n)) {
+                leak = n;
+                break;
+            }
+        }
+        REQUIRE(leak != 0);
+        (*w)->set_mft_bit(leak, true);
+        const u64 off = *(*w)->volume().record_offset(leak);
+        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(off), rs, std::byte{0});
+        // The index allocation of /many gets one more block, which no entry uses, in a run outside
+        // the volume. The walk of the index reads every block that an entry uses.
+        auto rec = (*w)->load(many->record());
+        REQUIRE(rec.has_value());
+        auto* ia = rec->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(ia != nullptr);
+        REQUIRE_FALSE(ia->runs.empty());
+        const u64 cs = (*w)->volume().cluster_size();
+        const u64 bs = (*w)->volume().boot().index_block_size;
+        REQUIRE(bs >= cs);
+        const Run& tail = ia->runs.back();
+        ia->runs.push_back(
+            Run{tail.vcn + tail.length, static_cast<i64>((*w)->volume().cluster_count() + 100), bs / cs});
+        ia->allocated_size += bs;
+        ia->data_size += bs;
+        ia->initialized_size += bs;
+        ia->highest_vcn += bs / cs;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE(before->count(Code::attr_runlist_out_of_volume) > 0);
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    // The index is rebuilt from the names of the files. The leak holds no name, so no name is lost.
+    CHECK_FALSE(r->data_loss.any());
+    CHECK(r->clean);
+    CHECK(test::find_path(*dev, "/many/file-0003.txt").has_value());
+}
