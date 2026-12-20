@@ -233,7 +233,9 @@ release.
    the draft. The run keeps the build files for 7 days. After that, re-run all jobs of the run, so
    that it builds them again: the verify job accepts a tag that points to the commit when its
    release is not published, also when main moved after the commit. A release that is published
-   already cannot change, and the job stops with an error.
+   already cannot change, and the job stops with an error. GitHub allows a re-run for about 30 days.
+   After that, an admin deletes the draft release and the tag, and then moves `release` to the
+   tip of main again.
 
 The release steps always come from main: GitHub takes a `workflow_run` workflow from the default
 branch. The rulesets in `.github/rulesets` let only an admin move `release` (fast-forward only)
