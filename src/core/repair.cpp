@@ -416,15 +416,17 @@ private:
         return {};
     }
 
-    // True when no record is corrupt or cannot be read, so the names of all files are known.
+    // True when no record is corrupt, cannot be read or reads as zeros while in use, so the names of
+    // all files are known.
     [[nodiscard]] bool all_records_known() const {
         const auto& vol = writer_->volume();
         if (!vol.bad_mft_record_ranges().empty() ||
             vol.mft_data().data_size / vol.record_size() > vol.mft_record_count()) {
             return false; // records in a bad run of $MFT, or after a cut of its runs, are not known
         }
+        // A record that reads as zeros, but that the $MFT bitmap marks in use, lost its names too.
         return std::ranges::none_of(files_, [](const FileInfo& f) {
-            return f.state == RecordState::corrupt || f.state == RecordState::unreadable;
+            return f.state == RecordState::corrupt || f.state == RecordState::unreadable || f.zeros_marked_used;
         });
     }
 

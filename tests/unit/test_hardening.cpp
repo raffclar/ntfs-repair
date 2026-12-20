@@ -4571,3 +4571,38 @@ TEST_CASE("a restore of record 0 from the mirror copy does not write the old $MF
     CHECK(r->data_loss.entries_dropped == 0);
     CHECK(test::find_path(*dev, "/many/file-0005.txt").has_value());
 }
+
+TEST_CASE("a deleted directory index is data loss while a record of the directory reads as zeros", "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    auto f = test::find_path(*dev, "/many/file-0003.txt");
+    REQUIRE(many.has_value());
+    REQUIRE(f.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(many->record());
+        REQUIRE(rec.has_value());
+        auto* ia = rec->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(ia != nullptr);
+        REQUIRE_FALSE(ia->runs.empty());
+        // No block of the index can be read.
+        for (auto& run : ia->runs) {
+            run.lcn = static_cast<i64>((*w)->volume().cluster_count() + 100 + run.vcn);
+        }
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    {
+        // The record of the file reads as zeros. The $MFT bitmap still marks it in use.
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        const u64 off = *(*vol)->record_offset(f->record());
+        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(off), (*vol)->record_size(), std::byte{0});
+    }
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    // The names in the blocks that cannot be read are not known, so the delete can lose a name.
+    CHECK(r->data_loss.any());
+}
