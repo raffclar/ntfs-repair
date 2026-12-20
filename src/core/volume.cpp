@@ -6,6 +6,7 @@
 #include "ntfs/record.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 
 namespace ntfs {
@@ -395,6 +396,15 @@ Result<Bytes> Volume::read_attribute(const MftRecord& base, AttrType type, std::
     return data;
 }
 
+namespace {
+// True when two runlists map the same clusters, also when they split the runs in other places.
+bool same_runs(RunList a, RunList b) {
+    runlist_normalize(a);
+    runlist_normalize(b);
+    return a == b;
+}
+} // namespace
+
 Status Volume::bootstrap_mft() {
     const u64 rs = boot_.mft_record_size;
     auto load = [&](u64 lcn) -> Result<RecordParse> {
@@ -425,23 +435,35 @@ Status Volume::bootstrap_mft() {
         rec = std::move(mirror);
         data = rec->record.find(AttrType::data);
     }
-    // A damaged runlist in record 0 (for example a run made sparse) maps fewer records than the
-    // $DATA size. Then use the runlist of the mirror copy if it maps more records.
-    if (!used_mirror_ && rec->record.find(AttrType::attribute_list) == nullptr &&
-        mapped_bytes(data->runs) < data->data_size) {
+    // A damaged runlist in record 0 can point to the wrong clusters, or make a run sparse. When the
+    // runs of the $MFTMirr copy are different, use the copy whose runs lead to the right records.
+    // The first run of the mirror copy must start where the boot sector says, as record 0 does.
+    if (!used_mirror_ && rec->record.find(AttrType::attribute_list) == nullptr) {
         auto mirror = load(boot_.mftmirr_lcn);
         const Attribute* mdata = mirror && mirror->record.in_use() ? mirror->record.find(AttrType::data) : nullptr;
         if (mdata != nullptr && !mdata->resident && !mdata->runs.empty() &&
-            mirror->record.find(AttrType::attribute_list) == nullptr &&
-            mapped_bytes(mdata->runs) > mapped_bytes(data->runs)) {
-            open_findings_.push_back(make_finding(
-                Code::mft_system_record_bad, 0,
-                std::format("the runs of $MFT record 0 map {} bytes, and the runs of its $MFTMirr copy map {} "
-                            "bytes; using $MFTMirr",
-                            mapped_bytes(data->runs), mapped_bytes(mdata->runs))));
-            used_mirror_ = true;
-            rec = std::move(mirror);
-            data = rec->record.find(AttrType::data);
+            mirror->record.find(AttrType::attribute_list) == nullptr && !same_runs(mdata->runs, data->runs) &&
+            mdata->runs.front().lcn >= 0 && static_cast<u64>(mdata->runs.front().lcn) == boot_.mft_lcn) {
+            const u64 bad_p = bad_mft_runs(data->runs, data->initialized_size);
+            const u64 bad_m = bad_mft_runs(mdata->runs, mdata->initialized_size);
+            const u64 mapped_p = mapped_bytes(data->runs);
+            const u64 mapped_m = mapped_bytes(mdata->runs);
+            if (bad_m < bad_p || (bad_m == bad_p && mapped_m > mapped_p)) {
+                open_findings_.push_back(make_finding(
+                    Code::mft_system_record_bad, 0,
+                    std::format("the runs of $MFT record 0 lead to {} bad runs and map {} bytes, and the runs of its "
+                                "$MFTMirr copy lead to {} bad runs and map {} bytes; using $MFTMirr",
+                                bad_p, mapped_p, bad_m, mapped_m)));
+                used_mirror_ = true;
+                rec = std::move(mirror);
+                data = rec->record.find(AttrType::data);
+            } else if (bad_m == bad_p && mapped_m == mapped_p) {
+                // Neither copy is better. Use record 0, but do not copy it over the mirror.
+                open_findings_.push_back(make_finding(
+                    Code::mft_system_record_bad, 0,
+                    "$MFT record 0 and its $MFTMirr copy have different runs, and neither copy is better"));
+                mft_copies_disagree_ = true;
+            }
         }
     }
     mft_data_ = *data;
@@ -472,6 +494,51 @@ Status Volume::bootstrap_mft() {
 // millions of records, and a crafted run cannot make the sum or the product wrap.
 u64 Volume::mapped_mft_bytes() const {
     return mapped_bytes(mft_runs_);
+}
+
+// True when a run of $MFT does not hold $MFT records. Up to 8 records that start in the run and in
+// the initialized size are read, spread over the run. The run is bad when none of them has the
+// FILE (or BAAD) signature with its own record number. A sparse run, a run outside the volume and
+// a read error also count. One damaged record in a good run does not make the run bad.
+bool Volume::mft_run_bad(const Run& r, u64 initialized) const {
+    const u64 cs = boot_.cluster_size;
+    const u64 rs = boot_.mft_record_size;
+    const u64 clusters = std::min(boot_.total_clusters(), dev_.size() / cs);
+    constexpr u64 max = std::numeric_limits<u64>::max();
+    if (r.length == 0 || r.vcn > max / cs || r.length > (max - r.vcn * cs) / cs) {
+        return true;
+    }
+    const u64 start = r.vcn * cs;
+    const u64 end = std::min(start + r.length * cs, initialized);
+    const u64 first = div_ceil(start, rs);
+    if (first * rs + rs > end) {
+        return false; // no record that was written starts in this run
+    }
+    const u64 last = end / rs - 1;
+    if (r.sparse() || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn)) {
+        return true;
+    }
+    const u64 samples = std::min<u64>(8, last - first + 1);
+    for (u64 j = 0; j < samples; ++j) {
+        const u64 index = samples == 1 ? first : first + (last - first) * j / (samples - 1);
+        auto raw = dev_.read_bytes(static_cast<u64>(r.lcn) * cs + (index * rs - start), static_cast<std::size_t>(rs));
+        if (!raw) {
+            continue;
+        }
+        const u32 magic = get<u32>(*raw, 0);
+        if (magic == magic_baad) {
+            return false;
+        }
+        // NTFS 3.1 keeps the record number at 0x2C. Older records have the update sequence there.
+        if (magic == magic_file && (get<u16>(*raw, 4) < 0x30 || get<u32>(*raw, 0x2C) == static_cast<u32>(index))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+u64 Volume::bad_mft_runs(const RunList& runs, u64 initialized) const {
+    return static_cast<u64>(std::ranges::count_if(runs, [&](const Run& r) { return mft_run_bad(r, initialized); }));
 }
 
 u64 Volume::mapped_bytes(const RunList& runs) const {

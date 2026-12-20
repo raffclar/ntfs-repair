@@ -33,6 +33,8 @@ public:
     [[nodiscard]] bool upcase_from_volume() const noexcept { return upcase_ok_; }
     [[nodiscard]] bool used_backup_boot() const noexcept { return used_backup_boot_; }
     [[nodiscard]] bool used_mft_mirror() const noexcept { return used_mirror_; }
+    // True when record 0 and its $MFTMirr copy have different runs, and neither copy is better.
+    [[nodiscard]] bool mft_copies_disagree() const noexcept { return mft_copies_disagree_; }
     // The problems that open() found. The checker reports them in stage 0.
     [[nodiscard]] const std::vector<Finding>& open_findings() const noexcept { return open_findings_; }
 
@@ -78,6 +80,8 @@ private:
     [[nodiscard]] u64 limit_mft_records();
     [[nodiscard]] u64 mapped_mft_bytes() const;
     [[nodiscard]] u64 mapped_bytes(const RunList& runs) const;
+    [[nodiscard]] bool mft_run_bad(const Run& r, u64 initialized) const;
+    [[nodiscard]] u64 bad_mft_runs(const RunList& runs, u64 initialized) const;
 
     Device& dev_;
     BootSector boot_;
@@ -88,6 +92,7 @@ private:
     bool upcase_ok_ = false;
     bool used_backup_boot_ = false;
     bool used_mirror_ = false;
+    bool mft_copies_disagree_ = false;
     std::vector<Finding> open_findings_;
 };
 

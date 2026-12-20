@@ -377,6 +377,11 @@ private:
             // When the runs of record 0 map fewer records than the runs of the mirror copy, the
             // volume uses the mirror copy. Then the mirror copy is the better copy of record 0.
             const bool p_ok = primary && good(*primary, i) && !(i == sysfile::mft && vol.used_mft_mirror());
+            if (i == sysfile::mft && vol.mft_copies_disagree()) {
+                log("The two copies of $MFT record 0 have different runs, and neither copy is better; neither copy "
+                    "was written.");
+                continue;
+            }
             const bool m_ok = mirror && good(*mirror, i);
             if (p_ok) {
                 if (auto s = writer_->write_stream(d->runs, i * rs, *primary); !s) {

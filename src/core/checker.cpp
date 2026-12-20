@@ -423,7 +423,9 @@ private:
             if (!raw) {
                 // Read the records one at a time. Then a bad sector does not hide the other records.
                 for (u64 i = 0; i < count; ++i) {
-                    auto one = vol_->read_record_raw(first + i);
+                    auto one = first + i == sysfile::mft && vol_->used_mft_mirror()
+                                   ? dev_.read_bytes(vol_->boot().mftmirr_lcn * vol_->cluster_size(), rs)
+                                   : vol_->read_record_raw(first + i);
                     if (!one) {
                         if (test_bit(mft_bitmap_, first + i)) {
                             // A read error is not damage in the record: the repair must not free
@@ -442,6 +444,13 @@ private:
                 for (u64 i = 0; i < count; ++i) {
                     Bytes one(raw->begin() + static_cast<std::ptrdiff_t>(i * rs),
                               raw->begin() + static_cast<std::ptrdiff_t>((i + 1) * rs));
+                    // The volume uses the $MFTMirr copy of record 0. The repair restores record 0
+                    // from it, so the clusters of $MFT are the clusters that the copy gives.
+                    if (first + i == sysfile::mft && vol_->used_mft_mirror()) {
+                        if (auto m = dev_.read_bytes(vol_->boot().mftmirr_lcn * vol_->cluster_size(), rs); m) {
+                            one = std::move(*m);
+                        }
+                    }
                     scan_record(first + i, one, local);
                 }
             }
@@ -820,7 +829,7 @@ private:
         }
         // The record 0 that the checker reads is not the copy that gives the $MFT runs, or the runs
         // map fewer records than the $MFT size. Then the clusters of $MFT are not known.
-        if (mft_end_ > nrec_ || vol_->used_mft_mirror()) {
+        if (mft_end_ > nrec_ || vol_->used_mft_mirror() || vol_->mft_copies_disagree()) {
             res_.model.cluster_owners_unknown = true;
         }
         for (u64 n = 0; n < nrec_; ++n) {

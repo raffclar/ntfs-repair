@@ -2723,3 +2723,155 @@ TEST_CASE("the files in a directory that cannot be read are not moved to found",
     CHECK(r->count(Code::file_name_parent_invalid) == 0);
     CHECK(r->count(Code::directory_unreachable) == 0);
 }
+
+namespace {
+// Gives record 0 of $MFT the runs primary, and its $MFTMirr copy the runs mirror. Each copy is
+// written in its place: a writer would follow the runs that it reads.
+void set_mft_runs(MemoryDevice& dev, const RunList& primary, const RunList& mirror) {
+    auto vol = Volume::open(dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(sysfile::mft);
+    REQUIRE(rec.has_value());
+    const u64 cs = (*vol)->cluster_size();
+    const u32 rs = (*vol)->record_size();
+    auto put_copy = [&](const RunList& runs, u64 lcn) {
+        MftRecord r = rec->record;
+        auto* data = r.find(AttrType::data);
+        REQUIRE(data != nullptr);
+        data->runs = runs;
+        auto raw = serialize_record(r, rs);
+        REQUIRE(raw.has_value());
+        std::ranges::copy(*raw, dev.data().begin() + static_cast<std::ptrdiff_t>(lcn * cs));
+    };
+    put_copy(primary, (*vol)->boot().mft_lcn);
+    put_copy(mirror, (*vol)->boot().mftmirr_lcn);
+}
+
+// The runs of $MFT in the undamaged volume. They are one run.
+Run mft_run(MemoryDevice& dev) {
+    auto vol = Volume::open(dev);
+    REQUIRE(vol.has_value());
+    REQUIRE((*vol)->mft_runs().size() == 1);
+    return (*vol)->mft_runs().front();
+}
+
+// Gives the first of count free clusters that hold only zeros.
+u64 free_zero_clusters(MemoryDevice& dev, u64 count) {
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    const u64 cs = (*w)->volume().cluster_size();
+    u64 len = 0;
+    for (u64 c = (*w)->volume().cluster_count() / 2; c < (*w)->volume().cluster_count(); ++c) {
+        const auto at = dev.data().begin() + static_cast<std::ptrdiff_t>(c * cs);
+        const bool zero =
+            std::all_of(at, at + static_cast<std::ptrdiff_t>(cs), [](std::byte b) { return b == std::byte{0}; });
+        len = !(*w)->cluster_bit(c) && zero ? len + 1 : 0;
+        if (len == count) {
+            return c + 1 - count;
+        }
+    }
+    FAIL("no free clusters");
+    return 0;
+}
+
+// Copies count clusters from one place to another, so that both places hold the same records.
+void copy_clusters(MemoryDevice& dev, u64 from, u64 to, u64 count, u64 cs) {
+    const auto src = dev.data().begin() + static_cast<std::ptrdiff_t>(from * cs);
+    const Bytes copy(src, src + static_cast<std::ptrdiff_t>(count * cs));
+    std::ranges::copy(copy, dev.data().begin() + static_cast<std::ptrdiff_t>(to * cs));
+}
+} // namespace
+
+TEST_CASE("a $MFT run that points to the wrong clusters makes the volume use the runs of the $MFTMirr copy",
+          "[hardening]") {
+    const auto variant = GENERATE(0, 1); // 0: clusters of zeros, 1: clusters of other files
+    CAPTURE(variant);
+    auto dev = volume();
+    const u64 cut = clusters_before(*dev, "/many/file-0039.txt");
+    const Run all = mft_run(*dev);
+    u64 to = 0;
+    if (variant == 0) {
+        to = free_zero_clusters(*dev, all.length - cut);
+    } else {
+        auto big = test::find_path(*dev, "/docs/big.bin");
+        REQUIRE(big.has_value());
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(big->record());
+        REQUIRE(rec.has_value());
+        to = static_cast<u64>(rec->record.find(AttrType::data)->runs.front().lcn);
+    }
+    set_mft_runs(*dev, {Run{0, all.lcn, cut}, Run{cut, static_cast<i64>(to), all.length - cut}}, {all});
+    const Bytes damaged = dev->data();
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->used_mft_mirror());
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::index_entry_target_free) == 0);
+    CHECK(r->count(Code::cluster_cross_linked) == 0);
+    auto fixed = repair_volume(*dev, {});
+    REQUIRE(fixed.has_value());
+    CHECK(fixed->clean);
+    CHECK_FALSE(fixed->data_loss.any());
+    // The repair copies the mirror copy to record 0, and changes nothing else.
+    const u64 cs = (*vol)->cluster_size();
+    const u64 rs = (*vol)->record_size();
+    const auto r0 = static_cast<std::ptrdiff_t>(static_cast<u64>(all.lcn) * cs);
+    const auto m0 = static_cast<std::ptrdiff_t>((*vol)->boot().mftmirr_lcn * cs);
+    const auto len = static_cast<std::ptrdiff_t>(rs);
+    CHECK(std::equal(dev->data().begin() + r0, dev->data().begin() + r0 + len, dev->data().begin() + m0));
+    Bytes now = dev->data();
+    std::copy(damaged.begin() + r0, damaged.begin() + r0 + len, now.begin() + r0);
+    CHECK(now == damaged);
+}
+
+TEST_CASE("the $MFTMirr copy of record 0 is not used when its first run is not where the boot sector says",
+          "[hardening]") {
+    auto dev = volume();
+    const u64 cut = clusters_before(*dev, "/many/file-0039.txt");
+    const Run all = mft_run(*dev);
+    auto cs = Volume::open(*dev).value()->cluster_size();
+    // A copy of all the records in another place, so that the runs of the mirror copy lead to
+    // good records.
+    const u64 other = free_zero_clusters(*dev, all.length);
+    copy_clusters(*dev, static_cast<u64>(all.lcn), other, all.length, cs);
+    set_mft_runs(*dev, {Run{0, all.lcn, cut}, Run{cut, -1, all.length - cut}},
+                 {Run{0, static_cast<i64>(other), all.length}});
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK_FALSE((*vol)->used_mft_mirror());
+}
+
+TEST_CASE("record 0 is not copied over its mirror copy when their runs differ and neither is better", "[hardening]") {
+    auto dev = volume();
+    const u64 cut = clusters_before(*dev, "/many/file-0039.txt");
+    const Run all = mft_run(*dev);
+    auto cs = Volume::open(*dev).value()->cluster_size();
+    // The mirror copy maps the second part to a copy of the same records.
+    const u64 other = free_zero_clusters(*dev, all.length - cut);
+    copy_clusters(*dev, static_cast<u64>(all.lcn) + cut, other, all.length - cut, cs);
+    set_mft_runs(*dev, {all}, {Run{0, all.lcn, cut}, Run{cut, static_cast<i64>(other), all.length - cut}});
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->mft_copies_disagree());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(std::ranges::none_of(r->actions, [](const std::string& a) {
+        return a.find("record 0 ") != std::string::npos && a.starts_with("Copied");
+    }));
+    CHECK(std::ranges::any_of(
+        r->actions, [](const std::string& a) { return a.find("neither copy was written") != std::string::npos; }));
+}
+
+TEST_CASE("record 0 and a mirror copy that split the same runs in other places agree", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 k = all.length / 2;
+    set_mft_runs(*dev, {all}, {Run{0, all.lcn, k}, Run{k, all.lcn + static_cast<i64>(k), all.length - k}});
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK_FALSE((*vol)->mft_copies_disagree());
+    CHECK_FALSE((*vol)->used_mft_mirror());
+}
