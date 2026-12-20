@@ -136,6 +136,25 @@ TEST_CASE("only a valid 8.3 name is in the Win32 and DOS namespace", "[volume]")
     CHECK(name_space("/docs/notes.txt", "/docs") == std::pair{both, both});
 }
 
+TEST_CASE("a formatted volume has the $Info stream of $UpCase", "[volume]") {
+    // Windows chkdsk says "bad on-disk uppercase table" without it. These are the bytes that mkntfs
+    // writes for the same table.
+    auto dev = test::make_volume({}, 4ULL << 20, false);
+    REQUIRE(dev.has_value());
+    auto vol = Volume::open(**dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(sysfile::upcase);
+    REQUIRE(rec.has_value());
+    auto info = (*vol)->read_attribute(rec->record, AttrType::data, u"$Info");
+    REQUIRE(info.has_value());
+    REQUIRE(info->size() == 32);
+    CHECK(get<u32>(*info, 0) == 32);
+    CHECK(get<u64>(*info, 8) == 0xDADC'7E77'6B1B'690CULL);
+    auto table = (*vol)->read_attribute(rec->record, AttrType::data, u"");
+    REQUIRE(table.has_value());
+    CHECK(crc32(*table) == crc32(Upcase::build_default().to_bytes()));
+}
+
 TEST_CASE("a formatted volume has the default quota record", "[volume]") {
     // Windows chkdsk says "Default quota record is missing from index $Q" without it.
     auto dev = test::make_volume({}, 4ULL << 20, false);

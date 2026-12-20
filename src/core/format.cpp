@@ -411,7 +411,8 @@ private:
         }
         if (auto s = add(sysfile::upcase, used,
                          {std_info(hs), fn(10, u"$UpCase", runlist_clusters(upcase_runs_) * cs, Upcase::byte_size),
-                          nonresident(AttrType::data, {}, upcase_runs_, Upcase::byte_size)});
+                          nonresident(AttrType::data, {}, upcase_runs_, Upcase::byte_size),
+                          resident(AttrType::data, u"$Info", Upcase::default_info())});
             !s) {
             return s;
         }

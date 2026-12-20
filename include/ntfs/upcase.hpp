@@ -17,6 +17,9 @@ public:
     [[nodiscard]] static Result<Upcase> from_bytes(ByteSpan data);
     // Makes a table from the Unicode case ranges, as mkntfs does. The formatter uses it.
     [[nodiscard]] static Upcase build_default();
+    // The $Info stream of $UpCase for the default table, as mkntfs writes it: the size (32), and a
+    // CRC-64 of the table. Windows chkdsk says "bad on-disk uppercase table" without this stream.
+    [[nodiscard]] static Bytes default_info();
 
     [[nodiscard]] char16_t up(char16_t c) const noexcept { return table_[c]; }
     [[nodiscard]] Bytes to_bytes() const;

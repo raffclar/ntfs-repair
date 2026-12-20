@@ -172,6 +172,13 @@ Upcase Upcase::build_default() {
     return u;
 }
 
+Bytes Upcase::default_info() {
+    Bytes b(32);
+    put<u32>(b, 0, 32);
+    put<u64>(b, 8, 0xDADC'7E77'6B1B'690CULL);
+    return b;
+}
+
 Bytes Upcase::to_bytes() const {
     Bytes b(byte_size);
     for (std::size_t i = 0; i < entries; ++i) {
