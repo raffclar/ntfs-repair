@@ -100,10 +100,11 @@ Other options:
   Startup or hibernation, the transactions in the log are the only sign that Windows still uses the
   volume. Do not use this option on such a volume: start Windows and shut it down fully first.
 - `--not-hibernated` (repair): repair when the check cannot tell if Windows is hibernated,
-  because the record of `hiberfil.sys` cannot be read (or can be one of the records that cannot be
-  read). Use it only when you know that the volume is not the system volume of a Windows that can
-  hibernate. When `hiberfil.sys` can be read and starts with `hibr`, the repair stops also with this
-  option: start Windows and shut it down fully first.
+  because the root index cannot be read in full and a record that cannot be read can be
+  `hiberfil.sys`. Use it only when you know that the volume is not the system volume of a Windows
+  that can hibernate. When the check finds `hiberfil.sys` (by its record, or by an entry of the root
+  index), the repair stops also with this option: the volume is a system volume. Start Windows and
+  shut it down fully first, or delete `hiberfil.sys` in Windows with `powercfg /h off`.
 - `--force` (repair): write the repair even if the check after the repair finds a problem that the
   volume did not have before, more of a problem, or a worse one, or if that check cannot complete.
 - `--allow-data-loss` (repair): write a repair that deletes data. Without it, the tool refuses a

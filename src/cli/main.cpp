@@ -515,7 +515,7 @@ int main(int argc, char** argv) {
     r->add_flag("--allow-data-loss", ro.allow_data_loss,
                 "Write a repair that deletes file records or attributes, or replaces data with zeros");
     r->add_flag("--not-hibernated", ro.not_hibernated,
-                "Repair when the check cannot tell if Windows is hibernated, because hiberfil.sys cannot be read");
+                "Repair when the check cannot tell if Windows is hibernated and finds no hiberfil.sys");
 
     auto* u = app.add_subcommand("undo", "Restore a volume from an undo file");
     add_target(u);
