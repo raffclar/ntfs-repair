@@ -581,9 +581,9 @@ private:
         if (magic == 0) {
             // Also a bit of the other copy of record 0: the bitmap of the copy in use can be damaged.
             // A record after the end of both bitmaps has no bit. It can be in use, as in mft_run_bad.
-            const bool no_bit = n / 8 >= mft_bitmap_.size() && n / 8 >= vol_->mft_bitmap_bits().size();
+            const bool no_bit = n / 8 >= mft_bitmap_.size() && n / 8 >= vol_->mft_bitmap_any().size();
             fi.zeros_marked_used =
-                bit || no_bit || test_bit(vol_->mft_bitmap_bits(), n) || opts_.zero_records.contains(n);
+                bit || no_bit || test_bit(vol_->mft_bitmap_any(), n) || opts_.zero_records.contains(n);
             if (bit && n >= sysfile::first_normal) {
                 out.push_back(
                     make_finding(Code::mft_bitmap_mismatch_free, n,

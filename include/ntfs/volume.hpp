@@ -41,6 +41,9 @@ public:
     // The $MFT bitmap that the run check uses: of the copy of record 0 in use, or of both copies
     // (joined by OR) when their runs differ.
     [[nodiscard]] ByteSpan mft_bitmap_bits() const noexcept { return mft_bitmap_bits_; }
+    // The $MFT bitmaps of both copies of record 0, joined by OR. A record of zeros is in use when
+    // either bitmap says so.
+    [[nodiscard]] ByteSpan mft_bitmap_any() const noexcept { return mft_bitmap_any_; }
     // The records [first, end) in runs of $MFT that do not hold $MFT records (for example a run
     // that points to the wrong clusters). Their content is not known.
     [[nodiscard]] std::vector<std::pair<u64, u64>> bad_mft_record_ranges() const;
@@ -109,6 +112,7 @@ private:
     bool used_mirror_ = false;
     bool mft_copies_disagree_ = false;
     Bytes mft_bitmap_bits_; // $MFT:$BITMAP of the copy of record 0 in use, for the run check
+    Bytes mft_bitmap_any_;  // $MFT:$BITMAP of both copies, joined by OR
     // bad_mft_record_ranges() reads up to 8 records of each run. Keep its result until the runs change.
     mutable std::optional<std::vector<std::pair<u64, u64>>> bad_ranges_;
     std::vector<Finding> open_findings_;

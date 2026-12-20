@@ -461,7 +461,8 @@ Status Volume::bootstrap_mft() {
     // A damaged runlist in record 0 can point to the wrong clusters, or make a run sparse. When the
     // runs of the $MFTMirr copy are different, use the copy whose runs lead to the right records.
     // The first run of the mirror copy must start where the boot sector says, as record 0 does.
-    Bytes either; // the $MFT bitmaps of both copies, joined by OR
+    Bytes either;             // the $MFT bitmaps of both copies, joined by OR
+    bool runs_differ = false; // the $DATA runs of the two copies are not the same
     if (!used_mirror_ && rec->record.find(AttrType::attribute_list) == nullptr) {
         auto mirror = load(boot_.mftmirr_lcn);
         const Attribute* mdata = mirror && mirror->record.in_use() ? mirror->record.find(AttrType::data) : nullptr;
@@ -470,8 +471,8 @@ Status Volume::bootstrap_mft() {
                                    mdata->runs.front().lcn >= 0 &&
                                    static_cast<u64>(mdata->runs.front().lcn) == boot_.mft_lcn;
         if (mirror_usable) {
-            // A record is in use when either bitmap says so: a damaged bitmap of one copy can read
-            // as zeros, also when the $DATA runs of the two copies are the same.
+            // A record of zeros is in use when either bitmap says so: a damaged bitmap of one copy
+            // can read as zeros, also when the $DATA runs of the two copies are the same.
             const Bytes bits_p = read_mft_bitmap(rec->record);
             const Bytes bits_m = read_mft_bitmap(mirror->record);
             either = bits_p.size() >= bits_m.size() ? bits_p : bits_m;
@@ -480,7 +481,8 @@ Status Volume::bootstrap_mft() {
                 either[i] |= other[i];
             }
         }
-        if (mirror_usable && !same_runs(mdata->runs, data->runs)) {
+        runs_differ = mirror_usable && !same_runs(mdata->runs, data->runs);
+        if (runs_differ) {
             // Both copies are checked against the same size and the same bitmap, so that a copy
             // with a small initialized size cannot hide its wrong runs.
             const u64 initialized = std::max(data->initialized_size, mdata->initialized_size);
@@ -511,7 +513,10 @@ Status Volume::bootstrap_mft() {
     }
     mft_data_ = *data;
     mft_runs_ = data->runs;
-    mft_bitmap_bits_ = either.empty() ? read_mft_bitmap(rec->record) : std::move(either);
+    // The run check uses the OR only when the runs differ. A damaged bitmap of the other copy can
+    // read as 0xFF bytes, and then a run of free records of zeros looks bad.
+    mft_bitmap_bits_ = runs_differ ? either : read_mft_bitmap(rec->record);
+    mft_bitmap_any_ = either.empty() ? mft_bitmap_bits_ : std::move(either);
     // A fragmented $MFT can have an $ATTRIBUTE_LIST. Follow it. Its extension records must be
     // in the part of the $MFT that record 0 maps, so allow reads of that part first.
     if (rec->record.find(AttrType::attribute_list) != nullptr) {

@@ -5017,3 +5017,62 @@ TEST_CASE("a first piece is not made sparse when the attribute list gives anothe
     REQUIRE(r.has_value());
     CHECK(r->data_loss.ranges_zeroed == 0);
 }
+
+TEST_CASE("a damaged $BITMAP of the mirror copy does not make a run of free zero records bad", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    REQUIRE(all.length >= 2);
+    u64 cs = 0;
+    u32 rs = 0;
+    u64 mirror_at = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+        rs = (*vol)->record_size();
+        mirror_at = (*vol)->boot().mftmirr_lcn * cs;
+    }
+    // The last cluster of $MFT is a run of its own, and its free records were never written.
+    const RunList split{Run{0, all.lcn, all.length - 1},
+                        Run{all.length - 1, all.lcn + static_cast<i64>(all.length - 1), 1}};
+    set_mft_runs(*dev, split, split);
+    const u64 last = static_cast<u64>(all.lcn) + all.length - 1;
+    std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(last * cs), cs, std::byte{0});
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        REQUIRE((*vol)->bad_mft_record_ranges().empty());
+    }
+    // Only the $BITMAP of the mirror copy is damaged: it points to clusters of 0xFF bytes.
+    {
+        Bytes raw(dev->data().begin() + static_cast<std::ptrdiff_t>(mirror_at),
+                  dev->data().begin() + static_cast<std::ptrdiff_t>(mirror_at + rs));
+        REQUIRE(apply_fixups(raw).has_value());
+        auto parsed = parse_record(raw, 0, dev->size() / cs);
+        REQUIRE(parsed.has_value());
+        auto* bm = parsed->record.find(AttrType::bitmap);
+        REQUIRE(bm != nullptr);
+        REQUIRE_FALSE(bm->resident);
+        const u64 len = runlist_clusters(bm->runs);
+        REQUIRE(len <= 8);
+        const u64 z = free_zero_clusters(*dev, len);
+        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(z * cs), len * cs, std::byte{0xFF});
+        bm->runs = {Run{0, static_cast<i64>(z), len}};
+        auto out = serialize_record(parsed->record, rs);
+        REQUIRE(out.has_value());
+        std::ranges::copy(*out, dev->data().begin() + static_cast<std::ptrdiff_t>(mirror_at));
+    }
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        CHECK((*vol)->bad_mft_record_ranges().empty());
+    }
+    // The repair copies record 0 over the mirror copy, and the volume checks clean.
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    auto after = check_volume(*dev);
+    REQUIRE(after.has_value());
+    INFO((after->findings.empty() ? std::string() : after->findings.front().message));
+    CHECK(after->findings.empty());
+}
