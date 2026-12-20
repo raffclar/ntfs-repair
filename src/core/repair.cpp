@@ -1087,11 +1087,7 @@ private:
     Status rebuild_directories(const std::set<u64>& dirs, const std::map<u64, std::vector<IndexEntry>>& keep) {
         std::map<u64, std::vector<IndexEntry>> entries;
         for (u64 d : dirs) {
-            auto& list = entries[d];
-            // The entries of records that cannot be read stay. Their names are not known.
-            if (auto k = keep.find(d); k != keep.end()) {
-                list = k->second;
-            }
+            entries[d];
         }
         for (u64 n = 0; n < files_.size(); ++n) {
             const auto& f = files_[n];
@@ -1110,19 +1106,29 @@ private:
                 it->second.push_back(make_file_name_entry(FileRef(n, f.sequence), nl.value));
             }
         }
+        // The entries of records that cannot be read stay. Their names are not known. They come
+        // after the entries of readable files, so that a readable file keeps its name.
+        for (auto& [d, list] : entries) {
+            if (auto k = keep.find(d); k != keep.end()) {
+                list.insert(list.end(), k->second.begin(), k->second.end());
+            }
+        }
         const Collator coll(Collation::file_name, &writer_->upcase());
         const auto& boot = writer_->volume().boot();
         for (auto& [d, list] : entries) {
             if (!files_[d].usable() || !files_[d].has_i30_root) {
                 continue;
             }
-            std::ranges::sort(list,
-                              [&](const IndexEntry& a, const IndexEntry& b) { return coll.compare(a.key, b.key) < 0; });
+            std::ranges::stable_sort(
+                list, [&](const IndexEntry& a, const IndexEntry& b) { return coll.compare(a.key, b.key) < 0; });
             std::vector<IndexEntry> unique;
             u64 dropped = 0;
             for (auto& e : list) {
                 if (!unique.empty() && coll.compare(unique.back().key, e.key) == 0) {
-                    ++dropped;
+                    // A second copy of the same entry loses nothing.
+                    if (unique.back().file_ref() != e.file_ref() || unique.back().key != e.key) {
+                        ++dropped;
+                    }
                     continue;
                 }
                 unique.push_back(std::move(e));
