@@ -3860,3 +3860,38 @@ TEST_CASE("the $MFT does not grow when its runs end before its allocated size", 
     CHECK((*w)->volume().mft_record_count() == count);
     CHECK((*w)->changes() == changes);
 }
+
+TEST_CASE("a moved $MFT run is found also when the evenly spaced records of the run are free", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 cut = clusters_before(*dev, "/many/file-0010.txt");
+    {
+        // Free the records at 8 evenly spaced places of the run after the cut, as a normal repair
+        // that deletes them does. Other records of the run stay in use.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        const u64 cs = (*w)->volume().cluster_size();
+        const u64 rs = (*w)->volume().record_size();
+        const u64 first = div_ceil(cut * cs, rs);
+        const u64 last = std::min(all.length * cs / rs, (*w)->volume().mft_record_count()) - 1;
+        REQUIRE(last > first + 8);
+        for (u64 j = 0; j < 8; ++j) {
+            const u64 n = first + (last - first) * j / 7;
+            if ((*w)->mft_bit(n)) {
+                REQUIRE((*w)->free_record(n).has_value());
+            }
+        }
+        u64 in_use = 0;
+        for (u64 n = first; n <= last; ++n) {
+            in_use += (*w)->mft_bit(n) ? 1U : 0U;
+        }
+        REQUIRE(in_use > 0);
+        REQUIRE((*w)->flush().has_value());
+    }
+    const u64 to = free_zero_clusters(*dev, all.length - cut);
+    const RunList moved{Run{0, all.lcn, cut}, Run{cut, static_cast<i64>(to), all.length - cut}};
+    set_mft_runs(*dev, moved, moved);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK_FALSE((*vol)->bad_mft_record_ranges().empty());
+}

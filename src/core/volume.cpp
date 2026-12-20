@@ -539,10 +539,38 @@ bool Volume::mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const {
     if (r.sparse() || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn)) {
         return true;
     }
-    const u64 samples = std::min<u64>(8, last - first + 1);
+    // Sample the records that the $MFT bitmap marks in use: a free record of zeros tells nothing, so
+    // samples on free records could hide a run that points to the wrong clusters. With no record
+    // in use (or no bitmap), sample evenly.
+    auto in_use = [&](u64 i) {
+        return i / 8 >= bitmap.size() || (static_cast<u8>(bitmap[i / 8]) & (1U << (i % 8))) != 0;
+    };
+    u64 used = 0;
+    for (u64 i = first; i <= last; ++i) {
+        used += in_use(i) ? 1U : 0U;
+    }
+    std::vector<u64> picks;
+    if (used > 0) {
+        const u64 n = std::min<u64>(8, used);
+        u64 seen = 0;
+        for (u64 i = first; i <= last && picks.size() < n; ++i) {
+            if (!in_use(i)) {
+                continue;
+            }
+            const u64 want = n == 1 ? 0 : (used - 1) * picks.size() / (n - 1);
+            if (seen == want) {
+                picks.push_back(i);
+            }
+            ++seen;
+        }
+    } else {
+        const u64 n = std::min<u64>(8, last - first + 1);
+        for (u64 j = 0; j < n; ++j) {
+            picks.push_back(n == 1 ? first : first + (last - first) * j / (n - 1));
+        }
+    }
     bool wrong = false;
-    for (u64 j = 0; j < samples; ++j) {
-        const u64 index = samples == 1 ? first : first + (last - first) * j / (samples - 1);
+    for (const u64 index : picks) {
         auto raw = dev_.read_bytes(static_cast<u64>(r.lcn) * cs + (index * rs - start), static_cast<std::size_t>(rs));
         if (!raw) {
             wrong = true;
