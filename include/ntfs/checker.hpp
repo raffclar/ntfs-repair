@@ -19,6 +19,9 @@ struct CheckOptions {
     bool surface_scan = false;
     std::size_t max_findings_per_code = 2000;
     std::function<void(Stage, u64 done, u64 total)> progress;
+    // Records that an earlier check found as zeros while the $MFT bitmap marked them in use. A
+    // repair clears their bits, so a later check of the same repair cannot see this again.
+    std::set<u64> zero_records;
 };
 
 struct NameLink {

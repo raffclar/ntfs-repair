@@ -1546,13 +1546,32 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
                     "$LogFile holds transactions that Windows did not apply. Mount the volume once in Windows to apply "
                     "them, or use --discard-log to throw them away");
     }
+    // The later checks must know the records that read as zeros but were in use: the repair clears
+    // their bits, and an entry to such a record that a later pass drops is still data loss.
+    CheckOptions copts = opts.check;
+    auto recheck = [&]() -> Result<CheckResult> {
+        auto r = check_volume(dev, copts);
+        if (r) {
+            for (u64 n = 0; n < r->model.files.size(); ++n) {
+                if (r->model.files[n].zeros_marked_used) {
+                    copts.zero_records.insert(n);
+                }
+            }
+        }
+        return r;
+    };
+    for (u64 n = 0; n < model.files.size(); ++n) {
+        if (model.files[n].zeros_marked_used) {
+            copts.zero_records.insert(n);
+        }
+    }
     Repairer r(dev, opts, out);
     CheckResult state = out.before;
     auto discard_log = [&]() -> Status {
         if (auto s = r.reset_logfile(state.model); !s) {
             return s;
         }
-        auto fresh = check_volume(dev, opts.check);
+        auto fresh = recheck();
         if (!fresh) {
             return std::unexpected(fresh.error());
         }
@@ -1584,14 +1603,14 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
         if (auto s = r.pass(state); !s) {
             return std::unexpected(s.error());
         }
-        auto mid = check_volume(dev, opts.check);
+        auto mid = recheck();
         if (!mid) {
             return std::unexpected(mid.error());
         }
         if (auto s = r.fix_bitmaps(*mid); !s) {
             return std::unexpected(s.error());
         }
-        auto again = check_volume(dev, opts.check);
+        auto again = recheck();
         if (!again) {
             return std::unexpected(again.error());
         }
@@ -1616,7 +1635,7 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
             return std::unexpected(s.error());
         }
     }
-    auto final_check = check_volume(dev, opts.check);
+    auto final_check = recheck();
     if (!final_check) {
         return std::unexpected(final_check.error());
     }

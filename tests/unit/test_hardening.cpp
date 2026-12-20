@@ -4299,3 +4299,29 @@ TEST_CASE("a moved $MFT run is found also when the $MFT bitmap of record 0 reads
     REQUIRE(vol.has_value());
     CHECK((*vol)->used_mft_mirror());
 }
+
+TEST_CASE("a check knows the records of zeros that an earlier check found in use", "[hardening]") {
+    auto dev = volume();
+    auto f = test::find_path(*dev, "/many/file-0003.txt");
+    REQUIRE(f.has_value());
+    {
+        // The record becomes zeros, and its $MFT bitmap bit is clear, as after the bitmap repair
+        // of a first pass.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        const u64 rs = (*w)->volume().record_size();
+        auto o = (*w)->volume().record_offset(f->record());
+        REQUIRE(o.has_value());
+        (*w)->set_mft_bit(f->record(), false);
+        REQUIRE((*w)->flush().has_value());
+        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(*o), rs, std::byte{0});
+    }
+    auto plain = check_volume(*dev);
+    REQUIRE(plain.has_value());
+    CHECK(plain->model.entries_of_zero_records.empty());
+    CheckOptions o;
+    o.zero_records.insert(f->record());
+    auto told = check_volume(*dev, o);
+    REQUIRE(told.has_value());
+    CHECK(told->model.entries_of_zero_records.size() == 1);
+}
