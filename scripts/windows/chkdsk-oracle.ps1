@@ -6,7 +6,8 @@ Compares ntfs-repair with Windows chkdsk on the image fixtures.
 .DESCRIPTION
 For each fixture, the script wraps the volume in a fixed VHD, mounts it read-only, and runs
 "chkdsk X:" (read-only check). It checks three things:
-  1. Windows chkdsk finds no problem on every base image.
+  1. Windows chkdsk finds no problem on every base image with 512-byte sectors. (A fixed VHD has
+     512-byte sectors, so Windows does not mount a volume with 4096-byte sectors from it.)
   2. Windows chkdsk finds a problem on every damaged case (reported, not enforced).
   3. Windows chkdsk finds no problem on every case after "ntfs-repair repair".
 Item 3 is the important one: it shows that our repairs give volumes that Windows accepts.
@@ -70,6 +71,17 @@ foreach ($base in $manifest.bases) {
     $img = Join-Path $Work "$($base.name).img"
     & $fixture materialize $Fixtures $base.name $img
     if ($LASTEXITCODE -ne 0) { throw "materialize failed for $($base.name)" }
+    # A fixed VHD has 512-byte sectors. Windows does not mount a volume whose boot sector gives
+    # another sector size (it says RAW), so such a volume cannot be checked here.
+    $boot = [byte[]]::new(512)
+    $stream = [System.IO.File]::OpenRead($img)
+    try { [void]$stream.Read($boot, 0, $boot.Length) } finally { $stream.Dispose() }
+    $sector = [System.BitConverter]::ToUInt16($boot, 11)
+    if ($sector -ne 512) {
+        $rows.Add("| $($base.name) | base | | | skip ($sector-byte sectors: a fixed VHD has 512-byte sectors) |")
+        Remove-Item $img
+        continue
+    }
     $code = Invoke-WindowsChkdsk $img $base.name
     # A base without expect_clean must check clean, as in tests/unit/test_fixtures.cpp.
     $expectClean = if ($null -eq $base.expect_clean) { $true } else { [bool]$base.expect_clean }
