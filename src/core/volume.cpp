@@ -430,6 +430,14 @@ Status Volume::bootstrap_mft() {
         if (mdata == nullptr || mdata->resident || mdata->runs.empty()) {
             return failf(Errc::corrupt, "cannot read $MFT: record 0 is unusable ({}) and so is its mirror copy", why);
         }
+        // A stale or damaged mirror copy can point to other clusters. Then nothing tells where the
+        // records are.
+        if (mdata->runs.front().lcn < 0 || static_cast<u64>(mdata->runs.front().lcn) != boot_.mft_lcn) {
+            return failf(Errc::corrupt,
+                         "cannot read $MFT: record 0 is unusable ({}), and the first run of its mirror copy does "
+                         "not start at cluster {}, where the boot sector puts $MFT",
+                         why, boot_.mft_lcn);
+        }
         open_findings_.push_back(make_finding(Code::mft_system_record_bad, 0,
                                               std::format("$MFT record 0 is unusable ({}); using $MFTMirr", why)));
         used_mirror_ = true;

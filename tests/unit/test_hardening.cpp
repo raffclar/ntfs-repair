@@ -3510,3 +3510,24 @@ TEST_CASE("a new record is not put in a $MFT run that does not hold $MFT records
         CHECK((ref->record() < bad.front().first || ref->record() >= bad.front().second));
     }
 }
+
+TEST_CASE("a mirror copy of record 0 whose first run is not where the boot sector says is not used", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    u64 cs = 0;
+    u64 mft_at = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+        mft_at = (*vol)->boot().mft_lcn * cs;
+    }
+    // A stale copy of the $MFT in other clusters, and a mirror copy of record 0 that points to it.
+    const u64 to = free_zero_clusters(*dev, all.length);
+    copy_clusters(*dev, static_cast<u64>(all.lcn), to, all.length, cs);
+    set_mft_runs(*dev, {all}, {Run{0, static_cast<i64>(to), all.length}});
+    // Record 0 is unusable: its FILE signature is broken.
+    dev->data()[mft_at] ^= std::byte{0xff};
+    auto vol = Volume::open(*dev);
+    CHECK_FALSE(vol.has_value());
+}
