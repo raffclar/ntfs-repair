@@ -75,7 +75,12 @@ jobs:
             exit 1
           fi
           # A re-run keeps the GITHUB_SHA of the first run, so also compare with main as it is now.
-          if [[ "$(git rev-parse origin/main)" != "$SHA" ]]; then
+          # A v* tag on $SHA comes from an earlier attempt that stopped after it made the tag. Then
+          # a re-run can finish that release also when main moved; the version step checks that
+          # the release is not published.
+          if [[ -n "$(git tag --points-at "$SHA" 'v*')" ]]; then
+            echo "A v* tag points to $SHA (an earlier attempt), so main can be after it."
+          elif [[ "$(git rev-parse origin/main)" != "$SHA" ]]; then
             echo "::error::main moved after $SHA. Move release to the tip of main."
             exit 1
           fi
