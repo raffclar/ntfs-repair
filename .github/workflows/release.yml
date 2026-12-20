@@ -230,7 +230,12 @@ jobs:
           # job waited for an approval. Then the release can only use this tag. A tag that points
           # at $SHA already comes from an earlier attempt of this job (for example when
           # "gh release create" failed), so use it: Actions cannot delete a tag.
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq '.object.sha' 2>/dev/null || true)
+          # Only "not found" (HTTP 404) means that there is no tag. Stop on all other errors.
+          if ! existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq '.object.sha' \
+            2>"$RUNNER_TEMP/tag-view.txt"); then
+            grep -q "HTTP 404" "$RUNNER_TEMP/tag-view.txt" || { cat "$RUNNER_TEMP/tag-view.txt"; exit 1; }
+            existing=""
+          fi
           if [[ -z "$existing" ]]; then
             gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SHA" >/dev/null
           elif [[ "$existing" != "$SHA" ]]; then
@@ -241,7 +246,14 @@ jobs:
           fi
           # Make a draft, upload the files, then publish the draft. When an earlier attempt failed
           # after it made the draft, use that draft again. A published release cannot change.
-          draft=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          # Only "release not found" means that there is no release. On all other errors, stop:
+          # a second "gh release create --draft" would make a second draft with the same tag.
+          if ! draft=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' \
+            2>"$RUNNER_TEMP/release-view.txt"); then
+            grep -q "release not found" "$RUNNER_TEMP/release-view.txt" ||
+              { cat "$RUNNER_TEMP/release-view.txt"; exit 1; }
+            draft=""
+          fi
           if [[ -z "$draft" ]]; then
             gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "ntfs-chkdsk v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
