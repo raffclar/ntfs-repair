@@ -146,6 +146,12 @@ public:
             if (m.records_to_free.contains(n)) {
                 continue;
             }
+            // When the volume uses the mirror copy of record 0, the record at the start of $MFT is
+            // the copy that lost. A rewrite would store that copy and its runs.
+            if (n == sysfile::mft && writer_->volume().used_mft_mirror()) {
+                log("$MFT record 0 was not rewritten: the volume uses its $MFTMirr copy.");
+                continue;
+            }
             if (auto s =
                     attempt(std::format("rewrite file record segment {}", n), [&] { return rewrite_record(n, state); });
                 !s) {

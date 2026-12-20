@@ -4347,3 +4347,38 @@ TEST_CASE("the runs of a first piece are not cut when the attribute list gives a
     REQUIRE(d != nullptr);
     CHECK(runlist_clusters(d->runs) == k);
 }
+
+TEST_CASE("record 0 is not rewritten from the copy that lost to the mirror copy", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 c1 = clusters_before(*dev, "/many/file-0010.txt");
+    REQUIRE(all.length > c1 + 4);
+    const u64 len = all.length - c1;
+    const u64 z = free_zero_clusters(*dev, len + 2);
+    // Record 0: one large bad run. The mirror copy: two bad runs of one cluster, so it wins, and
+    // the repair copies neither copy. The mirror copy also has a wrong record number, so the
+    // check asks for a rewrite of record 0.
+    const RunList primary{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z + 2), len}};
+    const RunList mirror{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z), 1},
+                         Run{c1 + 1, all.lcn + static_cast<i64>(c1 + 1), 1}, Run{c1 + 2, static_cast<i64>(z + 1), 1},
+                         Run{c1 + 3, all.lcn + static_cast<i64>(c1 + 3), all.length - c1 - 3}};
+    set_mft_runs(*dev, primary, mirror);
+    u64 mirror_at = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        REQUIRE((*vol)->used_mft_mirror());
+        mirror_at = (*vol)->boot().mftmirr_lcn * (*vol)->cluster_size();
+    }
+    dev->data()[mirror_at + 0x2C] = std::byte{7};
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE(before->model.records_to_rewrite.contains(sysfile::mft));
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->mft_runs() == mirror);
+}
