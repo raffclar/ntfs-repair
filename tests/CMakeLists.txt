@@ -45,7 +45,7 @@ catch_discover_tests(ntfschk-tests DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS PR
 # (also one that the build starts) cannot change the binary that it tests.
 add_test(NAME cli.end_to_end
     COMMAND ${CMAKE_COMMAND}
-        -DCHKDSK=$<TARGET_FILE:ntfs-chkdsk>
+        -DCHKDSK=$<TARGET_FILE:ntfs-repair>
         -DFIXTURE=$<TARGET_FILE:ntfs-fixture>
         -DFIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures
         -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-work

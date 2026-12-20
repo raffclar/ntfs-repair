@@ -69,5 +69,5 @@ All notable changes to this project are in this file. The format follows
 - GitHub Actions: builds and tests on Linux and Windows, release archives with build
   provenance attestations.
 
-[Unreleased]: https://github.com/raffclar/ntfs-chkdsk/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/raffclar/ntfs-chkdsk/releases/tag/v0.1.0
+[Unreleased]: https://github.com/raffclar/ntfs-repair/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/raffclar/ntfs-repair/releases/tag/v0.1.0

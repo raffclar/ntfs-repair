@@ -189,7 +189,7 @@ struct ParsedUndo {
 
 Result<ParsedUndo> parse_undo(ByteSpan d) {
     if (d.size() < header_size + 8 || std::memcmp(d.data(), magic.data(), magic.size()) != 0) {
-        return fail(Errc::corrupt, "this is not an ntfs-chkdsk undo file");
+        return fail(Errc::corrupt, "this is not an ntfs-repair undo file");
     }
     const u32 file_version = get<u32>(d, 12);
     if (file_version != version && file_version != version_volume_blocks && file_version != version_without_blocks) {

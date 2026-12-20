@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
-  "name": "ntfs-chkdsk",
+  "name": "ntfs-repair",
   "version-semver": "0.1.0",
   "license": "MIT",
   "description": "Portable NTFS consistency checker and repair tool",

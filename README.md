@@ -13,9 +13,9 @@ It mirrors `chkdsk` and `chkdsk /f`, and does three additional things for extra 
 
 Quick example:
 ```text
-ntfs-chkdsk check /dev/sdb1
-ntfs-chkdsk repair --dry-run /dev/sdb1 
-ntfs-chkdsk repair /dev/sdb1
+ntfs-repair check /dev/sdb1
+ntfs-repair repair --dry-run /dev/sdb1 
+ntfs-repair repair /dev/sdb1
 ```
 
 ## Contents
@@ -35,12 +35,12 @@ ntfs-chkdsk repair /dev/sdb1
 The Linux binary needs glibc 2.38 or later (for example Debian 13, Ubuntu 24.04 or Fedora 39). On
 an older system, build from source.
 
-Download the archive for your system from the [releases page](https://github.com/raffclar/ntfs-chkdsk/releases). Every release is built and signed on GitHub.
+Download the archive for your system from the [releases page](https://github.com/raffclar/ntfs-repair/releases). Every release is built and signed on GitHub.
 To check that a file came from this repository's release workflow:
 
 ```sh
-gh attestation verify ntfs-chkdsk-0.1.0-linux-x64.tar.gz --repo raffclar/ntfs-chkdsk \
-  --signer-workflow raffclar/ntfs-chkdsk/.github/workflows/release.yml --source-ref refs/heads/main
+gh attestation verify ntfs-repair-0.1.0-linux-x64.tar.gz --repo raffclar/ntfs-repair \
+  --signer-workflow raffclar/ntfs-repair/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 Without `--signer-workflow` and `--source-ref`, the command also accepts a file that another
@@ -49,11 +49,11 @@ workflow or branch of the repository attested.
 ## Usage
 
 ```text
-ntfs-chkdsk check   <target>    Check a volume; never writes (like chkdsk)
-ntfs-chkdsk repair  <target>    Repair a volume (like chkdsk /f)
-ntfs-chkdsk undo    <target> --undo-file <file>
-ntfs-chkdsk info    <target>    Show the boot sector and $MFT geometry
-ntfs-chkdsk partitions <disk>   List the partitions of a disk or a disk image
+ntfs-repair check   <target>    Check a volume; never writes (like chkdsk)
+ntfs-repair repair  <target>    Repair a volume (like chkdsk /f)
+ntfs-repair undo    <target> --undo-file <file>
+ntfs-repair info    <target>    Show the boot sector and $MFT geometry
+ntfs-repair partitions <disk>   List the partitions of a disk or a disk image
 ```
 
 The target must be an image file, a Linux block device (`/dev/sdb1`) or a Windows volume (`\\.\E:`).
@@ -63,22 +63,22 @@ Logical partitions in an MBR extended partition have the numbers 5 and up, as on
 Quick example on Linux:
 ```sh
 # Check an unmounted partition.
-sudo ntfs-chkdsk check /dev/sdb1
+sudo ntfs-repair check /dev/sdb1
 
 # Show what a repair would do before actually doing the repair
-sudo ntfs-chkdsk repair --dry-run /dev/sdb1
+sudo ntfs-repair repair --dry-run /dev/sdb1
 
 # Repair the damage. You must confirm, or give --yes. It will also create an undo file which goes to the current directory. Make sure you keep that undo file
-sudo ntfs-chkdsk repair --undo-file sdb1.undo /dev/sdb1
+sudo ntfs-repair repair --undo-file sdb1.undo /dev/sdb1
 
 # You can put back the bytes that the repair changed using the undo file
-sudo ntfs-chkdsk undo --undo-file sdb1.undo /dev/sdb1
+sudo ntfs-repair undo --undo-file sdb1.undo /dev/sdb1
 
 # Machine-readable output for scripts.
-ntfs-chkdsk check --json volume.img > report.json
+ntfs-repair check --json volume.img > report.json
 ```
 
-On Windows, you will need to run as an administrator. Use a prompt like so: `ntfs-chkdsk check \\.\E:`.
+On Windows, you will need to run as an administrator. Use a prompt like so: `ntfs-repair check \\.\E:`.
 
 > [!WARNING]
 > A repair will lock and dismount the volume first. If Windows cannot lock it, the repair will terminate.
@@ -257,7 +257,7 @@ workflow on that branch, but not the release workflow, which always comes from m
 
 ## Licence
 
-ntfs-chkdsk is under the [MIT licence](LICENSE).
+ntfs-repair is under the [MIT licence](LICENSE).
 
 The dependencies have their own permissive licences: CLI11 (BSD-3-Clause), nlohmann-json (MIT).
 The tests use Catch2 (BSL-1.0) and zstd (BSD-3-Clause).

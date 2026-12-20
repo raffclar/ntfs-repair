@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.28)
 
 # The single source of the version number. Release tags must be "v" + this version.
-project(ntfs-chkdsk
+project(ntfs-repair
     VERSION 0.1.0
     DESCRIPTION "Portable NTFS consistency checker and repair tool"
-    HOMEPAGE_URL "https://github.com/raffclar/ntfs-chkdsk"
+    HOMEPAGE_URL "https://github.com/raffclar/ntfs-repair"
     LANGUAGES CXX)
 
 # Link executables as PIE when POSITION_INDEPENDENT_CODE is on.
@@ -66,12 +66,12 @@ ntfschk_set_options(ntfscore)
 find_package(Threads REQUIRED)
 target_link_libraries(ntfscore PUBLIC Threads::Threads)
 
-add_executable(ntfs-chkdsk src/cli/main.cpp)
-target_link_libraries(ntfs-chkdsk PRIVATE ntfschk::core CLI11::CLI11)
-ntfschk_set_options(ntfs-chkdsk)
+add_executable(ntfs-repair src/cli/main.cpp)
+target_link_libraries(ntfs-repair PRIVATE ntfschk::core CLI11::CLI11)
+ntfschk_set_options(ntfs-repair)
 
 include(GNUInstallDirs)
-install(TARGETS ntfs-chkdsk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS ntfs-repair RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES README.md CHANGELOG.md LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
 # The binary contains CLI11 (BSD-3-Clause) and nlohmann-json (MIT). Their licences ask for their
 # notices in a binary package. vcpkg puts each notice in share/<port>/copyright.
@@ -100,7 +100,7 @@ if(NTFSCHK_BUILD_FUZZERS)
     add_subdirectory(fuzz)
 endif()
 
-set(CPACK_PACKAGE_NAME ntfs-chkdsk)
+set(CPACK_PACKAGE_NAME ntfs-repair)
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION}${NTFSCHK_VERSION_SUFFIX})
 set(CPACK_GENERATOR TGZ)
 set(NTFSCHK_PACKAGE_OS linux)
@@ -108,7 +108,7 @@ if(WIN32)
     set(CPACK_GENERATOR ZIP)
     set(NTFSCHK_PACKAGE_OS windows)
 endif()
-set(CPACK_PACKAGE_FILE_NAME "ntfs-chkdsk-${CPACK_PACKAGE_VERSION}-${NTFSCHK_PACKAGE_OS}-x64")
+set(CPACK_PACKAGE_FILE_NAME "ntfs-repair-${CPACK_PACKAGE_VERSION}-${NTFSCHK_PACKAGE_OS}-x64")
 set(CPACK_RESOURCE_FILE_README "${PROJECT_SOURCE_DIR}/README.md")
 set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE")
 include(CPack)

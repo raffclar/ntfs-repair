@@ -1,4 +1,4 @@
-# End-to-end test of the ntfs-chkdsk command line, run by CTest with "cmake -P".
+# End-to-end test of the ntfs-repair command line, run by CTest with "cmake -P".
 # Inputs: CHKDSK, FIXTURE, FIXTURES_DIR, WORK_DIR. The environment variable
 # NTFSCHK_CLI_UNDER_TEST replaces CHKDSK.
 
@@ -33,7 +33,7 @@ set(bad "${WORK_DIR}/bad.img")
 set(undo "${WORK_DIR}/bad.undo")
 
 run(0 "${CHKDSK}" --version)
-expect_contains("ntfs-chkdsk")
+expect_contains("ntfs-repair")
 run(64 "${CHKDSK}" check)
 run(64 "${CHKDSK}" no-such-command)
 run(3 "${CHKDSK}" check --no-progress "${WORK_DIR}/missing.img")

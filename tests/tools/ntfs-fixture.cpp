@@ -42,10 +42,10 @@ std::vector<BaseSpec> base_specs() {
     n4.sector_size = 4096;
     n4.record_size = 4096;
     return {
-        {"fmt-4k-tree", "ntfs-chkdsk formatter, 4 KiB clusters, the test tree", k4, 8ULL << 20, true, 300},
-        {"fmt-512-tree", "ntfs-chkdsk formatter, 512-byte clusters, the test tree", k512, 6ULL << 20, true, 120},
-        {"fmt-64k-tree", "ntfs-chkdsk formatter, 64 KiB clusters, the test tree", k64, 32ULL << 20, true, 120},
-        {"fmt-4kn-tree", "ntfs-chkdsk formatter, 4 KiB sectors and 4 KiB records, the test tree", n4, 8ULL << 20, true,
+        {"fmt-4k-tree", "ntfs-repair formatter, 4 KiB clusters, the test tree", k4, 8ULL << 20, true, 300},
+        {"fmt-512-tree", "ntfs-repair formatter, 512-byte clusters, the test tree", k512, 6ULL << 20, true, 120},
+        {"fmt-64k-tree", "ntfs-repair formatter, 64 KiB clusters, the test tree", k64, 32ULL << 20, true, 120},
+        {"fmt-4kn-tree", "ntfs-repair formatter, 4 KiB sectors and 4 KiB records, the test tree", n4, 8ULL << 20, true,
          120},
     };
 }
@@ -93,7 +93,7 @@ int regenerate(const fs::path& dir) {
     const auto old_bases =
         manifest.is_object() ? manifest.value("bases", nlohmann::json::array()) : nlohmann::json::array();
     for (const auto& b : old_bases) {
-        if (b.value("origin", "") != "ntfs-chkdsk formatter") {
+        if (b.value("origin", "") != "ntfs-repair formatter") {
             bases.push_back(b);
         }
     }
@@ -109,7 +109,7 @@ int regenerate(const fs::path& dir) {
         }
         bases.push_back({{"name", spec.name},
                          {"file", file},
-                         {"origin", "ntfs-chkdsk formatter"},
+                         {"origin", "ntfs-repair formatter"},
                          {"description", spec.description},
                          {"size", img.size()},
                          {"sha256", sha256_hex(img)},
@@ -255,7 +255,7 @@ int write_seeds(const fs::path& out) {
 } // namespace
 
 int main(int argc, char** argv) {
-    CLI::App app{"ntfs-fixture: make and use the NTFS image fixtures of ntfs-chkdsk"};
+    CLI::App app{"ntfs-fixture: make and use the NTFS image fixtures of ntfs-repair"};
     app.require_subcommand(1);
     std::string in;
     std::string out;

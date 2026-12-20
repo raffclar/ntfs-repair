@@ -194,7 +194,7 @@ void findings_text(std::string& o, const CheckResult& r, bool verbose) {
 
 std::string render_text(const ReportInput& in) {
     std::string o;
-    o += std::format("ntfs-chkdsk {} - {} of {}\n", version::string, mode_name(in.mode), in.target);
+    o += std::format("ntfs-repair {} - {} of {}\n", version::string, mode_name(in.mode), in.target);
     const CheckResult* r = in.check;
     if (r == nullptr) {
         return o;
@@ -232,12 +232,12 @@ std::string render_text(const ReportInput& in) {
         if (!r->completed) {
             o += "The check could not complete.\n";
         } else if (r->worst() >= Severity::minor) {
-            o += "ntfs-chkdsk found problems with the file system.\n"
-                 "Run 'ntfs-chkdsk repair --dry-run' to see what a repair would change.\n";
+            o += "ntfs-repair found problems with the file system.\n"
+                 "Run 'ntfs-repair repair --dry-run' to see what a repair would change.\n";
         } else if (r->worst() == Severity::cleanup) {
-            o += "ntfs-chkdsk found no problems. Some cleanup is possible (run 'ntfs-chkdsk repair').\n";
+            o += "ntfs-repair found no problems. Some cleanup is possible (run 'ntfs-repair repair').\n";
         } else {
-            o += "ntfs-chkdsk checked the file system and found no problems.\nNo further action is required.\n";
+            o += "ntfs-repair checked the file system and found no problems.\nNo further action is required.\n";
         }
         break;
     case Mode::dry_run:
@@ -248,8 +248,8 @@ std::string render_text(const ReportInput& in) {
         break;
     case Mode::repair:
         if (in.committed) {
-            o += std::format("ntfs-chkdsk made corrections to the file system ({} bytes changed).\n", in.changed_bytes);
-            o += std::format("To undo them: ntfs-chkdsk undo {} --undo-file {}\n", in.target, in.undo_file);
+            o += std::format("ntfs-repair made corrections to the file system ({} bytes changed).\n", in.changed_bytes);
+            o += std::format("To undo them: ntfs-repair undo {} --undo-file {}\n", in.target, in.undo_file);
         } else {
             o += "No changes were written.\n";
         }
@@ -265,7 +265,7 @@ std::string render_text(const ReportInput& in) {
 }
 
 nlohmann::json render_json(const ReportInput& in) {
-    nlohmann::json j{{"tool", "ntfs-chkdsk"},
+    nlohmann::json j{{"tool", "ntfs-repair"},
                      {"version", std::string(version::string)},
                      {"target", in.target},
                      {"mode", mode_name(in.mode)},

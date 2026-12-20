@@ -11,7 +11,7 @@ export PATH="$PATH:/usr/sbin:/sbin"
 
 build=$(realpath "${1:?usage: mount-check.sh <build dir>}")
 root=$(cd "$(dirname "$0")/.." && pwd)
-chkdsk="$build/ntfs-chkdsk"
+chkdsk="$build/ntfs-repair"
 work=$(mktemp -d)
 loop=""
 mnt="$work/mnt"

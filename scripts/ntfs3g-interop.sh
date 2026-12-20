@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that ntfs-3g (an independent NTFS implementation) accepts our images:
-# every fixture base, and every damaged case after ntfs-chkdsk repaired it.
+# every fixture base, and every damaged case after ntfs-repair repaired it.
 # Usage: scripts/ntfs3g-interop.sh <build dir>
 set -euo pipefail
 export PATH="$PATH:/usr/sbin:/sbin"
@@ -8,7 +8,7 @@ export PATH="$PATH:/usr/sbin:/sbin"
 build=${1:?usage: ntfs3g-interop.sh <build dir>}
 root=$(cd "$(dirname "$0")/.." && pwd)
 fixture="$build/tests/ntfs-fixture"
-chkdsk="$build/ntfs-chkdsk"
+chkdsk="$build/ntfs-repair"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
@@ -46,7 +46,7 @@ while read -r kind name; do
         status=0
         "$chkdsk" "${args[@]}" "$img" || status=$?
         if ((status > 3)); then
-            echo "FAIL  $name (ntfs-chkdsk exit $status)"
+            echo "FAIL  $name (ntfs-repair exit $status)"
             failures=$((failures + 1))
             continue
         fi

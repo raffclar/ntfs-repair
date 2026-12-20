@@ -91,7 +91,7 @@ Result<Opened> open_target(const TargetOptions& t, OpenMode mode, bool quiet) {
             }
         }
         if (pick == nullptr) {
-            return failf(Errc::invalid_argument, "partition {} does not exist (see 'ntfs-chkdsk partitions')",
+            return failf(Errc::invalid_argument, "partition {} does not exist (see 'ntfs-repair partitions')",
                          *t.partition);
         }
     } else {
@@ -104,7 +104,7 @@ Result<Opened> open_target(const TargetOptions& t, OpenMode mode, bool quiet) {
         if (ntfs_parts.size() != 1) {
             return fail(Errc::invalid_argument,
                         "the target holds a partition table; choose a partition with --partition N (see "
-                        "'ntfs-chkdsk partitions')");
+                        "'ntfs-repair partitions')");
         }
         pick = ntfs_parts.front();
         if (!quiet) {
@@ -208,7 +208,7 @@ int cmd_check(const TargetOptions& t, const OutputOptions& out, const CheckOptio
 
 std::string default_undo_path() {
     const auto now = std::chrono::system_clock::now();
-    return std::format("ntfs-chkdsk-undo-{:%Y%m%d-%H%M%S}.bin", std::chrono::floor<std::chrono::seconds>(now));
+    return std::format("ntfs-repair-undo-{:%Y%m%d-%H%M%S}.bin", std::chrono::floor<std::chrono::seconds>(now));
 }
 
 bool confirm(const std::string& question) {
@@ -456,13 +456,13 @@ int cmd_partitions(const std::string& path) {
 } // namespace
 
 int main(int argc, char** argv) {
-    CLI::App app{"ntfs-chkdsk: check and repair NTFS file systems on Linux and Windows.\n"
+    CLI::App app{"ntfs-repair: check and repair NTFS file systems on Linux and Windows.\n"
                  "Repairs are written only after a full check of the result, and always with an undo file.",
-                 "ntfs-chkdsk"};
+                 "ntfs-repair"};
     app.require_subcommand(1);
     app.set_version_flag(
         "-V,--version",
-        std::format("ntfs-chkdsk {}{}", version::string,
+        std::format("ntfs-repair {}{}", version::string,
                     version::git_describe.empty() ? std::string{} : std::format(" ({})", version::git_describe)));
     app.footer("Exit codes: 0 no problems, 1 problems fixed, 2 cleanup only, 3 problems remain or the check failed, "
                "64 usage error.");

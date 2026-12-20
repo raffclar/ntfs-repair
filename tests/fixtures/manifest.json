@@ -2,37 +2,37 @@
   "bases": [
     {
       "damage_cases": true,
-      "description": "ntfs-chkdsk formatter, 4 KiB clusters, the test tree",
+      "description": "ntfs-repair formatter, 4 KiB clusters, the test tree",
       "file": "bases/fmt-4k-tree.img.zst",
       "name": "fmt-4k-tree",
-      "origin": "ntfs-chkdsk formatter",
+      "origin": "ntfs-repair formatter",
       "sha256": "bb08c50a47acebb23850924f28087cc2096a4774b1bcddfab8fad7fffa8c9d90",
       "size": 8388608
     },
     {
       "damage_cases": false,
-      "description": "ntfs-chkdsk formatter, 4 KiB sectors and 4 KiB records, the test tree",
+      "description": "ntfs-repair formatter, 4 KiB sectors and 4 KiB records, the test tree",
       "file": "bases/fmt-4kn-tree.img.zst",
       "name": "fmt-4kn-tree",
-      "origin": "ntfs-chkdsk formatter",
+      "origin": "ntfs-repair formatter",
       "sha256": "cffd5a3b6325504d9552e9c05fa4e53e787b6d52d3c6881bef7c61d515582bc3",
       "size": 8388608
     },
     {
       "damage_cases": false,
-      "description": "ntfs-chkdsk formatter, 512-byte clusters, the test tree",
+      "description": "ntfs-repair formatter, 512-byte clusters, the test tree",
       "file": "bases/fmt-512-tree.img.zst",
       "name": "fmt-512-tree",
-      "origin": "ntfs-chkdsk formatter",
+      "origin": "ntfs-repair formatter",
       "sha256": "a35f3e36005190897708ed586ae3de3670a18081301536f07e7e5a7e4040009c",
       "size": 6291456
     },
     {
       "damage_cases": false,
-      "description": "ntfs-chkdsk formatter, 64 KiB clusters, the test tree",
+      "description": "ntfs-repair formatter, 64 KiB clusters, the test tree",
       "file": "bases/fmt-64k-tree.img.zst",
       "name": "fmt-64k-tree",
-      "origin": "ntfs-chkdsk formatter",
+      "origin": "ntfs-repair formatter",
       "sha256": "c3bde0caa07e0671f59bcda852a2316d80fff465c15b196dc1e4433d12c5f70e",
       "size": 33554432
     },

@@ -37,7 +37,7 @@ To add volumes made by Windows, format a small VHD in Windows, copy the volume o
 ```sh
 ntfs-fixture list tests/fixtures
 ntfs-fixture materialize tests/fixtures fmt-4k-tree--ntfs3-damage /tmp/bad.img
-ntfs-chkdsk check /tmp/bad.img
+ntfs-repair check /tmp/bad.img
 ntfs-fixture to-vhd /tmp/bad.img /tmp/bad.vhd     # for Windows: Mount-DiskImage, then chkdsk
 ```
 

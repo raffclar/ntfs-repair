@@ -26,7 +26,7 @@ echo "::group::CLI on fixtures"
 "$build/tests/ntfs-fixture" materialize "$root/tests/fixtures" fmt-4k-tree "$work/clean.img"
 "$build/tests/ntfs-fixture" materialize "$root/tests/fixtures" fmt-4k-tree--ntfs3-damage "$work/bad.img"
 before=$(sha256sum "$work/bad.img" | cut -d' ' -f1)
-"${vg[@]}" "$build/ntfs-chkdsk" check --no-progress "$work/clean.img"
+"${vg[@]}" "$build/ntfs-repair" check --no-progress "$work/clean.img"
 expect_exit() {
     local want=$1
     shift
@@ -34,10 +34,10 @@ expect_exit() {
     "$@" >/dev/null || status=$?
     [[ $status == "$want" ]] || { echo "expected exit $want, got $status: $*"; exit 1; }
 }
-expect_exit 3 "${vg[@]}" "$build/ntfs-chkdsk" check --no-progress --json "$work/bad.img"
-expect_exit 1 "${vg[@]}" "$build/ntfs-chkdsk" repair --yes --no-progress --undo-file "$work/bad.undo" "$work/bad.img"
-expect_exit 0 "${vg[@]}" "$build/ntfs-chkdsk" check --no-progress "$work/bad.img"
-expect_exit 0 "${vg[@]}" "$build/ntfs-chkdsk" undo --yes --undo-file "$work/bad.undo" "$work/bad.img"
+expect_exit 3 "${vg[@]}" "$build/ntfs-repair" check --no-progress --json "$work/bad.img"
+expect_exit 1 "${vg[@]}" "$build/ntfs-repair" repair --yes --no-progress --undo-file "$work/bad.undo" "$work/bad.img"
+expect_exit 0 "${vg[@]}" "$build/ntfs-repair" check --no-progress "$work/bad.img"
+expect_exit 0 "${vg[@]}" "$build/ntfs-repair" undo --yes --undo-file "$work/bad.undo" "$work/bad.img"
 after=$(sha256sum "$work/bad.img" | cut -d' ' -f1)
 [[ $before == "$after" ]] || { echo "undo did not restore the original bytes"; exit 1; }
 echo "::endgroup::"

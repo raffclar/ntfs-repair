@@ -1,14 +1,14 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-Compares ntfs-chkdsk with Windows chkdsk on the image fixtures.
+Compares ntfs-repair with Windows chkdsk on the image fixtures.
 
 .DESCRIPTION
 For each fixture, the script wraps the volume in a fixed VHD, mounts it read-only, and runs
 "chkdsk X:" (read-only check). It checks three things:
   1. Windows chkdsk finds no problem on every base image.
   2. Windows chkdsk finds a problem on every damaged case (reported, not enforced).
-  3. Windows chkdsk finds no problem on every case after "ntfs-chkdsk repair".
+  3. Windows chkdsk finds no problem on every case after "ntfs-repair repair".
 Item 3 is the important one: it shows that our repairs give volumes that Windows accepts.
 
 The script needs administrator rights (Mount-DiskImage). The GitHub Windows runners have them.
@@ -23,7 +23,7 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 $fixture = Join-Path $Tools 'ntfs-fixture.exe'
-$chkdsk = Join-Path $Tools 'ntfs-chkdsk.exe'
+$chkdsk = Join-Path $Tools 'ntfs-repair.exe'
 
 function Invoke-WindowsChkdsk([string] $Image, [string] $Name) {
     $vhd = Join-Path $Work "$Name.vhd"
@@ -83,14 +83,14 @@ foreach ($case in $manifest.cases) {
     $oursOk = $ours -eq [int]$case.expect.repair_exit
     $ok = $oursOk -and ((-not $mustBeClean) -or ($after -eq 0))
     $rows.Add("| $($case.name) | $damaged | $ours | $after | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
-    if (-not $oursOk) { $failures.Add("case $($case.name): ntfs-chkdsk repair exit $ours, the manifest expects $($case.expect.repair_exit)") }
+    if (-not $oursOk) { $failures.Add("case $($case.name): ntfs-repair repair exit $ours, the manifest expects $($case.expect.repair_exit)") }
     elseif (-not $ok) { $failures.Add("case $($case.name): Windows chkdsk exit $after after our repair") }
     Remove-Item $img, "$img.undo" -ErrorAction SilentlyContinue
 }
 
 $summary = @(
     '## Windows chkdsk oracle', '',
-    '| Image | chkdsk on damaged image | ntfs-chkdsk repair | chkdsk after repair | Result |',
+    '| Image | chkdsk on damaged image | ntfs-repair repair | chkdsk after repair | Result |',
     '| --- | --- | --- | --- | --- |'
 ) + $rows
 $summary | Out-File -FilePath (Join-Path $Work 'summary.txt') -Encoding utf8
@@ -100,4 +100,4 @@ if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Host "::error::$_" }
     exit 1
 }
-Write-Host 'Windows chkdsk agrees with ntfs-chkdsk on every fixture.'
+Write-Host 'Windows chkdsk agrees with ntfs-repair on every fixture.'
