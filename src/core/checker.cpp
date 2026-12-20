@@ -560,6 +560,7 @@ private:
             }
         };
         if (magic == 0) {
+            fi.zeros_marked_used = bit;
             if (bit && n >= sysfile::first_normal) {
                 out.push_back(
                     make_finding(Code::mft_bitmap_mismatch_free, n,
@@ -1238,6 +1239,7 @@ private:
             std::unordered_set<std::u16string> seen;
             std::unordered_set<std::u16string> seen_upper;
             std::vector<IndexEntry> kept;
+            u64 zero_targets = 0;
             const Upcase& up = vol_->upcase();
             for (const auto& e : walk.entries) {
                 const FileRef ref = e.file_ref();
@@ -1269,6 +1271,9 @@ private:
                     continue;
                 }
                 if (t >= nrec_ || files[t].state != RecordState::in_use) {
+                    if (t < nrec_ && files[t].zeros_marked_used) {
+                        ++zero_targets;
+                    }
                     bad(Code::index_entry_target_free,
                         std::format("index entry {} in index $I30 of file {} points to file {}, which is not in use",
                                     nm, d, t));
@@ -1330,6 +1335,9 @@ private:
             }
             if (!kept.empty()) {
                 res_.model.entries_to_keep[d] = std::move(kept);
+            }
+            if (zero_targets > 0) {
+                res_.model.entries_of_zero_records[d] = zero_targets;
             }
             if (rebuild) {
                 res_.model.dirs_to_rebuild.insert(d);

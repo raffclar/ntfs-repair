@@ -53,7 +53,8 @@ struct FileInfo {
     bool attrs_complete = true;
     bool has_reparse = false;
     bool has_object_id = false;
-    bool has_bad_attrs = false; // attributes that the repair must remove
+    bool has_bad_attrs = false;     // attributes that the repair must remove
+    bool zeros_marked_used = false; // the record reads as zeros, but the $MFT bitmap marks it in use
     u32 security_id = 0;
     u32 file_attributes = 0;
     u64 data_size = 0;
@@ -108,6 +109,9 @@ struct VolumeModel {
     // For each directory, its index entries that point to an unreadable record. A rebuild of the
     // index keeps them.
     std::map<u64, std::vector<IndexEntry>> entries_to_keep;
+    // For each directory, the number of its index entries that point to a record of zeros that the
+    // $MFT bitmap marks in use. A rebuild of the index drops them, and the file is lost.
+    std::map<u64, u64> entries_of_zero_records;
     // For a security id that $SDS holds more than once, the offset of the entry to use (the one
     // that $SII gives, or else the first). A rebuild of $SII and $SDH uses only that entry.
     std::map<u32, u64> security_entry_offsets;

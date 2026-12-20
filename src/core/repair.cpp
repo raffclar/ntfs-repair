@@ -168,7 +168,7 @@ public:
         std::set<u64> dirs = m.dirs_to_rebuild;
         dirs.insert(extra_dirs_.begin(), extra_dirs_.end());
         if (!dirs.empty()) {
-            if (auto s = rebuild_directories(dirs, m.entries_to_keep); !s) {
+            if (auto s = rebuild_directories(dirs, m.entries_to_keep, m.entries_of_zero_records); !s) {
                 return s;
             }
         }
@@ -1165,7 +1165,8 @@ private:
         return {};
     }
 
-    Status rebuild_directories(const std::set<u64>& dirs, const std::map<u64, std::vector<IndexEntry>>& keep) {
+    Status rebuild_directories(const std::set<u64>& dirs, const std::map<u64, std::vector<IndexEntry>>& keep,
+                               const std::map<u64, u64>& zero_targets) {
         std::map<u64, std::vector<IndexEntry>> entries;
         for (u64 d : dirs) {
             entries[d];
@@ -1248,6 +1249,12 @@ private:
                 out_.data_loss.entries_dropped += dropped - counted;
                 counted = dropped;
             }
+            // An entry that points to a record of zeros that the $MFT bitmap marks in use is lost
+            // with its file. The record was in use, so its content is lost, not deleted.
+            if (auto z = zero_targets.find(d); z != zero_targets.end() && zeros_counted_.insert(d).second) {
+                log(std::format("Directory {:#x} lost {} entries of files whose records read as zeros.", d, z->second));
+                out_.data_loss.entries_of_zero_records += z->second;
+            }
         }
         return {};
     }
@@ -1328,6 +1335,7 @@ private:
     Device& dev_;
     const RepairOptions& opts_;
     RepairResult& out_;
+    std::set<u64> zeros_counted_;              // the directories whose entries of zero records are counted
     std::map<u64, u64> dropped_entries_;       // the directory, and the entries dropped and counted
     std::vector<std::string>* held_ = nullptr; // the log lines of the step that attempt() runs
     std::unique_ptr<VolumeWriter> writer_;
@@ -1448,6 +1456,10 @@ std::string describe(const DataLoss& loss) {
     }
     if (loss.sizes_cut > 0) {
         parts.push_back(std::format("makes {} attributes smaller than their recorded size", loss.sizes_cut));
+    }
+    if (loss.entries_of_zero_records > 0) {
+        parts.push_back(std::format("removes {} directory entries of files in use whose records read as zeros",
+                                    loss.entries_of_zero_records));
     }
     std::string s;
     for (std::size_t i = 0; i < parts.size(); ++i) {

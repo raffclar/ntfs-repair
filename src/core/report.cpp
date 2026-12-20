@@ -284,7 +284,8 @@ nlohmann::json render_json(const ReportInput& in) {
                          {"ranges_zeroed", in.repair->data_loss.ranges_zeroed},
                          {"sizes_cut", in.repair->data_loss.sizes_cut},
                          {"entries_dropped", in.repair->data_loss.entries_dropped},
-                         {"security_reset", in.repair->data_loss.security_reset}}},
+                         {"security_reset", in.repair->data_loss.security_reset},
+                         {"entries_of_zero_records", in.repair->data_loss.entries_of_zero_records}}},
                        {"after", check_json(in.repair->after)}};
     }
     return j;

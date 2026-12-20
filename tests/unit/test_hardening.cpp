@@ -3895,3 +3895,27 @@ TEST_CASE("a moved $MFT run is found also when the evenly spaced records of the 
     REQUIRE(vol.has_value());
     CHECK_FALSE((*vol)->bad_mft_record_ranges().empty());
 }
+
+TEST_CASE("an entry of a record in use that reads as zeros counts as data loss", "[hardening]") {
+    auto dev = volume();
+    auto f = test::find_path(*dev, "/many/file-0003.txt");
+    REQUIRE(f.has_value());
+    u64 off = 0;
+    u64 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        const Run all = mft_run(*dev);
+        REQUIRE(f->record() * rs < all.length * (*vol)->cluster_size());
+        off = static_cast<u64>(all.lcn) * (*vol)->cluster_size() + f->record() * rs;
+    }
+    // The record becomes zeros, and the $MFT bitmap still marks it in use.
+    REQUIRE(dev->write(off, Bytes(static_cast<std::size_t>(rs))).has_value());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.entries_of_zero_records == 1);
+    CHECK(r->data_loss.any());
+}
