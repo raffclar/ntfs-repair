@@ -224,6 +224,10 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     if (vol_->mapped_mft_bytes() < data->allocated_size) {
         return fail(Errc::unsupported, "the runs of $MFT end before its allocated size, so it cannot grow");
     }
+    // When the runs map more than the allocated size, the new runs would map VCNs again.
+    if (vol_->mapped_mft_bytes() > data->allocated_size) {
+        return fail(Errc::unsupported, "the runs of $MFT go past its allocated size, so it cannot grow");
+    }
     auto runs = allocate_clusters(bytes / cs);
     if (!runs) {
         return std::unexpected(runs.error());

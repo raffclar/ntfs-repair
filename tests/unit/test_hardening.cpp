@@ -3975,3 +3975,26 @@ TEST_CASE("the $MFT does not grow when the volume uses the runs of the mirror co
     REQUIRE((*w)->flush().has_value());
     CHECK(dev->data() == before);
 }
+
+TEST_CASE("the $MFT does not grow when its runs go past its allocated size", "[hardening]") {
+    auto dev = volume();
+    const Run whole = mft_run(*dev);
+    u64 cs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+    }
+    // The runs map 4 clusters after the allocated size.
+    const u64 more = free_zero_clusters(*dev, 4);
+    const RunList runs{whole, Run{whole.length, static_cast<i64>(more), 4}};
+    set_mft_runs(*dev, runs, runs, 0, whole.length * cs);
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    REQUIRE((*w)->volume().mapped_mft_bytes() > whole.length * cs);
+    const u64 count = (*w)->volume().mft_record_count();
+    const u64 changes = (*w)->changes();
+    CHECK_FALSE((*w)->grow_mft(16).has_value());
+    CHECK((*w)->volume().mft_record_count() == count);
+    CHECK((*w)->changes() == changes);
+}
