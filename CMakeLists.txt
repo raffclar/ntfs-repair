@@ -11,8 +11,14 @@ project(ntfs-chkdsk
 include(CheckPIESupported)
 check_pie_supported()
 
-set(CMAKE_CXX_STANDARD 26)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# CMake does not know a C++26 flag for MSVC yet, so a try_compile with CXX_STANDARD 26 fails there.
+# MSVC gets /std:c++latest, which has the C++26 parts that it supports.
+if(MSVC)
+    add_compile_options(/std:c++latest)
+else()
+    set(CMAKE_CXX_STANDARD 26)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
