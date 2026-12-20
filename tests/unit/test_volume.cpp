@@ -156,6 +156,35 @@ TEST_CASE("a formatted volume has the $Info stream of $UpCase", "[volume]") {
     CHECK(crc32(*table) == crc32(Upcase::build_default().to_bytes()));
 }
 
+TEST_CASE("a formatted volume has records 12 to 15 in use, as its $MFT bitmap says", "[volume]") {
+    // Windows chkdsk failed with "An unspecified error occurred" in frs.cxx when these records were
+    // marked in use in the $MFT bitmap but were not in use.
+    auto dev = test::make_volume({}, 4ULL << 20, false);
+    REQUIRE(dev.has_value());
+    auto vol = Volume::open(**dev);
+    REQUIRE(vol.has_value());
+    for (u64 n = 12; n < 16; ++n) {
+        CAPTURE(n);
+        auto rec = (*vol)->read_record(n);
+        REQUIRE(rec.has_value());
+        CHECK(rec->record.in_use());
+        CHECK(rec->record.link_count == 0);
+        CHECK(rec->record.find(AttrType::standard_information) != nullptr);
+        CHECK(rec->record.find(AttrType::data) != nullptr);
+        CHECK(rec->record.find(AttrType::file_name) == nullptr);
+    }
+    for (u64 n = 24; n < 27; ++n) {
+        CAPTURE(n);
+        auto rec = (*vol)->read_record(n);
+        REQUIRE(rec.has_value());
+        CHECK((rec->record.flags & record_flags::in_extend) != 0);
+    }
+    auto r = check_volume(**dev);
+    REQUIRE(r.has_value());
+    INFO(describe(*r));
+    CHECK(r->findings.empty());
+}
+
 TEST_CASE("a formatted volume has the default quota record", "[volume]") {
     // Windows chkdsk says "Default quota record is missing from index $Q" without it.
     auto dev = test::make_volume({}, 4ULL << 20, false);

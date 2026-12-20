@@ -301,7 +301,8 @@ private:
         r.number = n;
         r.sequence = n < 16 ? static_cast<u16>(n == 0 ? 1 : n) : 1;
         r.flags = flags;
-        r.link_count = 1;
+        r.link_count =
+            std::ranges::any_of(attrs, [](const Attribute& a) { return a.type == AttrType::file_name; }) ? 1 : 0;
         for (auto& a : attrs) {
             a.instance = r.next_instance++;
         }
@@ -426,7 +427,7 @@ private:
         auto ext_fn = [&](std::u16string_view name) {
             return file_name(sysfile::extend, seq(sysfile::extend), name, hs | file_attr::dup_view_index_present, 0, 0);
         };
-        const u16 view = used | record_flags::view_index;
+        const u16 view = used | record_flags::in_extend | record_flags::view_index;
         if (auto s = add(24, view,
                          {std_info(hs), ext_fn(u"$Quota"), empty_root(u"$O", 0, Collation::ntofs_sid),
                           empty_root(u"$Q", 0, Collation::ntofs_ulong)});
@@ -441,7 +442,14 @@ private:
             !s) {
             return s;
         }
-        for (u64 n = 12; n < o_.mft_records; ++n) {
+        // The $MFT bitmap marks records 12 to 15 in use. Windows chkdsk fails with an internal error
+        // when they are not in use. mkntfs gives them a $STANDARD_INFORMATION and an empty $DATA.
+        for (u64 n = 12; n < 16; ++n) {
+            if (auto s = add(n, used, {std_info(hs), resident(AttrType::data, {}, {})}); !s) {
+                return s;
+            }
+        }
+        for (u64 n = 16; n < o_.mft_records; ++n) {
             if (n >= 24 && n <= 26) {
                 continue;
             }
