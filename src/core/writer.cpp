@@ -213,6 +213,11 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     if (vol_->mft_record_count() < data->data_size / rs) {
         return fail(Errc::unsupported, "the runs of $MFT end before its data size, so it cannot grow");
     }
+    // The new runs start at the allocated size. When the runs end before it, a gap is left, and the
+    // new records cannot be used.
+    if (vol_->mapped_mft_bytes() < data->allocated_size) {
+        return fail(Errc::unsupported, "the runs of $MFT end before its allocated size, so it cannot grow");
+    }
     auto runs = allocate_clusters(bytes / cs);
     if (!runs) {
         return std::unexpected(runs.error());

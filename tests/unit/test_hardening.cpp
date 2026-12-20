@@ -2729,7 +2729,8 @@ TEST_CASE("the files in a directory that cannot be read are not moved to found",
 namespace {
 // Gives record 0 of $MFT the runs primary, and its $MFTMirr copy the runs mirror. Each copy is
 // written in its place: a writer would follow the runs that it reads.
-void set_mft_runs(MemoryDevice& dev, const RunList& primary, const RunList& mirror, u64 mirror_initialized = 0) {
+void set_mft_runs(MemoryDevice& dev, const RunList& primary, const RunList& mirror, u64 mirror_initialized = 0,
+                  u64 allocated = 0) {
     auto vol = Volume::open(dev);
     REQUIRE(vol.has_value());
     auto rec = (*vol)->read_record(sysfile::mft);
@@ -2743,6 +2744,9 @@ void set_mft_runs(MemoryDevice& dev, const RunList& primary, const RunList& mirr
         data->runs = runs;
         if (initialized != 0) {
             data->initialized_size = initialized;
+        }
+        if (allocated != 0) {
+            data->allocated_size = allocated;
         }
         auto raw = serialize_record(r, rs);
         REQUIRE(raw.has_value());
@@ -3829,4 +3833,24 @@ TEST_CASE("the bad records of a $MFT run include a record that starts in the run
     const auto bad = (*vol)->bad_mft_record_ranges();
     REQUIRE(bad.size() == 1);
     CHECK(bad.front().first == c1 * 512 / rs);
+}
+
+TEST_CASE("the $MFT does not grow when its runs end before its allocated size", "[hardening]") {
+    auto dev = volume();
+    const Run whole = mft_run(*dev);
+    u64 cs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+    }
+    // The runs cover the data size, but the allocated size says 4 clusters more.
+    set_mft_runs(*dev, {whole}, {whole}, 0, (whole.length + 4) * cs);
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    const u64 count = (*w)->volume().mft_record_count();
+    const u64 changes = (*w)->changes();
+    CHECK_FALSE((*w)->grow_mft(16).has_value());
+    CHECK((*w)->volume().mft_record_count() == count);
+    CHECK((*w)->changes() == changes);
 }

@@ -28,6 +28,8 @@ public:
     [[nodiscard]] u32 record_size() const noexcept { return boot_.mft_record_size; }
     [[nodiscard]] u64 cluster_count() const noexcept { return boot_.total_clusters(); }
     [[nodiscard]] u64 mft_record_count() const noexcept { return mft_records_; }
+    // The bytes of $MFT that its runs map from VCN 0 up to the first gap or sparse run.
+    [[nodiscard]] u64 mapped_mft_bytes() const;
     [[nodiscard]] const RunList& mft_runs() const noexcept { return mft_runs_; }
     [[nodiscard]] const Attribute& mft_data() const noexcept { return mft_data_; }
     [[nodiscard]] const Upcase& upcase() const noexcept { return upcase_; }
@@ -83,7 +85,6 @@ private:
     Status bootstrap_mft();
     Status load_upcase();
     [[nodiscard]] u64 limit_mft_records();
-    [[nodiscard]] u64 mapped_mft_bytes() const;
     [[nodiscard]] u64 mapped_bytes(const RunList& runs) const;
     [[nodiscard]] bool mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const;
     [[nodiscard]] u64 bad_mft_clusters(const RunList& runs, u64 initialized, ByteSpan bitmap) const;
