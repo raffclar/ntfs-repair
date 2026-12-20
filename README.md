@@ -90,7 +90,7 @@ Other options:
 * `--scan-clusters` reads every cluster to find bad sectors (like `chkdsk /r`, but it only reports them)
 * `--report FILE` also writes the JSON report to a file
 
-### Options that need you need to be extremely careful with
+### Options that need extreme care
 
 - `--discard-log`: when `$LogFile` holds transactions that Windows did not apply, a repair
   stops. Windows applies them when it mounts the volume, so mount it in Windows once if you can.
