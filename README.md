@@ -1,4 +1,4 @@
-# ntfs-chkdsk
+# ntfs-repair
 
 A cross-platform Windows and Linux tool for checking and repairing NTFS volumes.
 
