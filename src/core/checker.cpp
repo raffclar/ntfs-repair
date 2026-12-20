@@ -2041,9 +2041,27 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
 }
 
 FileNameSpace correct_namespace(const FileInfo& f, FileRef parent, FileNameSpace ns, std::u16string_view name) {
-    const bool has_dos = std::ranges::any_of(f.names, [&](const NameLink& nl) {
-        return nl.name_space == FileNameSpace::dos && nl.parent.record() == parent.record();
-    });
+    const u64 p = parent.record();
+    // A name that needs a DOS name: a Win32 name, or a Win32 and DOS name that is not a valid 8.3 name.
+    auto needs_dos = [](const NameLink& nl) {
+        return nl.name_space == FileNameSpace::win32 ||
+               (nl.name_space == FileNameSpace::win32_and_dos && !is_valid_dos_name(nl.name));
+    };
+    // One DOS name pairs with one Win32 name. Give the DOS names of the directory to its Win32
+    // names in the order of the names in the record.
+    const auto dos = static_cast<std::size_t>(std::ranges::count_if(
+        f.names, [&](const NameLink& nl) { return nl.name_space == FileNameSpace::dos && nl.parent.record() == p; }));
+    std::size_t before = 0;
+    for (const auto& nl : f.names) {
+        if (nl.parent.record() != p) {
+            continue;
+        }
+        if (nl.name_space == ns && nl.name == name) {
+            break;
+        }
+        before += needs_dos(nl) ? 1U : 0U;
+    }
+    const bool has_dos = before < dos;
     if (ns == FileNameSpace::win32_and_dos && !is_valid_dos_name(name)) {
         return has_dos ? FileNameSpace::win32 : FileNameSpace::posix;
     }

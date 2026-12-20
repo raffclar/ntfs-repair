@@ -5210,3 +5210,19 @@ TEST_CASE("a resident $MFT bitmap is not written over record 0 when the volume u
                       dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at + rs));
     CHECK(after == record0);
 }
+
+TEST_CASE("one DOS name pairs with only one Win32 name in a directory", "[hardening]") {
+    FileInfo f;
+    const FileRef dir(5, 5);
+    f.names.push_back(NameLink{dir, FileNameSpace::win32, u"Long name one.txt", {}, 0});
+    f.names.push_back(NameLink{dir, FileNameSpace::win32, u"Long name two.txt", {}, 0});
+    f.names.push_back(NameLink{dir, FileNameSpace::dos, u"LONGNA~1.TXT", {}, 0});
+    CHECK(correct_namespace(f, dir, FileNameSpace::win32, u"Long name one.txt") == FileNameSpace::win32);
+    CHECK(correct_namespace(f, dir, FileNameSpace::win32, u"Long name two.txt") == FileNameSpace::posix);
+    CHECK(correct_namespace(f, dir, FileNameSpace::dos, u"LONGNA~1.TXT") == FileNameSpace::dos);
+    // A DOS name in another directory does not pair with these names.
+    FileInfo g;
+    g.names.push_back(NameLink{dir, FileNameSpace::win32, u"Long name one.txt", {}, 0});
+    g.names.push_back(NameLink{FileRef(6, 6), FileNameSpace::dos, u"LONGNA~1.TXT", {}, 0});
+    CHECK(correct_namespace(g, dir, FileNameSpace::win32, u"Long name one.txt") == FileNameSpace::posix);
+}
