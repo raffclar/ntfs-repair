@@ -824,15 +824,35 @@ private:
             return std::unexpected(rec.error());
         }
         const u64 cs = writer_->volume().cluster_size();
-        u64 moved = 0;
-        // Until the record is stored, only the new clusters hold copies. On a failure, free them
-        // again, so that the step changed nothing and the repair can skip it.
+        Device& dev = writer_->volume().device();
+        // 1. Every shared cluster must be readable. A read error here changes nothing.
+        for (const auto& a : rec->attrs) {
+            for (const auto& r : a.resident ? RunList{} : a.runs) {
+                if (r.sparse() || !inside(r) || !shared(r)) {
+                    continue;
+                }
+                for (u64 i = 0; i < r.length; ++i) {
+                    if (auto data = dev.read_bytes((static_cast<u64>(r.lcn) + i) * cs, cs); !data) {
+                        return std::unexpected(data.error());
+                    }
+                }
+            }
+        }
+        // 2. Allocate the new clusters, and make the new runs. On a failure from here to the
+        // store, free the new clusters again, so that the step changed nothing and the repair
+        // can skip it.
         const auto mark = writer_->cluster_mark();
         RunList taken;
         auto give_back = [&](Error e) -> Status {
             writer_->release_clusters(mark, taken);
             return std::unexpected(std::move(e));
         };
+        struct Copy {
+            u64 from;
+            Run to;
+        };
+        std::vector<Copy> copies;
+        u64 moved = 0;
         for (auto& a : rec->attrs) {
             if (a.resident) {
                 continue;
@@ -850,17 +870,7 @@ private:
                 taken.insert(taken.end(), fresh->begin(), fresh->end());
                 u64 done = 0;
                 for (auto piece : *fresh) {
-                    for (u64 i = 0; i < piece.length; ++i) {
-                        auto data =
-                            writer_->volume().device().read_bytes((static_cast<u64>(r.lcn) + done + i) * cs, cs);
-                        if (!data) {
-                            return give_back(data.error());
-                        }
-                        if (auto s = writer_->volume().device().write((static_cast<u64>(piece.lcn) + i) * cs, *data);
-                            !s) {
-                            return give_back(s.error());
-                        }
-                    }
+                    copies.push_back({static_cast<u64>(r.lcn) + done, piece});
                     piece.vcn = r.vcn + done;
                     done += piece.length;
                     out.push_back(piece);
@@ -873,8 +883,24 @@ private:
         if (moved == 0) {
             return {};
         }
+        // 3. The new runs must fit in the record (many fragments can make them too long).
+        if (auto raw = serialize_record(*rec, writer_->volume().record_size()); !raw) {
+            return give_back(raw.error());
+        }
+        // 4. Copy the data, then store the record.
+        for (const auto& c : copies) {
+            for (u64 i = 0; i < c.to.length; ++i) {
+                auto data = dev.read_bytes((c.from + i) * cs, cs);
+                if (!data) {
+                    return give_back(data.error());
+                }
+                if (auto s = dev.write((static_cast<u64>(c.to.lcn) + i) * cs, *data); !s) {
+                    return give_back(s.error());
+                }
+            }
+        }
         if (auto s = writer_->store(*rec); !s) {
-            return s;
+            return give_back(s.error());
         }
         auto& f = file_info(n);
         f.extents.clear();

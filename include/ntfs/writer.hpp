@@ -59,8 +59,11 @@ public:
     struct ClusterMark {
         u64 changes = 0;
         bool dirty = false;
+        u64 hint = 0;
     };
-    [[nodiscard]] ClusterMark cluster_mark() const noexcept { return {bitmap_changes_, cluster_bitmap_dirty_}; }
+    [[nodiscard]] ClusterMark cluster_mark() const noexcept {
+        return {bitmap_changes_, cluster_bitmap_dirty_, next_cluster_hint_};
+    }
     // Frees the clusters of runs, which allocate_clusters gave after mark, and sets the change
     // count back to mark. Use it only when nothing that the step wrote refers to these clusters.
     void release_clusters(const ClusterMark& mark, std::span<const Run> runs);

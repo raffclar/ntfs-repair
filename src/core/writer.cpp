@@ -307,6 +307,7 @@ void VolumeWriter::release_clusters(const ClusterMark& mark, std::span<const Run
     }
     bitmap_changes_ = mark.changes;
     cluster_bitmap_dirty_ = mark.dirty;
+    next_cluster_hint_ = mark.hint;
 }
 
 Result<RunList> VolumeWriter::allocate_clusters(u64 count) {

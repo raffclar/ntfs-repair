@@ -2972,3 +2972,113 @@ TEST_CASE("clusters that a step gives back are free again and are not counted as
         }
     }
 }
+
+TEST_CASE("a skipped separation of cross-linked clusters leaves nothing in the overlay", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    auto other = test::find_path(*dev, "/docs/other.bin");
+    REQUIRE(other.has_value());
+    u64 bad_at = 0;
+    {
+        // other.bin uses the first clusters of big.bin. Its own clusters become free, so that the
+        // cross-link is the only problem.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto b = (*w)->load(big->record());
+        REQUIRE(b.has_value());
+        const Run head = b->find(AttrType::data)->runs.front();
+        auto o = (*w)->load(other->record());
+        REQUIRE(o.has_value());
+        auto* d = o->find(AttrType::data);
+        const u64 len = runlist_clusters(d->runs);
+        REQUIRE(len >= 2);
+        REQUIRE(head.length >= len);
+        for (const auto& r : d->runs) {
+            (*w)->set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+        }
+        d->runs = {Run{0, head.lcn, len}};
+        REQUIRE((*w)->store(*o).has_value());
+        REQUIRE((*w)->flush().has_value());
+        // Only the last shared cluster gives a read error.
+        bad_at = (static_cast<u64>(head.lcn) + len - 1) * (*w)->volume().cluster_size();
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE(before->count(Code::cluster_cross_linked) > 0);
+    BadClusterDevice bad(*dev, bad_at, bad_at + 4096);
+    OverlayDevice ov(bad);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(std::ranges::any_of(
+        r->actions, [](const std::string& a) { return a.starts_with("Did not separate the cross-linked clusters"); }));
+    // The repair marks the volume dirty, because the cross-link remains. Nothing else changes:
+    // no copy is left in free clusters.
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    const u64 rs = (*vol)->record_size();
+    const auto vol_at = (*vol)->record_offset(sysfile::volume);
+    REQUIRE(vol_at.has_value());
+    const u64 mirror_at = (*vol)->boot().mftmirr_lcn * (*vol)->cluster_size() + sysfile::volume * rs;
+    auto changed = ov.changes();
+    REQUIRE(changed.has_value());
+    for (const auto& c : *changed) {
+        INFO(std::format("{} bytes at {}", c.data.size(), c.offset));
+        const bool in_volume_record = (c.offset >= *vol_at && c.offset + c.data.size() <= *vol_at + rs) ||
+                                      (c.offset >= mirror_at && c.offset + c.data.size() <= mirror_at + rs);
+        CHECK(in_volume_record);
+    }
+}
+
+TEST_CASE("a cross-linked file whose new runs do not fit in its record is skipped", "[hardening]") {
+    auto dev = volume(4096, 16ULL << 20);
+    FileRef first;
+    FileRef second;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"long1.bin";
+        s.data = Bytes(400 * 4096, std::byte{0x11});
+        auto a = (*w)->create_file(s);
+        REQUIRE(a.has_value());
+        first = a->ref;
+        s.name = u"long2.bin";
+        s.data = Bytes(4096, std::byte{0x22});
+        auto b = (*w)->create_file(s);
+        REQUIRE(b.has_value());
+        second = b->ref;
+        REQUIRE((*w)->flush().has_value());
+    }
+    {
+        // long2.bin uses the 400 clusters of long1.bin, and every second free cluster is used, so
+        // that a copy needs 400 fragments.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto a = (*w)->load(first.record());
+        REQUIRE(a.has_value());
+        const auto runs = a->find(AttrType::data)->runs;
+        REQUIRE(runs.size() == 1);
+        auto b = (*w)->load(second.record());
+        REQUIRE(b.has_value());
+        auto* d = b->find(AttrType::data);
+        for (const auto& r : d->runs) {
+            (*w)->set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+        }
+        d->runs = runs;
+        d->allocated_size = d->data_size = d->initialized_size = runs.front().length * 4096;
+        d->highest_vcn = runs.front().length - 1;
+        REQUIRE((*w)->store(*b).has_value());
+        for (u64 c = 0; c < (*w)->volume().cluster_count(); c += 2) {
+            (*w)->set_cluster_bits(c, 1, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(std::ranges::any_of(
+        r->actions, [](const std::string& a) { return a.starts_with("Did not separate the cross-linked clusters"); }));
+}
