@@ -3247,3 +3247,51 @@ TEST_CASE("the $MFT does not grow when its runs end before its data size", "[har
     CHECK((*w)->volume().mft_record_count() == count);
     CHECK((*w)->changes() == changes);
 }
+
+TEST_CASE("two copies of an entry with the name of a kept entry are one drop", "[hardening]") {
+    auto dev = volume();
+    auto docs = test::find_path(*dev, "/docs");
+    REQUIRE(docs.has_value());
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    auto readme = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(readme.has_value());
+    FileRef same;
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = *docs;
+        s.name = u"same.txt";
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        same = made->ref;
+        auto rec = (*w)->load(docs->record());
+        REQUIRE(rec.has_value());
+        auto entries = walk_index((*w)->volume(), *rec, u"$I30").entries;
+        auto it = std::ranges::find_if(entries, [&](const IndexEntry& e) { return e.file_ref() == *big; });
+        REQUIRE(it != entries.end());
+        entries.push_back(make_file_name_entry(made->ref, made->file_name));
+        // Two copies of an entry of big.bin, which cannot be read, with the name of the readable file.
+        entries.push_back(make_file_name_entry(*big, made->file_name));
+        entries.push_back(make_file_name_entry(*big, made->file_name));
+        const Collator coll(Collation::file_name, &(*w)->upcase());
+        std::ranges::sort(entries, [&](const auto& a, const auto& b) { return coll.compare(a.key, b.key) < 0; });
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(docs->record(), u"$I30", h, entries).has_value());
+        // A file that the index still lists, so that the repair rebuilds the index.
+        REQUIRE((*w)->free_record(readme->record()).has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(big->record());
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    BadClusterDevice bad(*dev, off, off + 1024);
+    OverlayDevice ov(bad);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.entries_dropped == 1);
+}

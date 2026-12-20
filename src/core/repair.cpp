@@ -1176,14 +1176,18 @@ private:
                 list, [&](const IndexEntry& a, const IndexEntry& b) { return coll.compare(a.key, b.key) < 0; });
             std::vector<IndexEntry> unique;
             u64 dropped = 0;
+            // The files of the entries with the name of the last kept entry. A dropped entry of a
+            // file in this group loses nothing: the file keeps an entry with this name.
+            std::vector<FileRef> group;
             for (auto& e : list) {
                 if (!unique.empty() && coll.compare(unique.back().key, e.key) == 0) {
-                    // A second copy of the same entry loses nothing.
-                    if (unique.back().file_ref() != e.file_ref() || unique.back().key != e.key) {
+                    if (std::ranges::find(group, e.file_ref()) == group.end()) {
                         ++dropped;
+                        group.push_back(e.file_ref());
                     }
                     continue;
                 }
+                group.assign(1, e.file_ref());
                 unique.push_back(std::move(e));
             }
             IndexRootHeader h;
