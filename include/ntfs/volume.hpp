@@ -9,6 +9,7 @@
 #include "ntfs/upcase.hpp"
 
 #include <memory>
+#include <optional>
 
 namespace ntfs {
 
@@ -74,6 +75,7 @@ public:
         mft_data_ = data;
         mft_runs_ = data.runs;
         mft_records_ = limit_mft_records();
+        bad_ranges_.reset();
     }
 
 private:
@@ -98,6 +100,8 @@ private:
     bool used_mirror_ = false;
     bool mft_copies_disagree_ = false;
     Bytes mft_bitmap_bits_; // $MFT:$BITMAP of the copy of record 0 in use, for the run check
+    // bad_mft_record_ranges() reads up to 8 records of each run. Keep its result until the runs change.
+    mutable std::optional<std::vector<std::pair<u64, u64>>> bad_ranges_;
     std::vector<Finding> open_findings_;
 };
 

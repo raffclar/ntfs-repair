@@ -590,6 +590,9 @@ Bytes Volume::read_mft_bitmap(const MftRecord& rec) {
 }
 
 std::vector<std::pair<u64, u64>> Volume::bad_mft_record_ranges() const {
+    if (bad_ranges_) {
+        return *bad_ranges_;
+    }
     const u64 cs = boot_.cluster_size;
     const u64 rs = boot_.mft_record_size;
     std::vector<std::pair<u64, u64>> out;
@@ -605,6 +608,7 @@ std::vector<std::pair<u64, u64>> Volume::bad_mft_record_ranges() const {
             out.emplace_back(first, end);
         }
     }
+    bad_ranges_ = out;
     return out;
 }
 
