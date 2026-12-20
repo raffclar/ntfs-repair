@@ -94,12 +94,30 @@ jobs:
       - name: The version comes from the commit types
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           version=$(scripts/commit-types.sh next "$SHA")
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-            echo "::error::The tag v$version exists already."
-            exit 1
+          # The publish job creates the tag before it uploads the files. When the tag points to
+          # $SHA and its release is not published, the tag comes from an earlier attempt of this
+          # release. Then continue, so that a re-run of all jobs can finish the release.
+          if tagged=$(git rev-parse -q --verify "refs/tags/v$version^{commit}"); then
+            if [[ "$tagged" != "$SHA" ]]; then
+              echo "::error::The tag v$version exists already and points to $tagged, not to $SHA."
+              exit 1
+            fi
+            if ! draft=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft \
+              2>"$RUNNER_TEMP/release-view.txt"); then
+              # Only "not found" means that there is no release. Stop on all other errors.
+              grep -q "release not found" "$RUNNER_TEMP/release-view.txt" ||
+                { cat "$RUNNER_TEMP/release-view.txt"; exit 1; }
+              draft=none
+            fi
+            if [[ "$draft" == false ]]; then
+              echo "::error::The release v$version is published already."
+              exit 1
+            fi
+            echo "The tag v$version points to $SHA (an earlier attempt), and the release is not published."
           fi
           cmake_version=$(awk '/^project\(/ { p = 1 } p && match($0, /VERSION [0-9.]+/) { print substr($0, RSTART + 8, RLENGTH - 8); exit }' CMakeLists.txt)
           vcpkg_version=$(python3 -c "import json; print(json.load(open('vcpkg.json'))['version-semver'])")

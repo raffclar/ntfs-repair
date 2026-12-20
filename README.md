@@ -222,7 +222,8 @@ release.
    it: move `release` to the new tip. If the publish job fails after it created the tag or the
    draft release, re-run the failed jobs of that run; it uses the tag that points to the commit and
    the draft. The run keeps the build files for 7 days. After that, re-run all jobs of the run, so
-   that it builds them again. A release that is published already cannot change, and the job
+   that it builds them again: the verify job accepts a tag that points to the commit when its
+   release is not published. A release that is published already cannot change, and the job
    stops with an error.
 
 The release steps always come from main: GitHub takes a `workflow_run` workflow from the default
