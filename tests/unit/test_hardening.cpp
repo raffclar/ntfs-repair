@@ -2429,8 +2429,9 @@ TEST_CASE("a skipped step does not give its log lines", "[hardening]") {
     // Only a pass that rebuilt the index drops the entry.
     const auto rebuilt = count(r->actions, "Rebuilt index");
     CHECK(rebuilt >= 1);
-    CHECK(count(r->actions, "Directory ") == rebuilt);
-    CHECK(count(given, "Directory ") == rebuilt);
+    // The drop is given one time, also when a later pass rebuilds the index again.
+    CHECK(count(r->actions, "Directory ") == 1);
+    CHECK(count(given, "Directory ") == 1);
     CHECK(r->data_loss.entries_dropped == 1);
 }
 

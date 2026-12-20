@@ -1205,13 +1205,13 @@ private:
             if (!rebuilt) {
                 continue;
             }
-            for (u64 i = 0; i < dropped; ++i) {
+            // Count and log a drop only after the rebuild is written. A later pass can rebuild the
+            // same directory again, so give only the drops that an earlier pass did not give.
+            auto& counted = dropped_entries_[d];
+            for (u64 i = counted; i < dropped; ++i) {
                 log(std::format("Directory {:#x} has two entries with the same name; only the first one was kept.", d));
             }
             log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
-            // Count a drop only after the rebuild is written. A later pass can rebuild the same
-            // directory again, so count only the drops that an earlier pass did not count.
-            auto& counted = dropped_entries_[d];
             if (dropped > counted) {
                 out_.data_loss.entries_dropped += dropped - counted;
                 counted = dropped;
