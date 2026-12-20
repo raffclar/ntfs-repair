@@ -70,9 +70,9 @@ std::vector<std::string> diagnose(const CheckResult& r) {
     });
     if (record0) {
         out.emplace_back(
-            "The two copies of $MFT record 0 (in $MFT and in $MFTMirr) are damaged or do not agree. A repair "
-            "writes record 0 only when one copy is clearly good. If a repair does not correct it, copy the volume, "
-            "then run 'chkdsk /f' in Windows on the volume.");
+            "$MFT record 0, which tells where the file records are, is damaged. A repair writes record 0 only when "
+            "one of its two copies (in $MFT and in $MFTMirr) is clearly good. If a repair does not correct it, copy "
+            "the volume, then run 'chkdsk /f' in Windows on the volume.");
     }
     if (r.count(Code::cluster_unreadable) + r.count(Code::record_unreadable) > 0) {
         out.emplace_back(

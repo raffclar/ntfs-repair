@@ -5076,3 +5076,19 @@ TEST_CASE("a damaged $BITMAP of the mirror copy does not make a run of free zero
     INFO((after->findings.empty() ? std::string() : after->findings.front().message));
     CHECK(after->findings.empty());
 }
+
+TEST_CASE("the diagnosis of a cut $MFT does not say that the two copies of record 0 are damaged", "[hardening]") {
+    auto dev = volume();
+    const u64 cut = clusters_before(*dev, "/many/file-0039.txt");
+    (void)cut_mft_runs(*dev, cut, false);
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    REQUIRE(std::ranges::any_of(r->findings, [](const Finding& f) {
+        return f.code == Code::mft_system_record_bad &&
+               f.message.find("is larger than the clusters it uses") != std::string::npos;
+    }));
+    const auto notes = diagnose(*r);
+    CHECK(std::ranges::any_of(notes, [](const std::string& s) { return s.find("chkdsk /f") != std::string::npos; }));
+    CHECK(std::ranges::none_of(
+        notes, [](const std::string& s) { return s.find("two copies of $MFT record 0") != std::string::npos; }));
+}
