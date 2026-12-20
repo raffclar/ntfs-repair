@@ -3538,6 +3538,9 @@ TEST_CASE("the option not to assume hibernation works when the hibernation is a 
     auto fixed = repair_volume(ov, o);
     INFO((fixed.has_value() ? std::string() : fixed.error().message));
     REQUIRE(fixed.has_value());
+    CHECK(fixed->notes.size() == 1);
+    CHECK(std::ranges::none_of(fixed->actions,
+                               [](const std::string& a) { return a.find("--not-hibernated") != std::string::npos; }));
 }
 
 TEST_CASE("a new record is not put in a $MFT run that does not hold $MFT records", "[hardening]") {

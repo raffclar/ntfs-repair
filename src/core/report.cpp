@@ -204,6 +204,9 @@ std::string render_text(const ReportInput& in) {
                      r->volume.serial & 0xFFFF);
     findings_text(o, *r, in.verbose);
     if (in.repair != nullptr) {
+        for (const auto& n : in.repair->notes) {
+            o += std::format("\nNote: {}\n", n);
+        }
         o += "\nRepair actions:\n";
         for (const auto& a : in.repair->actions) {
             o += std::format("  {}\n", a);
@@ -272,6 +275,7 @@ nlohmann::json render_json(const ReportInput& in) {
     }
     if (in.repair != nullptr) {
         j["repair"] = {{"actions", in.repair->actions},
+                       {"notes", in.repair->notes},
                        {"passes", in.repair->passes},
                        {"clean", in.repair->clean},
                        {"committed", in.committed},

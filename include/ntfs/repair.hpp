@@ -49,6 +49,7 @@ struct RepairResult {
     CheckResult before;
     CheckResult after;
     std::vector<std::string> actions;
+    std::vector<std::string> notes; // what the repair says, but did not do
     unsigned passes = 0;
     DataLoss data_loss;
     // True when the last check found no problem of minor severity or higher.

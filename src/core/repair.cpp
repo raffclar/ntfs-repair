@@ -1504,7 +1504,7 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     if (model.hibernated) {
         const std::string note = "The check cannot tell if Windows is hibernated; the repair goes on because of "
                                  "--not-hibernated.";
-        out.actions.push_back(note);
+        out.notes.push_back(note);
         if (opts.on_action) {
             opts.on_action(note);
         }
