@@ -207,6 +207,20 @@ Result<Bytes> Volume::read_record_raw(u64 number) {
     return read_runs(mft_runs_, number * boot_.mft_record_size, boot_.mft_record_size);
 }
 
+Result<RecordParse> Volume::mft_record_in_use() {
+    if (!used_mirror_) {
+        return read_record(sysfile::mft);
+    }
+    auto raw = dev_.read_bytes(boot_.mftmirr_lcn * boot_.cluster_size, boot_.mft_record_size);
+    if (!raw) {
+        return std::unexpected(raw.error());
+    }
+    if (auto s = apply_fixups(*raw); !s) {
+        return std::unexpected(s.error());
+    }
+    return parse_record(*raw, sysfile::mft, cluster_count());
+}
+
 Result<RecordParse> Volume::read_record(u64 number) {
     auto raw = read_record_raw(number);
     if (!raw) {

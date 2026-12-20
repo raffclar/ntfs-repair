@@ -51,6 +51,9 @@ public:
     [[nodiscard]] std::optional<u64> record_offset(u64 number) const noexcept;
     [[nodiscard]] Result<Bytes> read_record_raw(u64 number);
     [[nodiscard]] Result<RecordParse> read_record(u64 number);
+    // The copy of $MFT record 0 that the volume uses: the $MFTMirr copy when it won, else record 0.
+    // Read the $MFT bitmap through this copy.
+    [[nodiscard]] Result<RecordParse> mft_record_in_use();
 
     // Reads len bytes at byte offset off of the stream that runs describes. Sparse runs, and VCNs
     // that no run maps, read as zeros.

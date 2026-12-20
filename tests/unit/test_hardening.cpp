@@ -94,10 +94,11 @@ u64 move_to_extension(MemoryDevice& dev, std::string_view path, AttrType type, s
 // Fails every read that touches one cluster, as a bad sector does.
 class BadClusterDevice final : public Device {
 public:
-    BadClusterDevice(MemoryDevice& base, u64 first, u64 last) : base_(base), first_(first), last_(last) {}
+    BadClusterDevice(MemoryDevice& base, u64 first, u64 last, bool can_write = false)
+        : base_(base), first_(first), last_(last), can_write_(can_write) {}
     [[nodiscard]] u64 size() const noexcept override { return base_.size(); }
     [[nodiscard]] u32 sector_size() const noexcept override { return base_.sector_size(); }
-    [[nodiscard]] bool writable() const noexcept override { return false; }
+    [[nodiscard]] bool writable() const noexcept override { return can_write_; }
     [[nodiscard]] std::string describe() const override { return "bad"; }
     Status read(u64 offset, MutableByteSpan out) override {
         if (offset < last_ && offset + out.size() > first_) {
@@ -105,13 +106,16 @@ public:
         }
         return base_.read(offset, out);
     }
-    Status write(u64, ByteSpan) override { return fail(Errc::permission, "read-only"); }
+    Status write(u64 offset, ByteSpan data) override {
+        return can_write_ ? base_.write(offset, data) : fail(Errc::permission, "read-only");
+    }
     Status flush() override { return {}; }
 
 private:
     MemoryDevice& base_;
     u64 first_;
     u64 last_;
+    bool can_write_;
 };
 } // namespace
 
@@ -4491,4 +4495,79 @@ TEST_CASE("record 0 is not rewritten from the copy that lost to the mirror copy"
     auto vol = Volume::open(ov);
     REQUIRE(vol.has_value());
     CHECK((*vol)->mft_runs() == mirror);
+}
+
+TEST_CASE("a restore of record 0 from the mirror copy does not write the old $MFT bitmap", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 cut = clusters_before(*dev, "/many/file-0010.txt");
+    const u64 z = free_zero_clusters(*dev, all.length - cut + 8);
+    auto a = test::find_path(*dev, "/many/file-0003.txt");
+    auto b = test::find_path(*dev, "/many/file-0005.txt");
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    u64 cs = 0;
+    u64 rs = 0;
+    u64 off_a = 0;
+    u64 off_b = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+        rs = (*vol)->record_size();
+        off_a = *(*vol)->record_offset(a->record());
+        off_b = *(*vol)->record_offset(b->record());
+    }
+    REQUIRE(off_a < (static_cast<u64>(all.lcn) + cut) * cs);
+    REQUIRE(off_b < (static_cast<u64>(all.lcn) + cut) * cs);
+    // Record 0: a run moved onto zeroed clusters, and a $BITMAP that points to a stale copy of the
+    // bitmap. The mirror copy is good, so the repair restores record 0 from it.
+    const RunList moved{Run{0, all.lcn, cut}, Run{cut, static_cast<i64>(z), all.length - cut}};
+    set_mft_runs(*dev, moved, {all});
+    {
+        const u64 at = static_cast<u64>(all.lcn) * cs;
+        Bytes raw(dev->data().begin() + static_cast<std::ptrdiff_t>(at),
+                  dev->data().begin() + static_cast<std::ptrdiff_t>(at + rs));
+        REQUIRE(apply_fixups(raw).has_value());
+        auto parsed = parse_record(raw, 0, dev->size() / cs);
+        REQUIRE(parsed.has_value());
+        auto* bm = parsed->record.find(AttrType::bitmap);
+        REQUIRE(bm != nullptr);
+        REQUIRE_FALSE(bm->resident);
+        const u64 len = runlist_clusters(bm->runs);
+        REQUIRE(len <= 8);
+        REQUIRE(bm->runs.size() == 1);
+        // A stale copy of the $MFT bitmap, in which record b is free.
+        const u64 from = static_cast<u64>(bm->runs.front().lcn) * cs;
+        const u64 to = (z + all.length - cut) * cs;
+        std::copy_n(dev->data().begin() + static_cast<std::ptrdiff_t>(from), static_cast<std::ptrdiff_t>(len * cs),
+                    dev->data().begin() + static_cast<std::ptrdiff_t>(to));
+        const u64 nb = b->record();
+        dev->data()[to + nb / 8] &= ~static_cast<std::byte>(1U << (nb % 8));
+        bm->runs = {Run{0, static_cast<i64>(z + all.length - cut), len}};
+        auto out = serialize_record(parsed->record, static_cast<u32>(rs));
+        REQUIRE(out.has_value());
+        std::ranges::copy(*out, dev->data().begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    // Record a is corrupt, so the repair frees it in the same pass. Record b cannot be read, so
+    // the repair keeps its $MFT bitmap bit as it is. The repair must read and write the bitmap
+    // through the copy of record 0 that the volume uses.
+    dev->data()[off_a] ^= std::byte{0xff};
+    BadClusterDevice bad(*dev, off_b, off_b + rs, true);
+    auto r = repair_volume(bad, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK_FALSE((*vol)->used_mft_mirror());
+    auto r0 = (*vol)->read_record(sysfile::mft);
+    REQUIRE(r0.has_value());
+    auto bits = (*vol)->read_attribute(r0->record, AttrType::bitmap);
+    REQUIRE(bits.has_value());
+    const u64 n = b->record();
+    REQUIRE(n / 8 < bits->size());
+    CHECK((static_cast<u8>((*bits)[n / 8]) & (1U << (n % 8))) != 0);
+    // The checker read the good bitmap too, so the rebuilt index keeps the entry of record b.
+    CHECK(r->data_loss.entries_dropped == 0);
+    CHECK(test::find_path(*dev, "/many/file-0005.txt").has_value());
 }

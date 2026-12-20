@@ -26,7 +26,7 @@ Result<std::unique_ptr<VolumeWriter>> VolumeWriter::open(Device& dev) {
 }
 
 Status VolumeWriter::load_bitmaps() {
-    auto mft = vol_->read_record(sysfile::mft);
+    auto mft = vol_->mft_record_in_use();
     if (!mft) {
         return std::unexpected(mft.error());
     }
@@ -693,10 +693,13 @@ Result<NewFile> VolumeWriter::create_file(const NewFileSpec& spec) {
 
 Status VolumeWriter::flush() {
     if (mft_bitmap_dirty_) {
-        auto mft = load(sysfile::mft);
-        if (!mft) {
-            return std::unexpected(mft.error());
+        // Write the $BITMAP of the copy of record 0 that the volume uses. It is the bitmap that
+        // load_bitmaps() read.
+        auto parsed = vol_->mft_record_in_use();
+        if (!parsed) {
+            return std::unexpected(parsed.error());
         }
+        auto mft = Result<MftRecord>(std::move(parsed->record));
         auto view = vol_->attribute(*mft, AttrType::bitmap);
         if (!view) {
             return std::unexpected(view.error());

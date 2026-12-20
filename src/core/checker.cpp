@@ -307,7 +307,7 @@ private:
                             first, end - 1));
         }
 
-        if (auto r0 = vol_->read_record(sysfile::mft); r0) {
+        if (auto r0 = vol_->mft_record_in_use(); r0) {
             if (auto bm = vol_->read_attribute(r0->record, AttrType::bitmap); bm) {
                 mft_bitmap_ = std::move(*bm);
             } else {
