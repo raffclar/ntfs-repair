@@ -1289,6 +1289,15 @@ private:
         if (sysfile::root < nrec_) {
             reached[sysfile::root] = true;
         }
+        // The path to a directory whose parent cannot be read is not known. Count the directory
+        // as reached, so that it and the directories in it stay where they are.
+        for (u64 d : dirs) {
+            if (std::ranges::any_of(files[d].names,
+                                    [&](const NameLink& nl) { return unknown_record(nl.parent.record()); })) {
+                reached[d] = true;
+                queue.push_back(d);
+            }
+        }
         while (!queue.empty()) {
             const u64 d = queue.front();
             queue.pop_front();

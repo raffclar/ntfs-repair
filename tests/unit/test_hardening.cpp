@@ -2700,3 +2700,26 @@ TEST_CASE("an extension with a stale base reference is not joined for a list ent
     REQUIRE(rec.has_value());
     CHECK_FALSE((*vol)->attribute(rec->record, AttrType::data).has_value());
 }
+
+TEST_CASE("the files in a directory that cannot be read are not moved to found", "[hardening]") {
+    auto dev = volume();
+    auto a = test::find_path(*dev, "/deep/a");
+    REQUIRE(a.has_value());
+    auto b = test::find_path(*dev, "/deep/a/b");
+    REQUIRE(b.has_value());
+    u64 off = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto o = (*vol)->record_offset(a->record());
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    BadClusterDevice bad(*dev, off, off + 1024);
+    auto r = check_volume(bad);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::record_unreadable) == 1);
+    CHECK_FALSE(r->model.orphans_to_lost_found.contains(b->record()));
+    CHECK(r->count(Code::file_name_parent_invalid) == 0);
+    CHECK(r->count(Code::directory_unreachable) == 0);
+}
