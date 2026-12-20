@@ -513,6 +513,20 @@ private:
         if (auto s = writer.rebuild_index(sysfile::secure, u"$SDH", view, sdh); !s) {
             return s;
         }
+        // Windows chkdsk needs the default quota record (owner ID 1) in $Q of $Quota.
+        Bytes quota_key(4);
+        put<u32>(quota_key, 0, 1);
+        Bytes quota(0x30);
+        put<u32>(quota, 0, 2);       // version
+        put<u32>(quota, 4, 1);       // flags: default limits
+        put<u64>(quota, 0x10, now_); // change time
+        put<u64>(quota, 0x18, ~u64{0});
+        put<u64>(quota, 0x20, ~u64{0});
+        view.collation = Collation::ntofs_ulong;
+        const std::vector<IndexEntry> q{make_view_entry(quota_key, quota)};
+        if (auto s = writer.rebuild_index(24, u"$Q", view, q); !s) {
+            return s;
+        }
         return writer.flush();
     }
 

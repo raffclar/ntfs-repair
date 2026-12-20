@@ -95,6 +95,30 @@ TEST_CASE("the writer grows a full $MFT", "[volume]") {
     CHECK(test::find_path(**dev, "/many/file-0149.txt").has_value());
 }
 
+TEST_CASE("a formatted volume has the default quota record", "[volume]") {
+    // Windows chkdsk says "Default quota record is missing from index $Q" without it.
+    auto dev = test::make_volume({}, 4ULL << 20, false);
+    REQUIRE(dev.has_value());
+    auto vol = Volume::open(**dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(24);
+    REQUIRE(rec.has_value());
+    auto walk = walk_index(**vol, rec->record, u"$Q");
+    CHECK(walk.findings.empty());
+    REQUIRE(walk.entries.size() == 1);
+    const auto& e = walk.entries.front();
+    REQUIRE(e.key.size() == 4);
+    CHECK(get<u32>(e.key, 0) == 1);
+    REQUIRE(e.data.size() == 0x30);
+    CHECK(get<u32>(e.data, 0) == 2);
+    CHECK(get<u32>(e.data, 4) == 1);
+    CHECK(get<u64>(e.data, 0x20) == ~u64{0});
+    auto r = check_volume(**dev);
+    REQUIRE(r.has_value());
+    INFO(describe(*r));
+    CHECK(r->findings.empty());
+}
+
 TEST_CASE("the VHD wrapper round-trips", "[volume]") {
     auto dev = test::make_volume({}, 4ULL << 20, false);
     REQUIRE(dev.has_value());

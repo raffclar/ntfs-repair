@@ -6,7 +6,7 @@
       "file": "bases/fmt-4k-tree.img.zst",
       "name": "fmt-4k-tree",
       "origin": "ntfs-repair formatter",
-      "sha256": "515980ff477dd9a9ede9b668184e44865bc50cddfac1f4511016d0e32132db25",
+      "sha256": "8d62d9fac7b2d7b76f34c75b2b2df1b0e71b9f08f49cc74ff65ed745fd3d86aa",
       "size": 8388608
     },
     {
@@ -15,7 +15,7 @@
       "file": "bases/fmt-4kn-tree.img.zst",
       "name": "fmt-4kn-tree",
       "origin": "ntfs-repair formatter",
-      "sha256": "fe3a896d767098f45d640308d08ba44c5a8f6dd045d28ba1310b8a887cb9348c",
+      "sha256": "0658885c07e8117b0a5592e6bb1845f8931e46fe60f06e53c0e3980acb60b8c3",
       "size": 8388608
     },
     {
@@ -24,7 +24,7 @@
       "file": "bases/fmt-512-tree.img.zst",
       "name": "fmt-512-tree",
       "origin": "ntfs-repair formatter",
-      "sha256": "f1d69486e2aebe706a45473a0a07a9170a2fc570539425e6189aa4d9e55623e0",
+      "sha256": "0c911149b71551f2f2a3c150516455f0cfb6ef7523e2f17d0551f9426a58c685",
       "size": 6291456
     },
     {
@@ -33,7 +33,7 @@
       "file": "bases/fmt-64k-tree.img.zst",
       "name": "fmt-64k-tree",
       "origin": "ntfs-repair formatter",
-      "sha256": "b2dd51b33fe0678fc736448148ce5f5a2901b3585178703aaa77e9f0c8403881",
+      "sha256": "088bfed0c209843fbf92c9de273e9feb6be06193bf9aac9616aac226dc61bc0d",
       "size": 33554432
     },
     {
@@ -73,7 +73,7 @@
       },
       "kind": "stale-index-entry",
       "name": "fmt-4k-tree--stale-index-entry",
-      "sha256": "b562029c5b14431f57647736d9bd152ceab248b0f9ab34a28a2ac17069cbdf11"
+      "sha256": "139c7ad7b3fa407b7a8ea16e1db15d04118cb6b66d2cd1eb599909308c0fc514"
     },
     {
       "base": "fmt-4k-tree",
@@ -90,7 +90,7 @@
       },
       "kind": "orphan-file",
       "name": "fmt-4k-tree--orphan-file",
-      "sha256": "7e420ca1526f0b24fe6bda27200d23dab0a1275f8fbe1b0c62b765b5e07e0285"
+      "sha256": "2dfc138104bb582ebf2a51a3c7c75cd5498ef3a5cc5c9aa88ce2017113f6e4c2"
     },
     {
       "base": "fmt-4k-tree",
@@ -107,7 +107,7 @@
       },
       "kind": "torn-record",
       "name": "fmt-4k-tree--torn-record",
-      "sha256": "cdcb521763c6b631fcfb2b7712157a774ea24051832f8409d52819bdf63735ee"
+      "sha256": "95c777ac26c122fb79178c0e0ff654ec9db960987559efc48b8b3b6e64749f28"
     },
     {
       "base": "fmt-4k-tree",
@@ -124,7 +124,7 @@
       },
       "kind": "bitmap-leak",
       "name": "fmt-4k-tree--bitmap-leak",
-      "sha256": "c877ef89bb8755278a94fcf70aaba9d0f7a7a41d83979a3b12248e47cc38a15b"
+      "sha256": "97fb594cc9d18e44637ec181614f4f01a84435a97dc5b3b2ce853ca78255b4c8"
     },
     {
       "base": "fmt-4k-tree",
@@ -141,7 +141,7 @@
       },
       "kind": "bitmap-hole",
       "name": "fmt-4k-tree--bitmap-hole",
-      "sha256": "d966bfaca8af886bb4be26accbed8d9e970af027dd8764486fcd848833586b71"
+      "sha256": "d6d36dceee6c3ef2450aa9b5dc36472726d0c0ef4307b700965c03ec671bdbdc"
     },
     {
       "base": "fmt-4k-tree",
@@ -158,7 +158,7 @@
       },
       "kind": "mft-bitmap-hole",
       "name": "fmt-4k-tree--mft-bitmap-hole",
-      "sha256": "ce97616b4e1dd6d018f92bdd60f3af2091cc7d1287467536d623c899bf98fd1e"
+      "sha256": "5031d64df6dfc7aa266010948fb8555d0d74ee23e9f40b85ecbbbc5d0a93ce7e"
     },
     {
       "base": "fmt-4k-tree",
@@ -175,7 +175,7 @@
       },
       "kind": "mirror-mismatch",
       "name": "fmt-4k-tree--mirror-mismatch",
-      "sha256": "6c0e3a55696dffd5c7f3e8d5dfc5f3e00f6a31263b88d9a06dd80fceccdb0216"
+      "sha256": "26493a541854d42b34850988eb677d23ea6fa2242ec0c4d5228a448cbd0e4fbc"
     },
     {
       "base": "fmt-4k-tree",
@@ -192,7 +192,7 @@
       },
       "kind": "boot-backup",
       "name": "fmt-4k-tree--boot-backup",
-      "sha256": "4b96333aecefaedfeb5a32f2c8b8736a8e15f05325846d83fe127bd7c9e6f84b"
+      "sha256": "fba0e8b4e5a17bfd70134ea7de892b436d5d35eb417258a1a7b5f18ad1b9b4b0"
     },
     {
       "base": "fmt-4k-tree",
@@ -209,7 +209,7 @@
       },
       "kind": "boot-primary",
       "name": "fmt-4k-tree--boot-primary",
-      "sha256": "43d566cf7ced903382b9c5d1498097a7975db125a9acdec2213469d5c96ebe18"
+      "sha256": "4c36dafd408119b36a2fdae10388e95dd7c94bd636a18f4ff5bdf8e582613637"
     },
     {
       "base": "fmt-4k-tree",
@@ -226,7 +226,7 @@
       },
       "kind": "link-count",
       "name": "fmt-4k-tree--link-count",
-      "sha256": "9a5ea82c99d5a0e0433a353cafe749d6b95dd50aca1cbdeb97937d0cf974ad4d"
+      "sha256": "5b39fd15328a6edf7778def34d024868999d2357b6e4ed510f2bcf3ce6e3f78c"
     },
     {
       "base": "fmt-4k-tree",
@@ -243,7 +243,7 @@
       },
       "kind": "instance-tag",
       "name": "fmt-4k-tree--instance-tag",
-      "sha256": "8b4db96dce0f9210698cbba2f7563378ff415bbe94eab7ad99fdc4447ce05caa"
+      "sha256": "0958f105c5d50f1328bac704270743274d6911cbe33c4953e7e51ed533feed32"
     },
     {
       "base": "fmt-4k-tree",
@@ -260,7 +260,7 @@
       },
       "kind": "index-unsorted",
       "name": "fmt-4k-tree--index-unsorted",
-      "sha256": "b6704c8fb707a1c8244d5b0e63dba60140c91845ec1a770e4c79a14fc2b5ea43"
+      "sha256": "8464ff59e0f58146a1180913594c92b819bdbe77cfd81995be453eda10211d2d"
     },
     {
       "base": "fmt-4k-tree",
@@ -277,7 +277,7 @@
       },
       "kind": "dirty",
       "name": "fmt-4k-tree--dirty",
-      "sha256": "97fb774c633a6c87a777ac8d2bb8ceef65e548914b6ed60828e47ffe0d3ad101"
+      "sha256": "c23eef2f97e470350d4e51f14efca7ec4b0bb3d0056816c923084257a87c840e"
     },
     {
       "base": "fmt-4k-tree",
@@ -294,7 +294,7 @@
       },
       "kind": "bad-security-id",
       "name": "fmt-4k-tree--bad-security-id",
-      "sha256": "2b3a549df1a9418cb735475a08d0122571a13c60c5b429bd93ea592df11cf9f7"
+      "sha256": "fae090ab1463051058a8aeb115fa38bbfef372b7df74fa6248e7e59f9ab39d93"
     },
     {
       "base": "fmt-4k-tree",
@@ -311,7 +311,7 @@
       },
       "kind": "sii-empty",
       "name": "fmt-4k-tree--sii-empty",
-      "sha256": "a38f5f19b8c47c4ce3fa46a2c7107f86a8c70e030a3afdf52a769274446c6ef7"
+      "sha256": "0623df4283781422b3661c833330aa4a14189a1c39260b6cf2e83ef85ef15d2d"
     },
     {
       "base": "fmt-4k-tree",
@@ -329,7 +329,7 @@
       },
       "kind": "parent-gone",
       "name": "fmt-4k-tree--parent-gone",
-      "sha256": "566c59daf887e1b93341af0da7c1582ec154f584a3df0d8745de15bd9ddaa1a8"
+      "sha256": "e420c514d2084f1b8919701b4878048abafc1fe025b6de55ce1e31b2f1a29f6d"
     },
     {
       "base": "fmt-4k-tree",
@@ -346,7 +346,7 @@
       },
       "kind": "cross-link",
       "name": "fmt-4k-tree--cross-link",
-      "sha256": "b6a49a10dc777a5b7b4341c7e8b4a65d817e4ec75984134892936f849ecc5ec6"
+      "sha256": "14b5ffcd411a24d75cba65ce9c4ee1cca1c329055c7c4b1b166fa568db61c13c"
     },
     {
       "base": "fmt-4k-tree",
@@ -363,7 +363,7 @@
       },
       "kind": "logfile-unclean",
       "name": "fmt-4k-tree--logfile-unclean",
-      "sha256": "cfe59cfe248b4f23a10ba60428bcfd9c34145409a5dd763568b30c6263912613"
+      "sha256": "0e02c10f5b3db312fa2066772d540acd3d52208001088324b5e6ccf5f5f00c01"
     },
     {
       "base": "fmt-4k-tree",
@@ -380,7 +380,7 @@
       },
       "kind": "torn-index-block",
       "name": "fmt-4k-tree--torn-index-block",
-      "sha256": "5e7f7a772751b3744dc1dd72d738c7c4299bb5284f3238624c84db9df7b58fdf"
+      "sha256": "29203f70566dc27dda863bc4ac52281e1eb441003a194fa5fd37874d416fc7e9"
     },
     {
       "base": "fmt-4k-tree",
@@ -398,7 +398,7 @@
       },
       "kind": "missing-file-name",
       "name": "fmt-4k-tree--missing-file-name",
-      "sha256": "6b5b3acb8bc7d449a496daeaad5ffb0d1d89559e955ae36ad4370d85635adc5f"
+      "sha256": "4dd9e96cf45083ec25282e16e04adcfed43d77f07be0e4e1a207ba68226b74ef"
     },
     {
       "base": "fmt-4k-tree",
@@ -415,7 +415,7 @@
       },
       "kind": "runlist-out-of-volume",
       "name": "fmt-4k-tree--runlist-out-of-volume",
-      "sha256": "4911b06aa5a96c92ab9123cdfe786f00e4463a5d1d32a6c95d5becfc22dbfe6f"
+      "sha256": "6713ad6a5573a170709df5bb695d043bcab9a444f090c79724515aa80395b134"
     },
     {
       "base": "fmt-4k-tree",
@@ -432,7 +432,7 @@
       },
       "kind": "extension-orphan",
       "name": "fmt-4k-tree--extension-orphan",
-      "sha256": "7a9d4a67796ad192563a0af90c399cd7dffb8c0444da76d51b07bffcd48e869a"
+      "sha256": "462e49b83ba5870317b17b21c58a373804e9b711b388431fb007b2312ab05919"
     },
     {
       "base": "fmt-4k-tree",
@@ -450,7 +450,7 @@
       },
       "kind": "mft-run-sparse",
       "name": "fmt-4k-tree--mft-run-sparse",
-      "sha256": "171e7439db79e9c70ef642af5f6e104ca72efc41a976baf527ee916cd328829e"
+      "sha256": "6ce393bc39702c78086536b0a89d6f042657cd3753e6a328cd95ab0a70190939"
     },
     {
       "base": "fmt-4k-tree",
@@ -468,7 +468,7 @@
       },
       "kind": "mft-run-moved",
       "name": "fmt-4k-tree--mft-run-moved",
-      "sha256": "0818e1c30922bb5df88f86d8e7db71f4cab39799d02ccee299ce6ff71f560254"
+      "sha256": "5799ebf1b03a00336c8bd2255d51c1d9433c7e06fab84081b4a6f3601e06db22"
     },
     {
       "base": "fmt-4k-tree",
@@ -486,7 +486,7 @@
       },
       "kind": "mft-run-moved-used",
       "name": "fmt-4k-tree--mft-run-moved-used",
-      "sha256": "77c333c0d1f09e43876bc899126a154e7293c266d9bc5202a932b4c2d8f5963e"
+      "sha256": "ba85c05ea50711810e604a812826c94939e7d64b380bdf38ea8ecd1912ce110f"
     },
     {
       "base": "fmt-4k-tree",
@@ -503,7 +503,7 @@
       },
       "kind": "mft-run-moved-both",
       "name": "fmt-4k-tree--mft-run-moved-both",
-      "sha256": "e3e970586a99a749d792d6398fdb2b18430c19ac5a3b62ef17d8f59df20bd312"
+      "sha256": "264f264375223a2595e153950c563d6b9fee4218efca5eed8501f788df222438"
     },
     {
       "base": "fmt-4k-tree",
@@ -521,7 +521,7 @@
       },
       "kind": "mft-run-moved-sparse-samples",
       "name": "fmt-4k-tree--mft-run-moved-sparse-samples",
-      "sha256": "db18a5afe65c39f9c577da3c8cf3201692463378ed853a45647c5a3006f8ef4a"
+      "sha256": "8ac05c6a8c345b63093926ddb5b8ecf17db84a4bd684835bf60772026d2accd0"
     },
     {
       "base": "fmt-4k-tree",
@@ -541,7 +541,7 @@
       },
       "kind": "ntfs3-damage",
       "name": "fmt-4k-tree--ntfs3-damage",
-      "sha256": "dbd741374354b06c021e1156092fa017b553f8966e4f2e7577c8b757f03c950c"
+      "sha256": "6806ea2636d5192228e43ff27e687c538095672a5a94a41200a88bb5b4f53d23"
     },
     {
       "base": "mkntfs-4k-tree",
