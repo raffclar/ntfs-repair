@@ -58,6 +58,23 @@ std::set<u64> records_sharing_clusters(const std::vector<FileInfo>& files, u64 c
     return out;
 }
 
+// Gives a system file whose clusters file n also uses.
+std::optional<u64> system_file_sharing(const std::vector<FileInfo>& files, u64 n, u64 clusters) {
+    for (u64 k = 0; k < sysfile::first_user && k < files.size(); ++k) {
+        if (k == n || !files[k].usable()) {
+            continue;
+        }
+        for (const auto& s : files[k].extents) {
+            for (const auto& e : files[n].extents) {
+                if (s.lcn < clusters && e.lcn < clusters && s.lcn < e.lcn + e.length && e.lcn < s.lcn + s.length) {
+                    return k;
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 class Repairer {
 public:
     Repairer(Device& dev, const RepairOptions& opts, RepairResult& out) : dev_(dev), opts_(opts), out_(out) {}
@@ -94,6 +111,19 @@ public:
         }
         // A record that still shares clusters (because a step above was skipped) keeps them.
         const auto shared = records_sharing_clusters(files_, writer_->volume().cluster_count());
+        // The repair writes system files ($Bitmap, $MFT, $MFTMirr, $Secure) in each pass. A write
+        // into clusters that a file still shares would destroy the data of that file. Stop.
+        for (u64 n : shared) {
+            if (n < sysfile::first_user) {
+                continue;
+            }
+            if (auto k = system_file_sharing(files_, n, writer_->volume().cluster_count())) {
+                return failf(Errc::unsupported,
+                             "file {} still shares clusters with system file {}, and a write to the system file "
+                             "would destroy the data of the file",
+                             n, *k);
+            }
+        }
         writer_->keep_runs_of(shared);
         if (m.mftmirr_wrong) {
             if (auto s = attempt("correct $MFTMirr",

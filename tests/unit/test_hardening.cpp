@@ -2400,3 +2400,38 @@ TEST_CASE("a skipped step does not give its log lines", "[hardening]") {
     CHECK(count(given, "Directory ") == rebuilt);
     CHECK(r->data_loss.entries_dropped == 1);
 }
+
+TEST_CASE("a user file that still shares clusters with a system file stops the repair", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto bitmap = (*w)->load(sysfile::bitmap);
+        REQUIRE(bitmap.has_value());
+        const auto* bd = bitmap->find(AttrType::data);
+        REQUIRE(bd != nullptr);
+        REQUIRE_FALSE(bd->runs.empty());
+        // The first run of big.bin uses the clusters of $Bitmap.
+        auto rec = (*w)->load(big->record());
+        REQUIRE(rec.has_value());
+        auto* data = rec->find(AttrType::data);
+        REQUIRE(data != nullptr);
+        REQUIRE_FALSE(data->runs.empty());
+        data->runs.front().lcn = bd->runs.front().lcn;
+        REQUIRE((*w)->store(*rec).has_value());
+        // No free cluster, so the repair cannot separate the clusters.
+        for (u64 c = 0; c < (*w)->volume().cluster_count(); ++c) {
+            (*w)->set_cluster_bits(c, 1, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    const Bytes before = dev->data();
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    // A write to $Bitmap would go into the data of big.bin. The repair must stop and write nothing.
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().message.find("system file") != std::string::npos);
+    CHECK(dev->data() == before);
+}
