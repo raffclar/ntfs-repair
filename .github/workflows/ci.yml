@@ -68,15 +68,24 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.event.after }}
         run: |
+          script=scripts/commit-types.sh
           if [[ "$EVENT" == pull_request ]]; then
             range="$PR_BASE..$PR_HEAD"
+            # Use the script and the skip file of the base, so that a pull request cannot skip
+            # its own commits.
+            mkdir -p "$RUNNER_TEMP/base"
+            git show "$PR_BASE:scripts/commit-types.sh" >"$RUNNER_TEMP/base/commit-types.sh"
+            if git cat-file -e "$PR_BASE:scripts/commit-types-skip.txt" 2>/dev/null; then
+              git show "$PR_BASE:scripts/commit-types-skip.txt" >"$RUNNER_TEMP/base/commit-types-skip.txt"
+            fi
+            script="$RUNNER_TEMP/base/commit-types.sh"
           elif [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
             # A new branch, or a history that a force push replaced: check all of it.
             range="$PUSH_AFTER"
           else
             range="$PUSH_BEFORE..$PUSH_AFTER"
           fi
-          scripts/commit-types.sh check "$range"
+          bash "$script" check "$range"
       - name: Show the next version
         run: |
           next=$(scripts/commit-types.sh next HEAD 2>&1) || true
