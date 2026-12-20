@@ -86,7 +86,9 @@ private:
     Status load_upcase();
     [[nodiscard]] u64 limit_mft_records();
     [[nodiscard]] u64 mapped_bytes(const RunList& runs) const;
-    [[nodiscard]] bool mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const;
+    [[nodiscard]] bool mft_run_bad(const Run& r, std::span<const Run> all, u64 initialized, ByteSpan bitmap) const;
+    [[nodiscard]] bool part_of_record_bad(const Run& r, std::span<const Run> all, u64 initialized, ByteSpan bitmap,
+                                          bool outside) const;
     [[nodiscard]] u64 bad_mft_clusters(const RunList& runs, u64 initialized, ByteSpan bitmap) const;
     [[nodiscard]] Bytes read_mft_bitmap(const MftRecord& rec);
 

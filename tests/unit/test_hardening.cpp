@@ -3998,3 +3998,33 @@ TEST_CASE("the $MFT does not grow when its runs go past its allocated size", "[h
     CHECK((*w)->volume().mft_record_count() == count);
     CHECK((*w)->changes() == changes);
 }
+
+TEST_CASE("a $MFT run shorter than one record that points to zeros is a bad run", "[hardening]") {
+    // With 512-byte clusters, a run of one cluster holds half of a record. In variant 0 the run holds
+    // the second half, in variant 1 the first half with the header.
+    const int variant = GENERATE(0, 1);
+    auto dev = volume(512);
+    const Run all = mft_run(*dev);
+    u64 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        REQUIRE((*vol)->cluster_size() == 512);
+        REQUIRE(rs == 1024);
+    }
+    u64 c1 = clusters_before(*dev, "/many/file-0010.txt");
+    if (c1 % 2 != (variant == 0 ? 1U : 0U)) {
+        ++c1;
+    }
+    REQUIRE(all.length > c1 + 2);
+    const u64 z = free_zero_clusters(*dev, 1);
+    const RunList moved{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z), 1},
+                        Run{c1 + 1, all.lcn + static_cast<i64>(c1 + 1), all.length - c1 - 1}};
+    set_mft_runs(*dev, moved, moved);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    const auto bad = (*vol)->bad_mft_record_ranges();
+    REQUIRE(bad.size() == 1);
+    CHECK(bad.front().first == c1 * 512 / rs);
+}

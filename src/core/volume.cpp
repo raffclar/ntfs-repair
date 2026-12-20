@@ -521,7 +521,7 @@ u64 Volume::mapped_mft_bytes() const {
 // good and one or more records are wrong: zeros where the bitmap marks a record in use, other
 // bytes, or a read error. A sparse run and a run outside the volume are bad. One damaged record in
 // a good run does not make the run bad.
-bool Volume::mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const {
+bool Volume::mft_run_bad(const Run& r, std::span<const Run> all, u64 initialized, ByteSpan bitmap) const {
     const u64 cs = boot_.cluster_size;
     const u64 rs = boot_.mft_record_size;
     const u64 clusters = std::min(boot_.total_clusters(), dev_.size() / cs);
@@ -532,11 +532,14 @@ bool Volume::mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const {
     const u64 start = r.vcn * cs;
     const u64 end = std::min(start + r.length * cs, initialized);
     const u64 first = div_ceil(start, rs);
+    const bool outside =
+        r.sparse() || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn);
     if (first * rs + rs > end) {
-        return false; // no record that was written starts in this run
+        // No whole record is in this run. Look at the record that has a part in it.
+        return part_of_record_bad(r, all, initialized, bitmap, outside);
     }
     const u64 last = end / rs - 1;
-    if (r.sparse() || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn)) {
+    if (outside) {
         return true;
     }
     // Sample the records that the $MFT bitmap marks in use: a free record of zeros tells nothing, so
@@ -593,12 +596,72 @@ bool Volume::mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const {
     return wrong;
 }
 
+// A run shorter than a record holds a part of one record. That part is wrong when the record must
+// be in use and reads as zeros, or when the last 2 bytes of a sector in the part are not the update
+// sequence number of the record. The header of the record can be in another run.
+bool Volume::part_of_record_bad(const Run& r, std::span<const Run> all, u64 initialized, ByteSpan bitmap,
+                                bool outside) const {
+    const u64 cs = boot_.cluster_size;
+    const u64 rs = boot_.mft_record_size;
+    const u64 start = r.vcn * cs;
+    const u64 index = start / rs;
+    if (index * rs + rs > initialized || rs < 512) {
+        return false;
+    }
+    if (outside) {
+        return true;
+    }
+    auto at = [&](u64 off) -> std::optional<u64> {
+        for (const auto& x : all) {
+            if (!x.sparse() && x.lcn >= 0 && off >= x.vcn * cs && off - x.vcn * cs < x.length * cs) {
+                return static_cast<u64>(x.lcn) * cs + (off - x.vcn * cs);
+            }
+        }
+        return std::nullopt;
+    };
+    const bool header_here = index * rs >= start;
+    auto where = at(index * rs);
+    if (!where) {
+        return false;
+    }
+    auto head = dev_.read_bytes(*where, 512);
+    if (!head) {
+        return header_here;
+    }
+    const u32 magic = get<u32>(*head, 0);
+    const bool free = index / 8 < bitmap.size() && (static_cast<u8>(bitmap[index / 8]) & (1U << (index % 8))) == 0;
+    if (magic == magic_baad) {
+        return false;
+    }
+    if (magic != magic_file) {
+        // Zeros in a free record tell nothing. A header in another run is the problem of that run.
+        const bool zeros = std::ranges::all_of(*head, [](std::byte b) { return b == std::byte{0}; });
+        return header_here && !(zeros && free);
+    }
+    const u16 usa = get<u16>(*head, 4);
+    if (usa < 0x30 || usa + 2U > 512) {
+        return false;
+    }
+    const u16 usn = get<u16>(*head, usa);
+    const u64 run_end = start + r.length * cs;
+    for (u64 s = index * rs + 510; s < index * rs + rs; s += 512) {
+        if (s < start || s + 2 > run_end) {
+            continue;
+        }
+        auto tail = dev_.read_bytes(static_cast<u64>(r.lcn) * cs + (s - start), 2);
+        if (!tail || get<u16>(*tail, 0) != usn) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The clusters in the bad runs. A count of clusters, not of runs, does not depend on how a copy
 // splits its runs.
 u64 Volume::bad_mft_clusters(const RunList& runs, u64 initialized, ByteSpan bitmap) const {
     u64 sum = 0;
     for (const auto& r : runs) {
-        sum += mft_run_bad(r, initialized, bitmap) ? r.length : 0;
+        sum += mft_run_bad(r, runs, initialized, bitmap) ? r.length : 0;
     }
     return sum;
 }
@@ -625,7 +688,7 @@ std::vector<std::pair<u64, u64>> Volume::bad_mft_record_ranges() const {
     const u64 rs = boot_.mft_record_size;
     std::vector<std::pair<u64, u64>> out;
     for (const auto& r : mft_runs_) {
-        if (r.sparse() || !mft_run_bad(r, mft_data_.initialized_size, mft_bitmap_bits_)) {
+        if (r.sparse() || !mft_run_bad(r, mft_runs_, mft_data_.initialized_size, mft_bitmap_bits_)) {
             continue;
         }
         // Every record with a part in the run. With clusters smaller than a record, a record can
