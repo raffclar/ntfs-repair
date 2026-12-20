@@ -5145,3 +5145,68 @@ TEST_CASE("a free record of zeros that the $MFT bitmap marks in use does not blo
     CHECK(r->clean);
     CHECK(test::find_path(*dev, "/many/file-0003.txt").has_value());
 }
+
+TEST_CASE("a resident $MFT bitmap is not written over record 0 when the volume uses the mirror copy and a run is bad",
+          "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 c1 = clusters_before(*dev, "/many/file-0039.txt");
+    const u64 c2 = c1 + (all.length - c1) / 3;
+    REQUIRE(c1 < c2);
+    REQUIRE(c2 - c1 < all.length - c2);
+    const u64 to = free_zero_clusters(*dev, c2 - c1);
+    // Record 0: the third run is sparse. The mirror copy: the second run points to zeroed clusters.
+    // The mirror copy has fewer bad clusters, so the volume uses it, and its bad run stays.
+    const RunList primary{Run{0, all.lcn, c2}, Run{c2, -1, all.length - c2}};
+    const RunList mirror{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(to), c2 - c1},
+                         Run{c2, all.lcn + static_cast<i64>(c2), all.length - c2}};
+    set_mft_runs(*dev, primary, mirror);
+    u64 cs = 0;
+    u32 rs = 0;
+    u64 mft_at = 0;
+    u64 mirror_at = 0;
+    Bytes bits;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        REQUIRE((*vol)->used_mft_mirror());
+        REQUIRE_FALSE((*vol)->bad_mft_record_ranges().empty());
+        cs = (*vol)->cluster_size();
+        rs = (*vol)->record_size();
+        mft_at = (*vol)->boot().mft_lcn * cs;
+        mirror_at = (*vol)->boot().mftmirr_lcn * cs;
+        const auto b = (*vol)->mft_bitmap_bits();
+        bits.assign(b.begin(), b.end());
+    }
+    // Both copies get a resident $BITMAP.
+    for (const u64 at : {mft_at, mirror_at}) {
+        Bytes raw(dev->data().begin() + static_cast<std::ptrdiff_t>(at),
+                  dev->data().begin() + static_cast<std::ptrdiff_t>(at + rs));
+        REQUIRE(apply_fixups(raw).has_value());
+        auto parsed = parse_record(raw, 0, dev->size() / cs);
+        REQUIRE(parsed.has_value());
+        auto* bm = parsed->record.find(AttrType::bitmap);
+        REQUIRE(bm != nullptr);
+        bm->resident = true;
+        bm->runs.clear();
+        bm->value = bits;
+        auto out = serialize_record(parsed->record, rs);
+        REQUIRE(out.has_value());
+        std::ranges::copy(*out, dev->data().begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    const Bytes record0(dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at),
+                        dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at + rs));
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    REQUIRE((*w)->volume().used_mft_mirror());
+    u64 n = sysfile::first_user;
+    while ((*w)->mft_bit(n)) {
+        ++n;
+    }
+    (*w)->set_mft_bit(n, true);
+    // The runs of the mirror copy are bad too, so record 0 must keep its own runs.
+    CHECK_FALSE((*w)->flush().has_value());
+    const Bytes after(dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at),
+                      dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at + rs));
+    CHECK(after == record0);
+}

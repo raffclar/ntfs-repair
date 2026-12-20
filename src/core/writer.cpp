@@ -705,6 +705,14 @@ Status VolumeWriter::flush() {
             return std::unexpected(view.error());
         }
         if (view->first.resident) {
+            // store() writes the whole record at record 0. When the volume uses the mirror copy
+            // and a run of $MFT is bad, the runs of the mirror copy can be wrong, and the repair
+            // keeps record 0 as it is.
+            if (vol_->used_mft_mirror() && !vol_->bad_mft_record_ranges().empty()) {
+                return fail(Errc::unsupported,
+                            "cannot write the resident $MFT bitmap: the volume uses the $MFTMirr copy of record 0, "
+                            "and a run of $MFT does not hold $MFT records");
+            }
             auto* a = mft->find(AttrType::bitmap);
             a->value = mft_bitmap_;
             if (auto s = store(*mft); !s) {
