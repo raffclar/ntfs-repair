@@ -345,13 +345,20 @@ Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type,
             }
             // A run past highest_vcn of its extent (the parse reports it) would overlap the next
             // extent, and then the joined runs are not sorted by VCN. Lookups need sorted runs, so
-            // use only the part of each extent that its header gives.
+            // use only the part of each extent that its header gives. One extent overlaps nothing:
+            // keep all its runs, as the repair does when it corrects highest_vcn.
+            if (extents.size() == 1) {
+                view.runs = e.runs;
+                continue;
+            }
             for (const auto& r : e.runs) {
                 if (r.vcn > e.highest_vcn) {
                     break;
                 }
                 Run cut = r;
-                cut.length = std::min(r.length, e.highest_vcn - r.vcn + 1);
+                // highest_vcn - r.vcn + 1 wraps to 0 for a highest_vcn of 2^64 - 1.
+                const u64 room = e.highest_vcn - r.vcn;
+                cut.length = room < r.length ? room + 1 : r.length;
                 view.runs.push_back(cut);
             }
         }
