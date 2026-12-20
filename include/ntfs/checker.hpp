@@ -142,6 +142,7 @@ struct CheckResult {
 
 struct IndexWalk {
     bool structure_ok = true;
+    bool complete = true; // false when entries can be missing (a root or a block that cannot be read)
     IndexRootHeader header;
     std::vector<IndexEntry> entries; // in key order
     u64 blocks = 0;

@@ -1049,13 +1049,13 @@ private:
         };
         // The names of a record that cannot be read or is corrupt are not known. The root index
         // can still give its name.
-        // When the root index cannot be read in full, a record that cannot be read can be
+        // When entries of the root index can be missing, a record that cannot be read can be
         // hiberfil.sys. Then the state is not known, unless a readable record has the name.
         bool root_complete = false;
         if (auto root = vol_->read_record(sysfile::root); root) {
             std::set<u64> broken;
             const auto walk = walk_index(*vol_, root->record, u"$I30");
-            root_complete = walk.structure_ok;
+            root_complete = walk.complete;
             for (const auto& e : walk.entries) {
                 auto key = FileNameAttr::parse(e.key);
                 const u64 t = e.file_ref().record();
@@ -1733,25 +1733,30 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         w.findings.push_back(make_finding(c, d, std::move(msg)));
         w.structure_ok = false;
     };
+    // A finding after which entries of the index can be missing.
+    auto lost = [&](Code c, std::string msg) {
+        bad(c, std::move(msg));
+        w.complete = false;
+    };
     // The index root can be in an extension record. attribute() follows $ATTRIBUTE_LIST.
     auto root_view = vol.attribute(rec, AttrType::index_root, name);
     const Attribute* ra = root_view ? &root_view->first : nullptr;
     if (ra == nullptr || !ra->resident) {
-        bad(Code::index_root_invalid, std::format("file {} has no resident {} index root", d, iname));
+        lost(Code::index_root_invalid, std::format("file {} has no resident {} index root", d, iname));
         return w;
     }
     std::vector<std::string> problems;
     auto root = parse_index_root(ra->value, problems);
     if (!root) {
-        bad(Code::index_root_invalid,
-            std::format("index root {} of file {} is corrupt: {}", iname, d, root.error().message));
+        lost(Code::index_root_invalid,
+             std::format("index root {} of file {} is corrupt: {}", iname, d, root.error().message));
         return w;
     }
     w.header = root->header;
     if (root->header.block_size != vol.boot().index_block_size) {
-        bad(Code::index_root_invalid,
-            std::format("index root {} of file {} has index block size {}, but the volume uses {}", iname, d,
-                        root->header.block_size, vol.boot().index_block_size));
+        lost(Code::index_root_invalid,
+             std::format("index root {} of file {} has index block size {}, but the volume uses {}", iname, d,
+                         root->header.block_size, vol.boot().index_block_size));
         return w;
     }
     const bool view = root->header.is_view();
@@ -1771,10 +1776,10 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         }
     }
     if (root->node.has_children && !alloc) {
-        bad(Code::index_structure_invalid,
-            std::format("a downpointer was found in index {} in file 0x{:x} but the index has no index allocation "
-                        "attribute",
-                        iname, d));
+        lost(Code::index_structure_invalid,
+             std::format("a downpointer was found in index {} in file 0x{:x} but the index has no index allocation "
+                         "attribute",
+                         iname, d));
         return w;
     }
 
@@ -1808,8 +1813,8 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
             const u64 vcn = *e.subnode;
             const u64 off = vcn * vcn_unit;
             if (vcn % (bs / vcn_unit) != 0 || off + bs > alloc->first.data_size) {
-                bad(Code::index_structure_invalid,
-                    std::format("index {} of file {} points to VCN {}, outside the allocation", iname, d, vcn));
+                lost(Code::index_structure_invalid,
+                     std::format("index {} of file {} points to VCN {}, outside the allocation", iname, d, vcn));
                 continue;
             }
             if (!visited.insert(vcn).second) {
@@ -1825,19 +1830,19 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
             }
             auto block = vol.read_runs(alloc->runs, off, bs);
             if (!block) {
-                bad(Code::index_block_unreadable, std::format("cannot read block VCN {} of index {} of file {}: {}",
-                                                              vcn, iname, d, block.error().message));
+                lost(Code::index_block_unreadable, std::format("cannot read block VCN {} of index {} of file {}: {}",
+                                                               vcn, iname, d, block.error().message));
                 continue;
             }
             if (auto s = apply_fixups(*block); !s) {
-                bad(Code::index_block_invalid,
-                    std::format("block VCN {} of index {} of file {}: {}", vcn, iname, d, s.error().message));
+                lost(Code::index_block_invalid,
+                     std::format("block VCN {} of index {} of file {}: {}", vcn, iname, d, s.error().message));
                 continue;
             }
             auto child = parse_index_block(*block, vcn, view, problems);
             if (!child) {
-                bad(Code::index_block_invalid, std::format("block VCN {} of index {} of file {} is corrupt: {}", vcn,
-                                                           iname, d, child.error().message));
+                lost(Code::index_block_invalid, std::format("block VCN {} of index {} of file {} is corrupt: {}", vcn,
+                                                            iname, d, child.error().message));
                 continue;
             }
             ++w.blocks;
@@ -1874,6 +1879,8 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         ++fr.next;
         fr.child_done = false;
     }
+    // An entry that does not parse is left out.
+    w.complete = w.complete && problems.empty();
     for (const auto& p : problems) {
         w.findings.push_back(
             make_finding(Code::index_entry_invalid, d, std::format("index {} of file {}: {}", iname, d, p)));

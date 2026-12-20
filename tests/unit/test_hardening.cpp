@@ -3352,3 +3352,35 @@ TEST_CASE("an extent whose last VCN is the largest VCN is not joined to an exten
     REQUIRE(rec.has_value());
     CHECK_FALSE((*vol)->attribute(rec->record, AttrType::data).has_value());
 }
+
+TEST_CASE("a root index with a duplicate entry and a record that cannot be read do not count as hibernated",
+          "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        // The root index lists one entry two times. All its entries can still be read.
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        auto entries = walk_index((*w)->volume(), *root, u"$I30").entries;
+        REQUIRE_FALSE(entries.empty());
+        entries.insert(entries.begin(), entries.front());
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(big->record());
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    BadClusterDevice bad(*dev, off, off + 1024);
+    auto r = check_volume(bad);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::index_entry_duplicate) > 0);
+    CHECK(r->count(Code::record_unreadable) == 1);
+    CHECK_FALSE(r->model.hibernated);
+}
