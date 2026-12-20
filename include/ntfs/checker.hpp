@@ -117,7 +117,7 @@ struct VolumeModel {
     std::map<u64, std::vector<IndexEntry>> entries_to_keep;
     // For each directory, the number of its index entries that point to a record of zeros that the
     // $MFT bitmap marks in use. A rebuild of the index drops them, and the file is lost.
-    std::map<u64, u64> entries_of_zero_records;
+    std::map<u64, std::map<u64, u64>> entries_of_zero_records; // directory -> record -> entries
     // For a security id that $SDS holds more than once, the offset of the entry to use (the one
     // that $SII gives, or else the first). A rebuild of $SII and $SDH uses only that entry.
     std::map<u32, u64> security_entry_offsets;

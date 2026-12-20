@@ -117,6 +117,33 @@ private:
     u64 last_;
     bool can_write_;
 };
+
+// Fails the reads of one range until the first write, as a sector that reads again after a retry.
+class FlakyDevice final : public Device {
+public:
+    FlakyDevice(MemoryDevice& base, u64 first, u64 last) : base_(base), first_(first), last_(last) {}
+    [[nodiscard]] u64 size() const noexcept override { return base_.size(); }
+    [[nodiscard]] u32 sector_size() const noexcept override { return base_.sector_size(); }
+    [[nodiscard]] bool writable() const noexcept override { return true; }
+    [[nodiscard]] std::string describe() const override { return "flaky"; }
+    Status read(u64 offset, MutableByteSpan out) override {
+        if (!written_ && offset < last_ && offset + out.size() > first_) {
+            return fail(Errc::io, "bad sector");
+        }
+        return base_.read(offset, out);
+    }
+    Status write(u64 offset, ByteSpan data) override {
+        written_ = true;
+        return base_.write(offset, data);
+    }
+    Status flush() override { return {}; }
+
+private:
+    MemoryDevice& base_;
+    u64 first_;
+    u64 last_;
+    bool written_ = false;
+};
 } // namespace
 
 TEST_CASE("the surface scan does not report clusters that $BadClus lists", "[hardening]") {
@@ -4605,4 +4632,32 @@ TEST_CASE("a deleted directory index is data loss while a record of the director
     REQUIRE(r.has_value());
     // The names in the blocks that cannot be read are not known, so the delete can lose a name.
     CHECK(r->data_loss.any());
+}
+
+TEST_CASE("a directory counts a record of zeros that a later pass of the repair finds", "[hardening]") {
+    auto dev = volume();
+    auto x = test::find_path(*dev, "/many/file-0003.txt");
+    auto y = test::find_path(*dev, "/many/file-0005.txt");
+    REQUIRE(x.has_value());
+    REQUIRE(y.has_value());
+    u64 off_y = 0;
+    u64 rs = 0;
+    {
+        // Both records read as zeros. The $MFT bitmap still marks them in use.
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        const u64 off_x = *(*vol)->record_offset(x->record());
+        off_y = *(*vol)->record_offset(y->record());
+        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(off_x), rs, std::byte{0});
+        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(off_y), rs, std::byte{0});
+    }
+    // The first check cannot read record y, so the first pass keeps its entry. The later check reads
+    // it as zeros, and the rebuild drops its entry. Both drops lose a file.
+    FlakyDevice flaky(*dev, off_y, off_y + rs);
+    RepairOptions opts;
+    auto r = repair_volume(flaky, opts);
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.entries_of_zero_records == 2);
 }

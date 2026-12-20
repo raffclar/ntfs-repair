@@ -1266,7 +1266,7 @@ private:
             std::unordered_set<std::u16string> seen;
             std::unordered_set<std::u16string> seen_upper;
             std::vector<IndexEntry> kept;
-            u64 zero_targets = 0;
+            std::map<u64, u64> zero_targets; // record -> entries
             const Upcase& up = vol_->upcase();
             for (const auto& e : walk.entries) {
                 const FileRef ref = e.file_ref();
@@ -1299,7 +1299,7 @@ private:
                 }
                 if (t >= nrec_ || files[t].state != RecordState::in_use) {
                     if (t < nrec_ && files[t].zeros_marked_used) {
-                        ++zero_targets;
+                        ++zero_targets[t];
                     }
                     bad(Code::index_entry_target_free,
                         std::format("index entry {} in index $I30 of file {} points to file {}, which is not in use",
@@ -1363,8 +1363,8 @@ private:
             if (!kept.empty()) {
                 res_.model.entries_to_keep[d] = std::move(kept);
             }
-            if (zero_targets > 0) {
-                res_.model.entries_of_zero_records[d] = zero_targets;
+            if (!zero_targets.empty()) {
+                res_.model.entries_of_zero_records[d] = std::move(zero_targets);
             }
             if (rebuild) {
                 res_.model.dirs_to_rebuild.insert(d);

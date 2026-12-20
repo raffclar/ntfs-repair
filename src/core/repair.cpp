@@ -1243,7 +1243,7 @@ private:
     }
 
     Status rebuild_directories(const std::set<u64>& dirs, const std::map<u64, std::vector<IndexEntry>>& keep,
-                               const std::map<u64, u64>& zero_targets) {
+                               const std::map<u64, std::map<u64, u64>>& zero_targets) {
         std::map<u64, std::vector<IndexEntry>> entries;
         for (u64 d : dirs) {
             entries[d];
@@ -1327,10 +1327,19 @@ private:
                 counted = dropped;
             }
             // An entry that points to a record of zeros that the $MFT bitmap marks in use is lost
-            // with its file. The record was in use, so its content is lost, not deleted.
-            if (auto z = zero_targets.find(d); z != zero_targets.end() && zeros_counted_.insert(d).second) {
-                log(std::format("Directory {:#x} lost {} entries of files whose records read as zeros.", d, z->second));
-                out_.data_loss.entries_of_zero_records += z->second;
+            // with its file. The record was in use, so its content is lost, not deleted. A later pass
+            // can find more such records in the same directory, so count each record once.
+            if (auto z = zero_targets.find(d); z != zero_targets.end()) {
+                u64 lost = 0;
+                for (const auto& [t, count] : z->second) {
+                    if (zeros_counted_.emplace(d, t).second) {
+                        lost += count;
+                    }
+                }
+                if (lost > 0) {
+                    log(std::format("Directory {:#x} lost {} entries of files whose records read as zeros.", d, lost));
+                    out_.data_loss.entries_of_zero_records += lost;
+                }
             }
         }
         return {};
@@ -1412,10 +1421,10 @@ private:
     Device& dev_;
     const RepairOptions& opts_;
     RepairResult& out_;
-    std::set<std::u16string> no_names_;        // the names in found.000 when it is not made
-    std::set<u64> zeros_counted_;              // the directories whose entries of zero records are counted
-    std::map<u64, u64> dropped_entries_;       // the directory, and the entries dropped and counted
-    std::vector<std::string>* held_ = nullptr; // the log lines of the step that attempt() runs
+    std::set<std::u16string> no_names_;           // the names in found.000 when it is not made
+    std::set<std::pair<u64, u64>> zeros_counted_; // the (directory, record) pairs of zero records counted
+    std::map<u64, u64> dropped_entries_;          // the directory, and the entries dropped and counted
+    std::vector<std::string>* held_ = nullptr;    // the log lines of the step that attempt() runs
     std::unique_ptr<VolumeWriter> writer_;
     std::vector<FileInfo> files_;
     std::set<u64> extra_dirs_;
