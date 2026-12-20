@@ -2323,3 +2323,41 @@ TEST_CASE("a sparse run in $MFT record 0 makes the volume use the runs of the $M
     CHECK((*after)->mft_runs().size() == 1);
     CHECK(test::find_path(*dev, path).has_value());
 }
+
+TEST_CASE("the records after the cut of the $MFT runs keep their names and their clusters", "[hardening]") {
+    auto dev = volume();
+    const std::string_view path = "/many/file-0039.txt";
+    const u64 cut = clusters_before(*dev, path);
+    const u64 mapped = cut_mft_runs(*dev, cut, false);
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->stats.records_total == mapped);
+    CHECK(r->model.cluster_owners_unknown);
+    CHECK(r->count(Code::index_entry_target_free) == 0);
+    CHECK(r->count(Code::file_name_parent_invalid) == 0);
+    CHECK(r->count(Code::directory_unreachable) == 0);
+    CHECK(r->count(Code::bitmap_free_marked_used) == 0);
+
+    // The repair must not drop the names of the files after the cut, or free their clusters.
+    auto fixed = repair_volume(*dev, {});
+    REQUIRE(fixed.has_value());
+    CHECK_FALSE(fixed->data_loss.any());
+    // Put the runs back. The volume must then be as it was.
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto mft = (*w)->load(sysfile::mft);
+        REQUIRE(mft.has_value());
+        auto* data = mft->find(AttrType::data);
+        REQUIRE(data != nullptr);
+        REQUIRE(data->runs.size() == 2);
+        data->runs = {Run{0, data->runs[0].lcn, data->runs[0].length + data->runs[1].length}};
+        REQUIRE((*w)->store(*mft).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto ok = check_volume(*dev);
+    REQUIRE(ok.has_value());
+    INFO((ok->findings.empty() ? std::string() : ok->findings.front().message));
+    CHECK(ok->findings.empty());
+    CHECK(test::find_path(*dev, path).has_value());
+}

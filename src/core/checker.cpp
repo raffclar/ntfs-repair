@@ -259,6 +259,9 @@ private:
         res_.stats.cluster_size = vol_->cluster_size();
         nrec_ = vol_->mft_record_count();
         res_.stats.records_total = nrec_;
+        // The runs of $MFT can map fewer records than its size. The records after the cut are
+        // not known, but they can be in use. Do not delete their names or their clusters.
+        mft_end_ = std::max(nrec_, vol_->mft_data().data_size / vol_->record_size());
 
         if (auto r0 = vol_->read_record(sysfile::mft); r0) {
             if (auto bm = vol_->read_attribute(r0->record, AttrType::bitmap); bm) {
@@ -639,7 +642,7 @@ private:
             }
             const u64 b = f.base.record();
             // The base record cannot be read, so it can list this extension. Keep the extension.
-            if (b < nrec_ && files[b].state == RecordState::unreadable) {
+            if (unknown_record(b)) {
                 continue;
             }
             // When the parse of the base record stopped early, the attribute list can be in the
@@ -813,6 +816,11 @@ private:
         // that attribute are not known, so they must stay in use.
         if (res_.suppressed.contains(Code::attr_runlist_invalid) ||
             std::ranges::any_of(res_.findings, [](const Finding& f) { return f.code == Code::attr_runlist_invalid; })) {
+            res_.model.cluster_owners_unknown = true;
+        }
+        // The record 0 that the checker reads is not the copy that gives the $MFT runs, or the runs
+        // map fewer records than the $MFT size. Then the clusters of $MFT are not known.
+        if (mft_end_ > nrec_ || vol_->used_mft_mirror()) {
             res_.model.cluster_owners_unknown = true;
         }
         for (u64 n = 0; n < nrec_; ++n) {
@@ -1134,7 +1142,7 @@ private:
                                     key->parent.record()));
                     continue;
                 }
-                if (t < nrec_ && files[t].state == RecordState::unreadable) {
+                if (unknown_record(t)) {
                     // The record cannot be read, so its names are not known. Keep the entry.
                     kept.push_back(e);
                     continue;
@@ -1218,6 +1226,9 @@ private:
             }
             for (const auto& nl : f.names) {
                 const u64 p = nl.parent.record();
+                if (unknown_record(p)) {
+                    continue; // the parent cannot be read, so its index is not known
+                }
                 if (n == sysfile::root) {
                     if (p != sysfile::root) {
                         add(Code::file_name_parent_invalid, n, "the root directory is not its own parent");
@@ -1271,7 +1282,8 @@ private:
             }
             bool explained = false;
             for (const auto& nl : files[d].names) {
-                explained = explained || res_.model.dirs_to_rebuild.contains(nl.parent.record());
+                explained = explained || res_.model.dirs_to_rebuild.contains(nl.parent.record()) ||
+                            unknown_record(nl.parent.record());
             }
             if (!explained) {
                 res_.model.orphans_to_lost_found.insert(d);
@@ -1589,6 +1601,15 @@ private:
         }
     }
 
+    // True for a record that the checker cannot read: a record with a read error, or a record
+    // after the cut of a $MFT whose runs map fewer records than its size.
+    [[nodiscard]] bool unknown_record(u64 n) const {
+        if (n < nrec_) {
+            return res_.model.files[n].state == RecordState::unreadable;
+        }
+        return n < mft_end_;
+    }
+
     Device& dev_;
     const CheckOptions& opts_;
     CheckResult& res_;
@@ -1596,6 +1617,7 @@ private:
     unsigned threads_ = 1;
     std::unique_ptr<Volume> vol_;
     u64 nrec_ = 0;
+    u64 mft_end_ = 0;
     Bytes mft_bitmap_;
     std::mutex model_mutex_;
     std::vector<std::vector<u64>> children_;
