@@ -697,7 +697,8 @@ Bytes to_vhd(ByteSpan volume) {
     for (auto b : f) {
         sum += static_cast<u8>(b);
     }
-    put_be(f, 64, ~sum, 4);
+    const u32 checksum = ~sum; // the one's complement, as 32 bits
+    put_be(f, 64, checksum, 4);
     return out;
 }
 
