@@ -59,9 +59,16 @@ while read -r kind name; do
             failures=$((failures + 1))
             continue
         fi
-        # check exits with 1 or 2 when it finds problems. Under pipefail, that exit would hide the
-        # result of jq.
-        if { "$chkdsk" check --json -v "$img" || true; } | jq -e 'any(.. | objects | select(has("code")); .code == "volume_dirty")' >/dev/null; then
+        # check exits with 1, 2 or 3 when it finds problems. A higher exit is a crash or a usage
+        # error, and fails the image.
+        rc=0
+        json=$("$chkdsk" check --json -v "$img") || rc=$?
+        if ((rc > 3)); then
+            echo "FAIL  $name (the check after the repair exited with $rc)"
+            failures=$((failures + 1))
+            continue
+        fi
+        if jq -e 'any(.. | objects | select(has("code")); .code == "volume_dirty")' >/dev/null <<<"$json"; then
             dirty=true
         fi
     fi
