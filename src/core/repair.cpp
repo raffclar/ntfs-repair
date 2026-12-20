@@ -171,12 +171,12 @@ public:
                 return s;
             }
         }
-        for (u64 n : m.names_not_dos) {
+        for (u64 n : m.names_bad_namespace) {
             if (m.records_to_free.contains(n)) {
                 continue;
             }
             if (auto s = attempt(std::format("correct the namespace of the names of file {}", n),
-                                 [&] { return fix_dos_names(n); });
+                                 [&] { return fix_name_namespaces(n); });
                 !s) {
                 return s;
             }
@@ -1060,12 +1060,14 @@ private:
         return writer_->store(*rec);
     }
 
-    // Moves each name of file n that is in the Win32 and DOS namespace, but is not a valid 8.3 name,
-    // to the Win32 namespace. The rebuild of the index of the directory then uses the new names.
-    Status fix_dos_names(u64 n) {
+    // Gives each name of file n a namespace that Windows accepts. A Win32 and DOS name that is not a
+    // valid 8.3 name becomes a Win32 name when the file has a DOS name in the same directory, and
+    // else a POSIX name. A Win32 name without a DOS name becomes a POSIX name. The rebuild of the
+    // index of the directory then uses the new names.
+    Status fix_name_namespaces(u64 n) {
         std::set<u64> holders;
         for (const auto& nl : file_info(n).names) {
-            if (nl.name_space == FileNameSpace::win32_and_dos && !is_valid_dos_name(nl.name)) {
+            if (correct_namespace(file_info(n), nl.parent, nl.name_space, nl.name) != nl.name_space) {
                 holders.insert(nl.in_record);
             }
         }
@@ -1076,14 +1078,18 @@ private:
             }
             for (auto& a : rec->attrs) {
                 auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
-                if (!fn || fn->name_space != FileNameSpace::win32_and_dos || is_valid_dos_name(fn->name)) {
+                if (!fn) {
                     continue;
                 }
-                fn->name_space = FileNameSpace::win32;
+                const auto ns = correct_namespace(file_info(n), fn->parent, fn->name_space, fn->name);
+                if (ns == fn->name_space) {
+                    continue;
+                }
+                fn->name_space = ns;
                 Bytes value = fn->serialize();
                 for (auto& nl : file_info(n).names) {
                     if (nl.in_record == r && nl.value == a.value) {
-                        nl.name_space = FileNameSpace::win32;
+                        nl.name_space = ns;
                         nl.value = value;
                     }
                 }
@@ -1265,8 +1271,11 @@ private:
             }
             fn->parent = found;
             const auto name = unique_name(upcase, fn->name, n, taken);
+            // The DOS name stays behind, so a Win32 name becomes a POSIX name.
             if (fn->name_space == FileNameSpace::win32_and_dos) {
                 fn->name_space = namespace_for(name);
+            } else if (fn->name_space == FileNameSpace::win32) {
+                fn->name_space = FileNameSpace::posix;
             }
             fn->name = name;
             a.value = fn->serialize();

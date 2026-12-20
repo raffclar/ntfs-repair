@@ -98,8 +98,8 @@ struct VolumeModel {
     std::set<u64> records_to_free;       // corrupt user records, and extension records without a base record
     std::set<u64> orphans_to_lost_found; // records without a valid parent directory
     std::set<u64> records_cross_linked;  // user records whose clusters another record uses too
-    // Records with a name in the Win32 and DOS namespace that is not a valid 8.3 name.
-    std::set<u64> names_not_dos;
+    // Records with a name in a namespace that Windows does not accept (see correct_namespace()).
+    std::set<u64> names_bad_namespace;
     bool mft_bitmap_wrong = false;
     bool cluster_bitmap_wrong = false;
     bool mftmirr_wrong = false;
@@ -165,5 +165,11 @@ struct IndexWalk {
     std::vector<Finding> findings;
 };
 [[nodiscard]] IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name);
+
+// The namespace that Windows accepts for a name of file f in the directory parent. A Win32 and DOS
+// name must be a valid 8.3 name. A Win32 name needs a DOS name of the same file in the same
+// directory. For a name that breaks a rule, gives the Win32 or the POSIX namespace. Else gives ns.
+[[nodiscard]] FileNameSpace correct_namespace(const FileInfo& f, FileRef parent, FileNameSpace ns,
+                                              std::u16string_view name);
 
 } // namespace ntfs

@@ -129,10 +129,11 @@ TEST_CASE("only a valid 8.3 name is in the Win32 and DOS namespace", "[volume]")
         }
         return {static_cast<int>(fn->name_space), key_ns};
     };
-    const auto win32 = static_cast<int>(FileNameSpace::win32);
+    // A long name without a DOS name is a POSIX name. Windows wants a DOS name for each Win32 name.
+    const auto posix = static_cast<int>(FileNameSpace::posix);
     const auto both = static_cast<int>(FileNameSpace::win32_and_dos);
-    CHECK(name_space("/many/file-0000.txt", "/many") == std::pair{win32, win32});
-    CHECK(name_space("/empty-dir", "/") == std::pair{win32, win32});
+    CHECK(name_space("/many/file-0000.txt", "/many") == std::pair{posix, posix});
+    CHECK(name_space("/empty-dir", "/") == std::pair{posix, posix});
     CHECK(name_space("/docs/notes.txt", "/docs") == std::pair{both, both});
 }
 

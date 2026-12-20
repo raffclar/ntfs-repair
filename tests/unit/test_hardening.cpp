@@ -379,6 +379,47 @@ TEST_CASE("an index block size that the volume does not use is found", "[hardeni
     CHECK(fixed->clean);
 }
 
+TEST_CASE("an orphan Win32 name loses its DOS name in found.000 and becomes a POSIX name", "[hardening]") {
+    // Windows chkdsk wants a DOS name for each Win32 name. The recovery drops the DOS name.
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/LongFileName.txt");
+    REQUIRE(ref.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        const auto lost = FileRef((*w)->volume().mft_record_count() - 1, 77);
+        auto rec = (*w)->load(ref->record());
+        REQUIRE(rec.has_value());
+        for (auto& a : rec->attrs) {
+            if (a.type == AttrType::file_name) {
+                auto fn = FileNameAttr::parse(a.value);
+                fn->parent = lost;
+                a.value = fn->serialize();
+            }
+        }
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    // The recovery gives the name its namespace. A second pass to correct it is not necessary.
+    CHECK(std::ranges::none_of(r->actions,
+                               [](const std::string& a) { return a.starts_with("Correcting the namespace"); }));
+    auto after = check_volume(*dev);
+    REQUIRE(after.has_value());
+    CHECK(after->findings.empty());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(ref->record());
+    REQUIRE(rec.has_value());
+    std::vector<FileNameSpace> spaces;
+    for (const auto* a : rec->record.find_all(AttrType::file_name)) {
+        spaces.push_back(FileNameAttr::parse(a->value)->name_space);
+    }
+    CHECK(spaces == std::vector{FileNameSpace::posix});
+}
+
 TEST_CASE("orphans with the same name get different names in found.000", "[hardening]") {
     auto dev = volume();
     std::vector<u64> recs;
@@ -1845,8 +1886,10 @@ TEST_CASE("two Win32 names that differ only in case are found, and POSIX names a
     }
     auto r = check_volume(*dev);
     REQUIRE(r.has_value());
-    CHECK(r->findings.size() == r->count(Code::file_name_case_duplicate));
+    // A Win32 name without a DOS name is also a minor problem.
+    CHECK(r->findings.size() == r->count(Code::file_name_case_duplicate) + r->count(Code::file_name_dos_missing));
     CHECK(r->count(Code::file_name_case_duplicate) == (ns == FileNameSpace::win32 ? 1U : 0U));
+    CHECK(r->count(Code::file_name_dos_missing) == (ns == FileNameSpace::win32 ? 2U : 0U));
 }
 
 TEST_CASE("a name in the Win32 and DOS namespace that is not a valid 8.3 name is found and corrected", "[hardening]") {
@@ -1870,7 +1913,7 @@ TEST_CASE("a name in the Win32 and DOS namespace that is not a valid 8.3 name is
         auto* a = rec->find(AttrType::file_name);
         auto fn = FileNameAttr::parse(a->value);
         REQUIRE(fn.has_value());
-        CHECK(fn->name_space == FileNameSpace::win32);
+        CHECK(fn->name_space == FileNameSpace::posix);
         fn->name_space = FileNameSpace::win32_and_dos;
         a->value = fn->serialize();
         REQUIRE((*w)->store(*rec).has_value());
@@ -1899,17 +1942,78 @@ TEST_CASE("a name in the Win32 and DOS namespace that is not a valid 8.3 name is
     REQUIRE(rec.has_value());
     auto fn = FileNameAttr::parse(rec->record.find(AttrType::file_name)->value);
     REQUIRE(fn.has_value());
-    CHECK(fn->name_space == FileNameSpace::win32);
+    CHECK(fn->name_space == FileNameSpace::posix);
     auto root = (*vol)->read_record(sysfile::root);
     REQUIRE(root.has_value());
-    bool key_win32 = false;
+    bool key_posix = false;
     for (const auto& e : walk_index(**vol, root->record, u"$I30").entries) {
         auto k = FileNameAttr::parse(e.key);
         if (k && e.file_ref().record() == made_record) {
-            key_win32 = k->name_space == FileNameSpace::win32;
+            key_posix = k->name_space == FileNameSpace::posix;
         }
     }
-    CHECK(key_win32);
+    CHECK(key_posix);
+}
+
+TEST_CASE("a Win32 name without a DOS name is found and moved to the POSIX namespace", "[hardening]") {
+    // Windows chkdsk says "Minor file name errors were detected" for such a name.
+    auto dev = volume();
+    u64 made_record = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        std::vector<IndexEntry> entries = walk_index((*w)->volume(), *root, u"$I30").entries;
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"long name.txt";
+        s.name_space = FileNameSpace::win32;
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        made_record = made->ref.record();
+        auto rec = (*w)->load(made_record);
+        REQUIRE(rec.has_value());
+        auto* a = rec->find(AttrType::file_name);
+        auto fn = FileNameAttr::parse(a->value);
+        REQUIRE(fn.has_value());
+        CHECK(fn->name_space == FileNameSpace::win32);
+        entries.push_back(make_file_name_entry(made->ref, a->value));
+        const Collator coll(Collation::file_name, &(*w)->upcase());
+        std::ranges::sort(entries, [&](const auto& x, const auto& y) { return coll.compare(x.key, y.key) < 0; });
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->findings.size() == 1);
+    CHECK(before->count(Code::file_name_dos_missing) == 1);
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto after = check_volume(*dev);
+    REQUIRE(after.has_value());
+    CHECK(after->findings.empty());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(made_record);
+    REQUIRE(rec.has_value());
+    auto fn = FileNameAttr::parse(rec->record.find(AttrType::file_name)->value);
+    REQUIRE(fn.has_value());
+    CHECK(fn->name_space == FileNameSpace::posix);
+    auto root = (*vol)->read_record(sysfile::root);
+    REQUIRE(root.has_value());
+    bool key_posix = false;
+    for (const auto& e : walk_index(**vol, root->record, u"$I30").entries) {
+        auto k = FileNameAttr::parse(e.key);
+        if (k && e.file_ref().record() == made_record) {
+            key_posix = k->name_space == FileNameSpace::posix;
+        }
+    }
+    CHECK(key_posix);
 }
 
 TEST_CASE("a step that fails before it changes anything is skipped, and the repair goes on", "[hardening]") {

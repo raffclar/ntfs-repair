@@ -51,7 +51,8 @@ struct FileNameAttr {
 // Windows chkdsk says that other names in these namespaces are invalid.
 [[nodiscard]] bool is_valid_dos_name(std::u16string_view name) noexcept;
 // The namespace of a new name that has no DOS name of its own: Win32 and DOS for a valid 8.3
-// name, and Win32 for other names.
+// name, and POSIX for other names. Windows chkdsk wants a DOS name for each Win32 name, so a long
+// name without a DOS name goes in the POSIX namespace, as ntfs-3g does.
 [[nodiscard]] FileNameSpace namespace_for(std::u16string_view name) noexcept;
 
 struct VolumeInformation {

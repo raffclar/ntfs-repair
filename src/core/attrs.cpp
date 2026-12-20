@@ -98,7 +98,7 @@ bool is_valid_dos_name(std::u16string_view name) noexcept {
 }
 
 FileNameSpace namespace_for(std::u16string_view name) noexcept {
-    return is_valid_dos_name(name) ? FileNameSpace::win32_and_dos : FileNameSpace::win32;
+    return is_valid_dos_name(name) ? FileNameSpace::win32_and_dos : FileNameSpace::posix;
 }
 
 Bytes FileNameAttr::serialize() const {
