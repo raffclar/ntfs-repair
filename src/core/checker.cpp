@@ -1408,6 +1408,16 @@ private:
                         !is_system_record(n), p);
                     continue;
                 }
+                // Windows chkdsk says that such a name is invalid. The Win32 namespace is correct for it.
+                if (nl.name_space == FileNameSpace::win32_and_dos && !is_valid_dos_name(nl.name)) {
+                    res_.model.names_not_dos.insert(n);
+                    res_.model.dirs_to_rebuild.insert(p);
+                    add(Code::file_name_dos_invalid, n,
+                        std::format("file 0x{:x} has the name {} in the Win32 and DOS namespace, but the name is not "
+                                    "a valid 8.3 name",
+                                    n, to_utf8(nl.name)),
+                        true, p);
+                }
                 const bool found = std::ranges::any_of(indexed[n], [&](const IndexedName& in) {
                     return in.dir == p && in.ns == nl.name_space && in.name == nl.name;
                 });

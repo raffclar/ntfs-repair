@@ -24,6 +24,9 @@ All notable changes to this project are in this file. The format follows
   and up).
 - `check` reports a Windows volume that is hibernated or that Fast Startup shut down
   (`volume_hibernated`), and `repair` refuses it: Windows writes its cached data back over a repair.
+- New check `file_name_dos_invalid` (minor): a name in the Win32 and DOS namespace that is not a
+  valid 8.3 name. Windows chkdsk says that such a name is invalid. The repair moves the name to the
+  Win32 namespace.
 
 ### Changed
 

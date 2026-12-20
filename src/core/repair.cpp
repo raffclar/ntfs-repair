@@ -171,6 +171,16 @@ public:
                 return s;
             }
         }
+        for (u64 n : m.names_not_dos) {
+            if (m.records_to_free.contains(n)) {
+                continue;
+            }
+            if (auto s = attempt(std::format("correct the namespace of the names of file {}", n),
+                                 [&] { return fix_dos_names(n); });
+                !s) {
+                return s;
+            }
+        }
         std::set<u64> dirs = m.dirs_to_rebuild;
         dirs.insert(extra_dirs_.begin(), extra_dirs_.end());
         if (!dirs.empty()) {
@@ -1048,6 +1058,43 @@ private:
         // that the repair needs --allow-data-loss.
         ++out_.data_loss.security_reset;
         return writer_->store(*rec);
+    }
+
+    // Moves each name of file n that is in the Win32 and DOS namespace, but is not a valid 8.3 name,
+    // to the Win32 namespace. The rebuild of the index of the directory then uses the new names.
+    Status fix_dos_names(u64 n) {
+        std::set<u64> holders;
+        for (const auto& nl : file_info(n).names) {
+            if (nl.name_space == FileNameSpace::win32_and_dos && !is_valid_dos_name(nl.name)) {
+                holders.insert(nl.in_record);
+            }
+        }
+        for (u64 r : holders) {
+            auto rec = writer_->load(r);
+            if (!rec) {
+                return std::unexpected(rec.error());
+            }
+            for (auto& a : rec->attrs) {
+                auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
+                if (!fn || fn->name_space != FileNameSpace::win32_and_dos || is_valid_dos_name(fn->name)) {
+                    continue;
+                }
+                fn->name_space = FileNameSpace::win32;
+                Bytes value = fn->serialize();
+                for (auto& nl : file_info(n).names) {
+                    if (nl.in_record == r && nl.value == a.value) {
+                        nl.name_space = FileNameSpace::win32;
+                        nl.value = value;
+                    }
+                }
+                a.value = std::move(value);
+                log(std::format("Correcting the namespace of the file name {} of file {:X}.", to_utf8(fn->name), n));
+            }
+            if (auto s = writer_->store(*rec); !s) {
+                return s;
+            }
+        }
+        return {};
     }
 
     // The upper-case names in directory dir. NTFS compares names without case.

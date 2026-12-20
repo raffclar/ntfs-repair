@@ -98,6 +98,8 @@ struct VolumeModel {
     std::set<u64> records_to_free;       // corrupt user records, and extension records without a base record
     std::set<u64> orphans_to_lost_found; // records without a valid parent directory
     std::set<u64> records_cross_linked;  // user records whose clusters another record uses too
+    // Records with a name in the Win32 and DOS namespace that is not a valid 8.3 name.
+    std::set<u64> names_not_dos;
     bool mft_bitmap_wrong = false;
     bool cluster_bitmap_wrong = false;
     bool mftmirr_wrong = false;
