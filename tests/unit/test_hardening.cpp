@@ -3230,3 +3230,19 @@ TEST_CASE("a stale hiberfil.sys entry to a corrupt record with another sequence 
     REQUIRE(r.has_value());
     CHECK_FALSE(r->model.hibernated);
 }
+
+TEST_CASE("the $MFT does not grow when its runs end before its data size", "[hardening]") {
+    auto dev = volume();
+    const Run whole = mft_run(*dev);
+    REQUIRE(whole.length >= 2);
+    // The last cluster of $MFT becomes sparse in both copies of record 0.
+    const RunList runs = {Run{0, whole.lcn, whole.length - 1}, Run{whole.length - 1, -1, 1}};
+    set_mft_runs(*dev, runs, runs);
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    const u64 count = (*w)->volume().mft_record_count();
+    const u64 changes = (*w)->changes();
+    CHECK_FALSE((*w)->grow_mft(16).has_value());
+    CHECK((*w)->volume().mft_record_count() == count);
+    CHECK((*w)->changes() == changes);
+}

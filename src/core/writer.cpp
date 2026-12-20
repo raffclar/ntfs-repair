@@ -202,6 +202,11 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     if (first_slack < first_new && shared_records_.contains(sysfile::mft)) {
         return fail(Errc::unsupported, "the $MFT shares clusters with another file, so it cannot grow");
     }
+    // When the runs of $MFT end before its data size, the volume uses only the records before
+    // the cut. New runs after the allocated size do not add records that the volume can use.
+    if (vol_->mft_record_count() < data->data_size / rs) {
+        return fail(Errc::unsupported, "the runs of $MFT end before its data size, so it cannot grow");
+    }
     auto runs = allocate_clusters(bytes / cs);
     if (!runs) {
         return std::unexpected(runs.error());
