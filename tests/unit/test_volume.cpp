@@ -221,6 +221,27 @@ TEST_CASE("a formatted volume has a $LogFile of the size that mkntfs gives", "[v
     }
 }
 
+TEST_CASE("the view index files of a formatted volume have the attributes that mkntfs gives", "[volume]") {
+    // Windows chkdsk said "Incorrect information was detected in file record segment 18" when
+    // $STANDARD_INFORMATION and $FILE_NAME had different attributes.
+    auto dev = test::make_volume({}, 4ULL << 20, false);
+    REQUIRE(dev.has_value());
+    auto vol = Volume::open(**dev);
+    REQUIRE(vol.has_value());
+    for (const auto& [n, want] : {std::pair{u64{9}, 0x2000'0006U}, std::pair{u64{24}, 0x2000'0026U},
+                                  std::pair{u64{25}, 0x2000'0026U}, std::pair{u64{26}, 0x2000'0026U}}) {
+        CAPTURE(n);
+        auto rec = (*vol)->read_record(n);
+        REQUIRE(rec.has_value());
+        auto si = StandardInformation::parse(rec->record.find(AttrType::standard_information)->value);
+        REQUIRE(si.has_value());
+        CHECK(si->file_attributes == want);
+        auto fn = FileNameAttr::parse(rec->record.find(AttrType::file_name)->value);
+        REQUIRE(fn.has_value());
+        CHECK(fn->file_attributes == want);
+    }
+}
+
 TEST_CASE("a formatted volume has the default quota record", "[volume]") {
     // Windows chkdsk says "Default quota record is missing from index $Q" without it.
     auto dev = test::make_volume({}, 4ULL << 20, false);

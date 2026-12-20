@@ -414,7 +414,8 @@ private:
             return s;
         }
         if (auto s = add(sysfile::secure, used | record_flags::view_index,
-                         {std_info(hs), fn(9, u"$Secure", 0, 0, file_attr::dup_view_index_present),
+                         {std_info(hs | file_attr::dup_view_index_present),
+                          fn(9, u"$Secure", 0, 0, file_attr::dup_view_index_present),
                           nonresident(AttrType::data, u"$SDS", sds_runs_, sds_bytes_),
                           empty_root(u"$SDH", 0, Collation::ntofs_security_hash),
                           empty_root(u"$SII", 0, Collation::ntofs_ulong)});
@@ -435,21 +436,26 @@ private:
             !s) {
             return s;
         }
+        // The $STANDARD_INFORMATION and the $FILE_NAME of these files have the same attributes, as
+        // mkntfs writes them. Windows chkdsk says "Incorrect information" when they are different.
+        const u32 ext_attrs = hs | file_attr::archive | file_attr::dup_view_index_present;
         auto ext_fn = [&](std::u16string_view name) {
-            return file_name(sysfile::extend, seq(sysfile::extend), name, hs | file_attr::dup_view_index_present, 0, 0);
+            return file_name(sysfile::extend, seq(sysfile::extend), name, ext_attrs, 0, 0);
         };
         const u16 view = used | record_flags::in_extend | record_flags::view_index;
         if (auto s = add(24, view,
-                         {std_info(hs), ext_fn(u"$Quota"), empty_root(u"$O", 0, Collation::ntofs_sid),
+                         {std_info(ext_attrs), ext_fn(u"$Quota"), empty_root(u"$O", 0, Collation::ntofs_sid),
                           empty_root(u"$Q", 0, Collation::ntofs_ulong)});
             !s) {
             return s;
         }
-        if (auto s = add(25, view, {std_info(hs), ext_fn(u"$ObjId"), empty_root(u"$O", 0, Collation::ntofs_ulongs)});
+        if (auto s =
+                add(25, view, {std_info(ext_attrs), ext_fn(u"$ObjId"), empty_root(u"$O", 0, Collation::ntofs_ulongs)});
             !s) {
             return s;
         }
-        if (auto s = add(26, view, {std_info(hs), ext_fn(u"$Reparse"), empty_root(u"$R", 0, Collation::ntofs_ulongs)});
+        if (auto s = add(26, view,
+                         {std_info(ext_attrs), ext_fn(u"$Reparse"), empty_root(u"$R", 0, Collation::ntofs_ulongs)});
             !s) {
             return s;
         }
