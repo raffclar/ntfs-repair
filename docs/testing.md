@@ -69,7 +69,8 @@ They are two independent NTFS repair tools in our CI:
   - After our repair, read-only `chkdsk` and `chkdsk /f` on a writable copy must find no problem.
   - On each damaged case, read-only `chkdsk` must give the exit code in
     `scripts/windows/chkdsk-expected.json`. When you add a kind of damage, add its exit code there.
-    The logs also have `chkdsk /f` on a writable copy of each damaged case.
+    For the kinds in `fix_damaged`, the logs also have `chkdsk /f` on a writable copy of the damaged
+    case. Do not mount other damaged cases writable: the mount itself can stop or repair the volume.
   - The script formats two volumes with Windows and fills them (8.3 names on and off, hard links,
     streams, compressed and sparse files, reparse points). Windows `chkdsk` and `ntfs-repair check`
     must both find no problem on them.

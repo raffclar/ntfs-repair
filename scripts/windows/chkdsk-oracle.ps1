@@ -11,7 +11,8 @@ For each fixture, the script wraps the volume in a fixed VHD, mounts it read-onl
   2. On each damaged case, read-only chkdsk gives the exit code that chkdsk-expected.json records.
      Read-only chkdsk stops at the first error, so this shows only that Windows finds an error.
   3. After "ntfs-repair repair", read-only chkdsk and "chkdsk /f" on a writable copy find no
-     problem. "chkdsk /f" on a writable copy of the damaged image is in the logs, for comparison.
+     problem. For the kinds in fix_damaged, "chkdsk /f" on a writable copy of the damaged image is
+     in the logs, for comparison.
   4. Volumes that Windows formats and fills (Format-Volume, 8.3 names on and off, hard links,
      alternate data streams, compressed and sparse files, reparse points, object IDs): Windows
      chkdsk and "ntfs-repair check" must both find no problem.
@@ -234,8 +235,12 @@ foreach ($case in $manifest.cases) {
     $damaged = Invoke-WindowsChkdsk $img "$($case.name).damaged"
     # The full view of Windows: "chkdsk /f" on a writable copy of the damaged image (the VHD is a
     # copy). Read-only chkdsk stops at the first error. This result is only for the logs and the
-    # summary.
-    $damagedFix = Invoke-WindowsChkdsk $img "$($case.name).damaged-fix" -Fix
+    # summary. Do it only for the kinds in fix_damaged: when Windows mounts a damaged volume with
+    # write access, the mount itself can stop (mft-bitmap-hole did) or repair the volume.
+    $damagedFix = ''
+    if ($expected.fix_damaged -contains ($case.name -split '--', 2)[1]) {
+        $damagedFix = Invoke-WindowsChkdsk $img "$($case.name).damaged-fix" -Fix
+    }
 
     $repairArgs = @('repair', '--yes', '--quiet', '--no-progress', '--allow-data-loss', '--undo-file', "$img.undo")
     if ($case.expect.needs_discard_log) { $repairArgs += '--discard-log' }
