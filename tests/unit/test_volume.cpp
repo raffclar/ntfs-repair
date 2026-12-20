@@ -95,6 +95,47 @@ TEST_CASE("the writer grows a full $MFT", "[volume]") {
     CHECK(test::find_path(**dev, "/many/file-0149.txt").has_value());
 }
 
+TEST_CASE("only a valid 8.3 name is in the Win32 and DOS namespace", "[volume]") {
+    for (const auto* n : {u"README.TXT", u"readme.txt", u"LONGFI~1.TXT", u"$MFT", u"found.000", u"a", u"deep"}) {
+        CAPTURE(to_utf8(n));
+        CHECK(is_valid_dos_name(n));
+    }
+    for (const auto* n : {u"file-0000.txt", u"empty-dir", u"readme-link.txt", u"Übergröße.txt", u"A.B.C", u"ABC.",
+                          u".TXT", u"a b", u"ABC.TEXT", u"a+b", u""}) {
+        CAPTURE(to_utf8(n));
+        CHECK_FALSE(is_valid_dos_name(n));
+    }
+    // Windows chkdsk said "All filenames for File ... are invalid" for names such as file-0000.txt in
+    // the Win32 and DOS namespace.
+    auto dev = test::make_volume({}, 8ULL << 20, true, 3);
+    REQUIRE(dev.has_value());
+    auto vol = Volume::open(**dev);
+    REQUIRE(vol.has_value());
+    auto name_space = [&](const char* path, const char* dir) -> std::pair<int, int> {
+        auto ref = test::find_path(**dev, path);
+        REQUIRE(ref.has_value());
+        auto rec = (*vol)->read_record(ref->record());
+        REQUIRE(rec.has_value());
+        auto fn = FileNameAttr::parse(rec->record.find(AttrType::file_name)->value);
+        REQUIRE(fn.has_value());
+        auto parent = (*vol)->read_record(test::find_path(**dev, dir)->record());
+        REQUIRE(parent.has_value());
+        int key_ns = -1;
+        for (const auto& e : walk_index(**vol, parent->record, u"$I30").entries) {
+            auto k = FileNameAttr::parse(e.key);
+            if (k && e.file_ref().record() == ref->record()) {
+                key_ns = static_cast<int>(k->name_space);
+            }
+        }
+        return {static_cast<int>(fn->name_space), key_ns};
+    };
+    const auto win32 = static_cast<int>(FileNameSpace::win32);
+    const auto both = static_cast<int>(FileNameSpace::win32_and_dos);
+    CHECK(name_space("/many/file-0000.txt", "/many") == std::pair{win32, win32});
+    CHECK(name_space("/empty-dir", "/") == std::pair{win32, win32});
+    CHECK(name_space("/docs/notes.txt", "/docs") == std::pair{both, both});
+}
+
 TEST_CASE("a formatted volume has the default quota record", "[volume]") {
     // Windows chkdsk says "Default quota record is missing from index $Q" without it.
     auto dev = test::make_volume({}, 4ULL << 20, false);

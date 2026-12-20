@@ -181,7 +181,7 @@ Status populate(Device& dev, unsigned many_files) {
 
     TRY_ASSIGN(docs, t.make(root, u"docs", {}, true));
     TRY_ASSIGN(readme, t.make(docs.ref, u"readme.txt", text("ntfs-chkdsk test volume\n")));
-    TRY(t.add_name(readme.ref, docs.ref, u"readme-link.txt", FileNameSpace::win32_and_dos));
+    TRY(t.add_name(readme.ref, docs.ref, u"readme-link.txt", FileNameSpace::win32));
     TRY(t.add_stream(readme.ref, u"Zone.Identifier", text("[ZoneTransfer]\r\nZoneId=3\r\n")));
     TRY(t.make(docs.ref, u"big.bin", pattern(200 * 1024, 1)));
     TRY(t.make(docs.ref, u"other.bin", pattern(40 * 1024, 2)));

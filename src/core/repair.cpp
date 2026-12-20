@@ -1218,8 +1218,8 @@ private:
             }
             fn->parent = found;
             const auto name = unique_name(upcase, fn->name, n, taken);
-            if (name != fn->name && fn->name_space == FileNameSpace::win32_and_dos) {
-                fn->name_space = FileNameSpace::win32;
+            if (fn->name_space == FileNameSpace::win32_and_dos) {
+                fn->name_space = namespace_for(name);
             }
             fn->name = name;
             a.value = fn->serialize();
@@ -1233,7 +1233,7 @@ private:
             FileNameAttr fn;
             fn.parent = found;
             fn.name = unique_name(upcase, from_utf8(std::format("FILE{:04}.CHK", n)), n, taken);
-            fn.name_space = FileNameSpace::win32_and_dos;
+            fn.name_space = namespace_for(fn.name);
             fn.file_attributes = rec->is_directory() ? file_attr::dup_file_name_index_present : 0;
             Attribute a;
             a.type = AttrType::file_name;

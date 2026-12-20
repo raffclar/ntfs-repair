@@ -2,6 +2,7 @@
 // Copyright (c) 2026 raffclar
 #include "ntfs/attrs.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace ntfs {
@@ -82,6 +83,22 @@ Result<FileNameAttr> FileNameAttr::parse(ByteSpan v) {
         }
     }
     return f;
+}
+
+bool is_valid_dos_name(std::u16string_view name) noexcept {
+    const auto dot = name.find(u'.');
+    const auto base = name.substr(0, dot);
+    const auto ext = dot == std::u16string_view::npos ? std::u16string_view{} : name.substr(dot + 1);
+    if (base.empty() || base.size() > 8 || ext.size() > 3 || (dot != std::u16string_view::npos && ext.empty())) {
+        return false;
+    }
+    constexpr std::u16string_view bad = u" \"*+,./:;<=>?[\\]|";
+    const auto ok = [&](char16_t c) { return c > 0x20 && c < 0x7F && bad.find(c) == std::u16string_view::npos; };
+    return std::ranges::all_of(base, ok) && std::ranges::all_of(ext, ok);
+}
+
+FileNameSpace namespace_for(std::u16string_view name) noexcept {
+    return is_valid_dos_name(name) ? FileNameSpace::win32_and_dos : FileNameSpace::win32;
 }
 
 Bytes FileNameAttr::serialize() const {

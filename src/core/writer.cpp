@@ -625,7 +625,7 @@ Result<NewFile> VolumeWriter::create_file(const NewFileSpec& spec) {
     fn.parent = spec.parent;
     fn.creation_time = fn.modification_time = fn.mft_modification_time = fn.access_time = now;
     fn.name = spec.name;
-    fn.name_space = spec.name_space;
+    fn.name_space = spec.name_space == FileNameSpace::win32_and_dos ? namespace_for(spec.name) : spec.name_space;
     fn.file_attributes = si.file_attributes | (spec.directory ? file_attr::dup_file_name_index_present : 0);
 
     Attribute data;

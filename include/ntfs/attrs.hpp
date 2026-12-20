@@ -47,6 +47,13 @@ struct FileNameAttr {
     [[nodiscard]] bool is_dos_only() const noexcept { return name_space == FileNameSpace::dos; }
 };
 
+// A name in the DOS namespace, or in the Win32 and DOS namespace, must be a valid 8.3 name.
+// Windows chkdsk says that other names in these namespaces are invalid.
+[[nodiscard]] bool is_valid_dos_name(std::u16string_view name) noexcept;
+// The namespace of a new name that has no DOS name of its own: Win32 and DOS for a valid 8.3
+// name, and Win32 for other names.
+[[nodiscard]] FileNameSpace namespace_for(std::u16string_view name) noexcept;
+
 struct VolumeInformation {
     u8 major = 3;
     u8 minor = 1;
