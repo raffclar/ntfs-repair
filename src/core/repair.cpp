@@ -694,9 +694,14 @@ private:
                                 static_cast<u32>(a.type), n, a.highest_vcn));
             }
         }
+        // Runs that end before highest_vcn leave a gap before the next piece. No run maps it.
+        const u64 mapped = runlist_clusters(a.runs);
+        const u64 gap = goes_on && a.highest_vcn != std::numeric_limits<u64>::max() && mapped < a.highest_vcn + 1
+                            ? a.highest_vcn + 1 - mapped
+                            : 0;
         // In a compressed attribute, a new hole inside a compression unit reads as compressed
         // data, not as zeros. So such an attribute cannot get a hole.
-        if ((a.flags & attr_flags::compression_mask) != 0 && std::ranges::any_of(a.runs, outside)) {
+        if ((a.flags & attr_flags::compression_mask) != 0 && (gap > 0 || std::ranges::any_of(a.runs, outside))) {
             return false;
         }
         u64 lost = 0;
@@ -711,7 +716,13 @@ private:
         if (lost > 0) {
             log(std::format("Replaced {} clusters outside the volume with a sparse range in file {}.", lost, n));
         }
-        if (lost > 0) {
+        if (gap > 0) {
+            a.runs.push_back(Run{mapped, -1, gap});
+            ++loss.ranges_zeroed;
+            log(std::format("Filled VCN {} to {} of attribute {:#x} of file {} with a sparse range: no run maps them.",
+                            mapped, a.highest_vcn, static_cast<u32>(a.type), n));
+        }
+        if (lost + gap > 0) {
             // A hole needs the sparse flag. Then the header also holds the size of the clusters in use,
             // of all pieces. The later pieces get the sparse flag after the store.
             a.flags |= attr_flags::sparse;
