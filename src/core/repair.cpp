@@ -416,6 +416,18 @@ private:
         return {};
     }
 
+    // True when no record is corrupt or cannot be read, so the names of all files are known.
+    [[nodiscard]] bool all_records_known() const {
+        const auto& vol = writer_->volume();
+        if (!vol.bad_mft_record_ranges().empty() ||
+            vol.mft_data().data_size / vol.record_size() > vol.mft_record_count()) {
+            return false; // records in a bad run of $MFT, or after a cut of its runs, are not known
+        }
+        return std::ranges::none_of(files_, [](const FileInfo& f) {
+            return f.state == RecordState::corrupt || f.state == RecordState::unreadable;
+        });
+    }
+
     Status rewrite_record(u64 n, const CheckResult& state) {
         auto raw = writer_->volume().read_record_raw(n);
         if (!raw) {
@@ -471,6 +483,13 @@ private:
             if (drop) {
                 log(std::format("Deleting corrupt attribute record ({:#x}, \"{}\") from file record segment {}.",
                                 static_cast<u32>(a.type), to_utf8(a.name), n));
+                // The blocks of a directory index hold only names that the files also hold. When
+                // every record can be read, a rebuild of the index from those names loses nothing.
+                if (a.type == AttrType::index_allocation && a.name == u"$I30" &&
+                    !bad_offsets.contains(a.offset_in_record) && all_records_known()) {
+                    extra_dirs_.insert(n);
+                    continue;
+                }
                 ++loss.attributes_deleted;
                 continue;
             }

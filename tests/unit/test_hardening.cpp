@@ -4308,6 +4308,10 @@ TEST_CASE("an index allocation with a run outside the volume does not become spa
     INFO((r.has_value() ? std::string() : r.error().message));
     REQUIRE(r.has_value());
     CHECK(r->data_loss.ranges_zeroed == 0);
+    // The index is rebuilt from the names of the files, so no name is lost.
+    CHECK_FALSE(r->data_loss.any());
+    CHECK(r->clean);
+    CHECK(test::find_path(*dev, "/many/file-0003.txt").has_value());
     auto vol = Volume::open(*dev);
     REQUIRE(vol.has_value());
     auto rec = (*vol)->read_record(many->record());
