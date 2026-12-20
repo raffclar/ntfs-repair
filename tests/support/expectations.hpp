@@ -58,6 +58,11 @@ inline constexpr std::array expectations = {
     Expectation{
         "mft-run-moved-used", {"mft_system_record_bad", "mftmirr_mismatch"}, exit_code::errors, exit_code::fixed, true},
     Expectation{"mft-run-moved-both", {"mft_system_record_bad"}, exit_code::errors, exit_code::errors, false},
+    Expectation{"mft-run-moved-sparse-samples",
+                {"mft_system_record_bad", "mftmirr_mismatch"},
+                exit_code::errors,
+                exit_code::fixed,
+                true},
     Expectation{"ntfs3-damage",
                 {"index_entry_target_free", "file_name_parent_invalid", "record_missing_file_name", "volume_dirty"},
                 exit_code::errors,

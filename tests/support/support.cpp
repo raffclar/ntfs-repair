@@ -293,6 +293,11 @@ constexpr std::array kinds = {
                                          "clusters in use. $MFTMirr keeps the good copy."},
     CorruptionKind{"mft-run-moved-both", "Point the runs of $MFT record 0 and of its $MFTMirr copy from the record of "
                                          "/many/file-0100.txt on to free clusters that hold zeros."},
+    CorruptionKind{
+        "mft-run-moved-sparse-samples",
+        "Delete the files at 8 evenly spaced records of the $MFT run from the record of /many/file-0100.txt, "
+        "then point that run of $MFT record 0 on to free clusters that hold zeros. $MFTMirr keeps the good "
+        "copy."},
     CorruptionKind{"ntfs3-damage", "The damage that the Linux ntfs3 driver left on 2026-12-19: stale entries, a lost "
                                    "parent, a missing $FILE_NAME and the dirty flag."},
 };
@@ -475,7 +480,8 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         ext.attrs.push_back(std::move(a));
         return store(ext);
     }
-    if (kind == "mft-run-moved" || kind == "mft-run-moved-both" || kind == "mft-run-moved-used") {
+    if (kind == "mft-run-moved" || kind == "mft-run-moved-both" || kind == "mft-run-moved-used" ||
+        kind == "mft-run-moved-sparse-samples") {
         // mft-run-moved-used: the run points to clusters in use. mft-run-moved-both: $MFTMirr gets the
         // same damage.
         const bool to_used = kind == "mft-run-moved-used";
@@ -483,6 +489,41 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         const u64 cut = ref.record() * rs / cs;
         if (cut * cs / rs < sysfile::first_normal) {
             return fail(Errc::invalid_argument, "the cut would remove system records");
+        }
+        if (kind == "mft-run-moved-sparse-samples") {
+            // Delete the files at 8 evenly spaced records of the run, as a user can. Other records
+            // of the run stay in use.
+            const u64 first = div_ceil(cut * cs, rs);
+            const u64 last = vol.mft_record_count() - 1;
+            if (last < first + 8) {
+                return fail(Errc::invalid_argument, "the run is too short");
+            }
+            std::set<u64> parents;
+            std::set<u64> gone;
+            for (u64 j = 0; j < 8; ++j) {
+                const u64 n = first + (last - first) * j / 7;
+                if (!w->mft_bit(n)) {
+                    continue;
+                }
+                TRY_ASSIGN(f, w->load(n));
+                if (!f.is_base() || std::ranges::any_of(f.attrs, [](const Attribute& a) { return !a.resident; })) {
+                    return fail(Errc::invalid_argument, "a sample record is not a small file");
+                }
+                for (const auto& a : f.attrs) {
+                    if (a.type == AttrType::file_name) {
+                        TRY_ASSIGN(fn, FileNameAttr::parse(a.value));
+                        parents.insert(fn.parent.record());
+                    }
+                }
+                TRY(w->free_record(n));
+                gone.insert(n);
+            }
+            for (u64 p : parents) {
+                TRY_ASSIGN(dir, w->load(p));
+                auto walk = walk_index(w->volume(), dir, u"$I30");
+                std::erase_if(walk.entries, [&](const IndexEntry& e) { return gone.contains(e.file_ref().record()); });
+                TRY(w->rebuild_index(p, u"$I30", walk.header, walk.entries));
+            }
         }
         const u64 mirror_at = vol.boot().mftmirr_lcn * cs;
         TRY_ASSIGN(mirror, dev.read_bytes(mirror_at, rs));

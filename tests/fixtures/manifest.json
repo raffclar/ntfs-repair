@@ -507,6 +507,24 @@
     },
     {
       "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--mft-run-moved-sparse-samples.xor.zst",
+      "description": "Delete the files at 8 evenly spaced records of the $MFT run from the record of /many/file-0100.txt, then point that run of $MFT record 0 on to free clusters that hold zeros. $MFTMirr keeps the good copy.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "mft_system_record_bad",
+          "mftmirr_mismatch"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "mft-run-moved-sparse-samples",
+      "name": "fmt-4k-tree--mft-run-moved-sparse-samples",
+      "sha256": "fbf9f8644750e302d1e56298abe67eecda422c5f98e3d91280ad8a0ec4e31c95"
+    },
+    {
+      "base": "fmt-4k-tree",
       "delta": "cases/fmt-4k-tree--ntfs3-damage.xor.zst",
       "description": "The damage that the Linux ntfs3 driver left on 2026-12-19: stale entries, a lost parent, a missing $FILE_NAME and the dirty flag.",
       "expect": {
@@ -971,6 +989,24 @@
       "kind": "mft-run-moved-both",
       "name": "mkntfs-4k-tree--mft-run-moved-both",
       "sha256": "3ea5e1fc3fac49e7562c2d4195ca6cbd4e0c9875399e682d7a8163202272a6f3"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--mft-run-moved-sparse-samples.xor.zst",
+      "description": "Delete the files at 8 evenly spaced records of the $MFT run from the record of /many/file-0100.txt, then point that run of $MFT record 0 on to free clusters that hold zeros. $MFTMirr keeps the good copy.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "mft_system_record_bad",
+          "mftmirr_mismatch"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "mft-run-moved-sparse-samples",
+      "name": "mkntfs-4k-tree--mft-run-moved-sparse-samples",
+      "sha256": "a26508a5723fda6b4ba206e3716a226fb94e48ae53a44629fe5c6dfb34028f4b"
     },
     {
       "base": "mkntfs-4k-tree",
