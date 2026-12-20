@@ -7,6 +7,10 @@ script=$1
 work=$2
 # The global and system git configuration (for example commit.gpgsign) must not change the test.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# A git hook that runs the tests sets GIT_DIR and other variables. Then git would write to that
+# repository, not to the test repository.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
 rm -rf "$work"
 mkdir -p "$work/scripts"
 cp "$script" "$work/scripts/commit-types.sh"
