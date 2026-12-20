@@ -453,16 +453,24 @@ Status Volume::bootstrap_mft() {
         if (mdata != nullptr && !mdata->resident && !mdata->runs.empty() &&
             mirror->record.find(AttrType::attribute_list) == nullptr && !same_runs(mdata->runs, data->runs) &&
             mdata->runs.front().lcn >= 0 && static_cast<u64>(mdata->runs.front().lcn) == boot_.mft_lcn) {
-            const u64 bad_p = bad_mft_runs(data->runs, data->initialized_size);
-            const u64 bad_m = bad_mft_runs(mdata->runs, mdata->initialized_size);
+            // Both copies are checked against the same size and the same bitmap, so that a copy
+            // with a small initialized size cannot hide its wrong runs.
+            const u64 initialized = std::max(data->initialized_size, mdata->initialized_size);
+            const Bytes bits_p = read_mft_bitmap(rec->record);
+            const Bytes bits_m = read_mft_bitmap(mirror->record);
+            const Bytes& bits = bits_p.size() >= bits_m.size() ? bits_p : bits_m;
+            const u64 bad_p = bad_mft_clusters(data->runs, initialized, bits);
+            const u64 bad_m = bad_mft_clusters(mdata->runs, initialized, bits);
             const u64 mapped_p = mapped_bytes(data->runs);
             const u64 mapped_m = mapped_bytes(mdata->runs);
             if (bad_m < bad_p || (bad_m == bad_p && mapped_m > mapped_p)) {
                 open_findings_.push_back(make_finding(
                     Code::mft_system_record_bad, 0,
-                    std::format("the runs of $MFT record 0 lead to {} bad runs and map {} bytes, and the runs of its "
-                                "$MFTMirr copy lead to {} bad runs and map {} bytes; using $MFTMirr",
-                                bad_p, mapped_p, bad_m, mapped_m)));
+                    std::format(
+                        "the runs of $MFT record 0 have {} clusters that do not hold $MFT records and map {} "
+                        "bytes, and the runs of its $MFTMirr copy have {} such clusters and map {} bytes; using "
+                        "$MFTMirr",
+                        bad_p, mapped_p, bad_m, mapped_m)));
                 used_mirror_ = true;
                 rec = std::move(mirror);
                 data = rec->record.find(AttrType::data);
@@ -477,6 +485,7 @@ Status Volume::bootstrap_mft() {
     }
     mft_data_ = *data;
     mft_runs_ = data->runs;
+    mft_bitmap_bits_ = read_mft_bitmap(rec->record);
     // A fragmented $MFT can have an $ATTRIBUTE_LIST. Follow it. Its extension records must be
     // in the part of the $MFT that record 0 maps, so allow reads of that part first.
     if (rec->record.find(AttrType::attribute_list) != nullptr) {
@@ -506,10 +515,13 @@ u64 Volume::mapped_mft_bytes() const {
 }
 
 // True when a run of $MFT does not hold $MFT records. Up to 8 records that start in the run and in
-// the initialized size are read, spread over the run. The run is bad when none of them has the
-// FILE (or BAAD) signature with its own record number. A sparse run, a run outside the volume and
-// a read error also count. One damaged record in a good run does not make the run bad.
-bool Volume::mft_run_bad(const Run& r, u64 initialized) const {
+// the initialized size are read, spread over the run. The run is good when one of them has the
+// FILE (or BAAD) signature with its own record number. A record of zeros that the $MFT bitmap
+// marks free (a record that was never written) tells nothing. The run is bad when no record is
+// good and one or more records are wrong: zeros where the bitmap marks a record in use, other
+// bytes, or a read error. A sparse run and a run outside the volume are bad. One damaged record in
+// a good run does not make the run bad.
+bool Volume::mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const {
     const u64 cs = boot_.cluster_size;
     const u64 rs = boot_.mft_record_size;
     const u64 clusters = std::min(boot_.total_clusters(), dev_.size() / cs);
@@ -528,13 +540,19 @@ bool Volume::mft_run_bad(const Run& r, u64 initialized) const {
         return true;
     }
     const u64 samples = std::min<u64>(8, last - first + 1);
+    bool wrong = false;
     for (u64 j = 0; j < samples; ++j) {
         const u64 index = samples == 1 ? first : first + (last - first) * j / (samples - 1);
         auto raw = dev_.read_bytes(static_cast<u64>(r.lcn) * cs + (index * rs - start), static_cast<std::size_t>(rs));
         if (!raw) {
+            wrong = true;
             continue;
         }
         const u32 magic = get<u32>(*raw, 0);
+        const bool free = index / 8 < bitmap.size() && (static_cast<u8>(bitmap[index / 8]) & (1U << (index % 8))) == 0;
+        if (magic == 0 && free && std::ranges::all_of(*raw, [](std::byte b) { return b == std::byte{0}; })) {
+            continue;
+        }
         if (magic == magic_baad) {
             return false;
         }
@@ -542,12 +560,33 @@ bool Volume::mft_run_bad(const Run& r, u64 initialized) const {
         if (magic == magic_file && (get<u16>(*raw, 4) < 0x30 || get<u32>(*raw, 0x2C) == static_cast<u32>(index))) {
             return false;
         }
+        wrong = true;
     }
-    return true;
+    return wrong;
 }
 
-u64 Volume::bad_mft_runs(const RunList& runs, u64 initialized) const {
-    return static_cast<u64>(std::ranges::count_if(runs, [&](const Run& r) { return mft_run_bad(r, initialized); }));
+// The clusters in the bad runs. A count of clusters, not of runs, does not depend on how a copy
+// splits its runs.
+u64 Volume::bad_mft_clusters(const RunList& runs, u64 initialized, ByteSpan bitmap) const {
+    u64 sum = 0;
+    for (const auto& r : runs) {
+        sum += mft_run_bad(r, initialized, bitmap) ? r.length : 0;
+    }
+    return sum;
+}
+
+// The $MFT bitmap that a copy of record 0 gives, or nothing when it cannot be read.
+Bytes Volume::read_mft_bitmap(const MftRecord& rec) {
+    const Attribute* b = rec.find(AttrType::bitmap);
+    if (b == nullptr) {
+        return {};
+    }
+    if (b->resident) {
+        return b->value;
+    }
+    const u64 size = std::min<u64>(b->initialized_size, 64ULL << 20);
+    auto bits = read_runs(b->runs, 0, static_cast<std::size_t>(size));
+    return bits ? std::move(*bits) : Bytes{};
 }
 
 std::vector<std::pair<u64, u64>> Volume::bad_mft_record_ranges() const {
@@ -555,7 +594,7 @@ std::vector<std::pair<u64, u64>> Volume::bad_mft_record_ranges() const {
     const u64 rs = boot_.mft_record_size;
     std::vector<std::pair<u64, u64>> out;
     for (const auto& r : mft_runs_) {
-        if (r.sparse() || !mft_run_bad(r, mft_data_.initialized_size)) {
+        if (r.sparse() || !mft_run_bad(r, mft_data_.initialized_size, mft_bitmap_bits_)) {
             continue;
         }
         // Every record with a part in the run. With clusters smaller than a record, a record can

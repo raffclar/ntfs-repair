@@ -83,8 +83,9 @@ private:
     [[nodiscard]] u64 limit_mft_records();
     [[nodiscard]] u64 mapped_mft_bytes() const;
     [[nodiscard]] u64 mapped_bytes(const RunList& runs) const;
-    [[nodiscard]] bool mft_run_bad(const Run& r, u64 initialized) const;
-    [[nodiscard]] u64 bad_mft_runs(const RunList& runs, u64 initialized) const;
+    [[nodiscard]] bool mft_run_bad(const Run& r, u64 initialized, ByteSpan bitmap) const;
+    [[nodiscard]] u64 bad_mft_clusters(const RunList& runs, u64 initialized, ByteSpan bitmap) const;
+    [[nodiscard]] Bytes read_mft_bitmap(const MftRecord& rec);
 
     Device& dev_;
     BootSector boot_;
@@ -96,6 +97,7 @@ private:
     bool used_backup_boot_ = false;
     bool used_mirror_ = false;
     bool mft_copies_disagree_ = false;
+    Bytes mft_bitmap_bits_; // $MFT:$BITMAP of the copy of record 0 in use, for the run check
     std::vector<Finding> open_findings_;
 };
 

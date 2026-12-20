@@ -2729,24 +2729,27 @@ TEST_CASE("the files in a directory that cannot be read are not moved to found",
 namespace {
 // Gives record 0 of $MFT the runs primary, and its $MFTMirr copy the runs mirror. Each copy is
 // written in its place: a writer would follow the runs that it reads.
-void set_mft_runs(MemoryDevice& dev, const RunList& primary, const RunList& mirror) {
+void set_mft_runs(MemoryDevice& dev, const RunList& primary, const RunList& mirror, u64 mirror_initialized = 0) {
     auto vol = Volume::open(dev);
     REQUIRE(vol.has_value());
     auto rec = (*vol)->read_record(sysfile::mft);
     REQUIRE(rec.has_value());
     const u64 cs = (*vol)->cluster_size();
     const u32 rs = (*vol)->record_size();
-    auto put_copy = [&](const RunList& runs, u64 lcn) {
+    auto put_copy = [&](const RunList& runs, u64 lcn, u64 initialized = 0) {
         MftRecord r = rec->record;
         auto* data = r.find(AttrType::data);
         REQUIRE(data != nullptr);
         data->runs = runs;
+        if (initialized != 0) {
+            data->initialized_size = initialized;
+        }
         auto raw = serialize_record(r, rs);
         REQUIRE(raw.has_value());
         std::ranges::copy(*raw, dev.data().begin() + static_cast<std::ptrdiff_t>(lcn * cs));
     };
     put_copy(primary, (*vol)->boot().mft_lcn);
-    put_copy(mirror, (*vol)->boot().mftmirr_lcn);
+    put_copy(mirror, (*vol)->boot().mftmirr_lcn, mirror_initialized);
 }
 
 // The runs of $MFT in the undamaged volume. They are one run.
@@ -3732,6 +3735,76 @@ TEST_CASE("an attribute list that cannot be read does not make the repair cut th
     const auto* d = rec->record.find(AttrType::data);
     REQUIRE(d != nullptr);
     CHECK(runlist_clusters(d->runs) == total);
+}
+
+TEST_CASE("a mirror copy with a small initialized size does not hide its wrong runs", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 c1 = clusters_before(*dev, "/many/file-0010.txt");
+    const u64 len = all.length - c1;
+    const u64 z1 = free_zero_clusters(*dev, 2 * len);
+    // Both copies point the same part of $MFT to zeroed clusters, each to other clusters. The mirror
+    // copy says that only the records before that part were written.
+    const RunList primary{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z1), len}};
+    const RunList mirror{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z1 + len), len}};
+    u64 cs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+    }
+    set_mft_runs(*dev, primary, mirror, c1 * cs);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK_FALSE((*vol)->used_mft_mirror());
+    CHECK((*vol)->mft_copies_disagree());
+}
+
+TEST_CASE("the copy of record 0 with fewer clusters in bad runs wins, also with more bad runs", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    const u64 c1 = clusters_before(*dev, "/many/file-0010.txt");
+    REQUIRE(all.length > c1 + 4);
+    const u64 len = all.length - c1;
+    const u64 z = free_zero_clusters(*dev, len + 2);
+    // Record 0: two bad runs of one cluster. The mirror copy: one bad run of all the clusters after c1.
+    const RunList primary{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z), 1},
+                          Run{c1 + 1, all.lcn + static_cast<i64>(c1 + 1), 1}, Run{c1 + 2, static_cast<i64>(z + 1), 1},
+                          Run{c1 + 3, all.lcn + static_cast<i64>(c1 + 3), all.length - c1 - 3}};
+    const RunList mirror{Run{0, all.lcn, c1}, Run{c1, static_cast<i64>(z + 2), len}};
+    set_mft_runs(*dev, primary, mirror);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK_FALSE((*vol)->used_mft_mirror());
+}
+
+TEST_CASE("a run of $MFT whose records are zeros and free is not a bad run", "[hardening]") {
+    auto dev = volume();
+    const Run all = mft_run(*dev);
+    REQUIRE(all.length >= 2);
+    u64 cs = 0;
+    u32 rs = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        cs = (*w)->volume().cluster_size();
+        rs = (*w)->volume().record_size();
+        const u64 first = (all.length - 1) * cs / rs;
+        const u64 end = all.length * cs / rs;
+        REQUIRE(end <= (*w)->volume().mft_record_count());
+        for (u64 n = first; n < end; ++n) {
+            REQUIRE_FALSE((*w)->mft_bit(n));
+        }
+    }
+    // The last cluster of $MFT is a run of its own, and its free records were never written.
+    const RunList split{Run{0, all.lcn, all.length - 1},
+                        Run{all.length - 1, all.lcn + static_cast<i64>(all.length - 1), 1}};
+    set_mft_runs(*dev, split, split);
+    const u64 last = static_cast<u64>(all.lcn) + all.length - 1;
+    std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(last * cs), cs, std::byte{0});
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    CHECK((*vol)->bad_mft_record_ranges().empty());
 }
 
 TEST_CASE("the bad records of a $MFT run include a record that starts in the run before", "[hardening]") {
