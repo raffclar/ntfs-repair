@@ -106,6 +106,9 @@ struct VolumeModel {
     bool cluster_owners_unknown = false;
     bool hibernated = false; // hiberfil.sys says that Windows is hibernated (Fast Startup), or it cannot be read
     bool hibernation_proven = false; // hiberfil.sys starts with "hibr"; hibernated is not a guess
+    // A file named hiberfil.sys is in the root (also when it cannot be read). The volume is then the
+    // system volume of a Windows that can hibernate, and the state is not only a guess.
+    bool hiberfil_found = false;
     // For each directory, its index entries that point to an unreadable record. A rebuild of the
     // index keeps them.
     std::map<u64, std::vector<IndexEntry>> entries_to_keep;

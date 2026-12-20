@@ -3448,8 +3448,8 @@ TEST_CASE("a cut $MFT and a root index that cannot be read count as hibernated",
     CHECK(r->model.hibernated);
 }
 
-TEST_CASE("the option not to assume hibernation works only when the hibernation is a guess", "[hardening]") {
-    // 0: the record of hiberfil.sys is corrupt, so the state is a guess.
+TEST_CASE("the option not to assume hibernation does not work when hiberfil.sys is there", "[hardening]") {
+    // 0: the record of hiberfil.sys is corrupt, but the root index lists it.
     // 1: hiberfil.sys starts with "hibr".
     const auto variant = GENERATE(0, 1);
     CAPTURE(variant);
@@ -3489,17 +3489,55 @@ TEST_CASE("the option not to assume hibernation works only when the hibernation 
     REQUIRE(r.has_value());
     REQUIRE(r->model.hibernated);
     CHECK(r->model.hibernation_proven == (variant == 1));
+    CHECK(r->model.hiberfil_found);
     {
         OverlayDevice ov(*dev);
         auto refused = repair_volume(ov, {});
         REQUIRE_FALSE(refused.has_value());
-        CHECK((refused.error().message.find("--not-hibernated") != std::string::npos) == (variant == 0));
+        CHECK(refused.error().message.find("--not-hibernated") == std::string::npos);
+    }
+    OverlayDevice ov(*dev);
+    RepairOptions o;
+    o.assume_not_hibernated = true;
+    CHECK_FALSE(repair_volume(ov, o).has_value());
+}
+
+TEST_CASE("the option not to assume hibernation works when the hibernation is a guess", "[hardening]") {
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"HIBERFIL.SYS";
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(made->ref.record());
+        REQUIRE(o.has_value());
+        // The root index cannot be read in full, and a corrupt record holds the name. Nothing
+        // shows that hiberfil.sys is there.
+        auto ro = (*w)->volume().record_offset(sysfile::root);
+        REQUIRE(ro.has_value());
+        dev->data()[*ro + 510] ^= std::byte{0xff};
+        dev->data()[*o + 1022] ^= std::byte{0xff};
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    REQUIRE(r->model.hibernated);
+    CHECK_FALSE(r->model.hiberfil_found);
+    {
+        OverlayDevice ov(*dev);
+        auto refused = repair_volume(ov, {});
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().message.find("--not-hibernated") != std::string::npos);
     }
     OverlayDevice ov(*dev);
     RepairOptions o;
     o.assume_not_hibernated = true;
     auto fixed = repair_volume(ov, o);
-    CHECK(fixed.has_value() == (variant == 0));
+    INFO((fixed.has_value() ? std::string() : fixed.error().message));
+    REQUIRE(fixed.has_value());
 }
 
 TEST_CASE("a new record is not put in a $MFT run that does not hold $MFT records", "[hardening]") {

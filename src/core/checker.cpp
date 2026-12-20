@@ -1086,6 +1086,7 @@ private:
             }
             for (u64 t : broken) {
                 res_.model.hibernated = true;
+                res_.model.hiberfil_found = true;
                 add(Code::volume_hibernated, t,
                     std::format("the file record of hiberfil.sys ({}) cannot be read, so the check cannot tell if "
                                 "Windows is hibernated; it assumes that it is",
@@ -1142,6 +1143,7 @@ private:
             if (!named) {
                 continue;
             }
+            res_.model.hiberfil_found = true;
             auto unknown = [&](std::string_view why) {
                 res_.model.hibernated = true;
                 add(Code::volume_hibernated, n,
