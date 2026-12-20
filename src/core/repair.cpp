@@ -671,7 +671,15 @@ private:
         };
         // A first piece that goes on in other records (by a list that can be read). The next piece
         // starts after highest_vcn, so highest_vcn must stay.
-        const bool goes_on = pieces.find(a) != nullptr;
+        const auto* next = pieces.find(a);
+        const bool goes_on = next != nullptr;
+        // The next piece starts at the lowest VCN that the attribute list gives, so the first piece
+        // ends before it. A highest_vcn that is too high would overlap the next piece.
+        if (goes_on && next->first_vcn != ~u64{0} && next->first_vcn > 0 && a.highest_vcn != next->first_vcn - 1) {
+            a.highest_vcn = next->first_vcn - 1;
+            log(std::format("Set the last VCN of attribute {:#x} of file {} to {}, before its next piece.",
+                            static_cast<u32>(a.type), n, a.highest_vcn));
+        }
         if (goes_on) {
             // Runs after highest_vcn overlap the next piece. The reader does not use them, so a cut
             // loses nothing.
