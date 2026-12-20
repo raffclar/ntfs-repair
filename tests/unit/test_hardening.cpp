@@ -4115,3 +4115,68 @@ TEST_CASE("an index whose node points to a block twice is not complete", "[harde
     REQUIRE(again.has_value());
     CHECK_FALSE(walk_index(**vol, again->record, u"$I30").complete);
 }
+
+TEST_CASE("a corrupt record whose name hiberfil.sys crosses the end of a sector counts as hibernated", "[hardening]") {
+    auto dev = volume();
+    u64 number = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"hiberfil.sys";
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        number = made->ref.record();
+        REQUIRE((*w)->flush().has_value());
+    }
+    // The offset of the name in the record, with the fixups applied.
+    auto name_at = [&]() {
+        Bytes raw = record_bytes(*dev, number);
+        REQUIRE(apply_fixups(raw).has_value());
+        const std::u16string n = u"hiberfil.sys";
+        for (std::size_t i = 0; i + 24 <= raw.size(); ++i) {
+            if (std::memcmp(raw.data() + i, n.data(), 24) == 0) {
+                return i;
+            }
+        }
+        FAIL("no name");
+        return std::size_t{0};
+    };
+    const std::size_t p = name_at();
+    // An $ATTRIBUTE_LIST before $FILE_NAME moves the name, so that it crosses byte 510.
+    REQUIRE(p < 490);
+    const std::size_t want = p + (490 - p + 7) / 8 * 8;
+    REQUIRE(want - p >= 0x20);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(number);
+        REQUIRE(rec.has_value());
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = Bytes(want - p - 0x18, std::byte{0});
+        al.instance = rec->next_instance++;
+        rec->attrs.push_back(al);
+        std::ranges::stable_sort(rec->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    const std::size_t q = name_at();
+    REQUIRE(q < 510);
+    REQUIRE(q + 24 > 510);
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto o = (*vol)->record_offset(number);
+        REQUIRE(o.has_value());
+        auto ro = (*vol)->record_offset(sysfile::root);
+        REQUIRE(ro.has_value());
+        // A torn write in the root record, and a broken FILE signature.
+        dev->data()[*ro + 510] ^= std::byte{0xff};
+        dev->data()[*o] ^= std::byte{0xff};
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->model.hibernated);
+}

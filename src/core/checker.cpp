@@ -121,7 +121,7 @@ bool test_bit(ByteSpan bits, u64 i) noexcept {
 }
 
 // True when the bytes hold the name hiberfil.sys in UTF-16LE, in any case.
-bool holds_hiberfil_name(ByteSpan raw) noexcept {
+bool holds_name(ByteSpan raw) noexcept {
     constexpr std::string_view name = "hiberfil.sys";
     for (std::size_t i = 0; i + 2 * name.size() <= raw.size(); ++i) {
         bool same = true;
@@ -134,6 +134,25 @@ bool holds_hiberfil_name(ByteSpan raw) noexcept {
         }
     }
     return false;
+}
+
+// True when the bytes of a record hold the name hiberfil.sys. The last 2 bytes of each sector hold
+// the update sequence number, so put the saved bytes back first, also when the fixups do not match.
+bool holds_hiberfil_name(ByteSpan raw) {
+    if (holds_name(raw)) {
+        return true;
+    }
+    if (raw.size() < 8) {
+        return false;
+    }
+    Bytes fixed(raw.begin(), raw.end());
+    const std::size_t usa = get<u16>(raw, 4);
+    const std::size_t count = get<u16>(raw, 6);
+    for (std::size_t i = 1; i < count && usa + 2 * i + 2 <= raw.size() && i * 512 <= raw.size(); ++i) {
+        fixed[i * 512 - 2] = raw[usa + 2 * i];
+        fixed[i * 512 - 1] = raw[usa + 2 * i + 1];
+    }
+    return holds_name(fixed);
 }
 
 // Sets the bits [first, first + len). Gives the number of these bits that were set before.
