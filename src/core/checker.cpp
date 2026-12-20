@@ -1864,8 +1864,9 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
                 continue;
             }
             if (!visited.insert(vcn).second) {
-                bad(Code::index_structure_invalid,
-                    std::format("index {} of file {} uses block VCN {} more than once", iname, d, vcn));
+                // The pointer to another block is lost, so the entries of that block can be missing.
+                lost(Code::index_structure_invalid,
+                     std::format("index {} of file {} uses block VCN {} more than once", iname, d, vcn));
                 continue;
             }
             if (!test_bit(bitmap, off / bs)) {
@@ -1935,6 +1936,8 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         const u64 blocks = alloc->first.data_size / bs;
         for (u64 b = 0; b < blocks; ++b) {
             if (test_bit(bitmap, b) && !visited.contains(b * (bs / vcn_unit))) {
+                // A block in use that no node points to can hold entries that the walk did not find.
+                w.complete = false;
                 w.findings.push_back(make_finding(Code::index_bitmap_mismatch, d,
                                                   std::format("index {} of file {}: block {} is marked used but no "
                                                               "node points to it",

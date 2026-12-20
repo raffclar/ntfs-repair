@@ -4069,3 +4069,49 @@ TEST_CASE("a $MFT run shorter than one record that points to zeros is a bad run"
     REQUIRE(bad.size() == 1);
     CHECK(bad.front().first == c1 * 512 / rs);
 }
+
+TEST_CASE("an index whose node points to a block twice is not complete", "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    auto rec = (*w)->load(many->record());
+    REQUIRE(rec.has_value());
+    REQUIRE(walk_index((*w)->volume(), *rec, u"$I30").complete);
+    Attribute* ir = nullptr;
+    for (auto& a : rec->attrs) {
+        if (a.type == AttrType::index_root) {
+            ir = &a;
+        }
+    }
+    REQUIRE(ir != nullptr);
+    // The entries of the root node, and the offsets of the VCNs of the entries with a child.
+    Bytes& v = ir->value;
+    std::vector<std::size_t> vcns;
+    std::size_t at = 16 + get<u32>(v, 16);
+    while (at + 16 <= v.size()) {
+        const u16 len = get<u16>(v, at + 8);
+        const u16 flags = get<u16>(v, at + 12);
+        if (len < 16 || at + len > v.size()) {
+            break;
+        }
+        if ((flags & 1U) != 0) {
+            vcns.push_back(at + len - 8);
+        }
+        if ((flags & 2U) != 0) {
+            break;
+        }
+        at += len;
+    }
+    REQUIRE(vcns.size() >= 2);
+    // The first child pointer now points to the block of the second one.
+    std::copy_n(v.begin() + static_cast<std::ptrdiff_t>(vcns[1]), 8, v.begin() + static_cast<std::ptrdiff_t>(vcns[0]));
+    REQUIRE((*w)->store(*rec).has_value());
+    REQUIRE((*w)->flush().has_value());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto again = (*vol)->read_record(many->record());
+    REQUIRE(again.has_value());
+    CHECK_FALSE(walk_index(**vol, again->record, u"$I30").complete);
+}
