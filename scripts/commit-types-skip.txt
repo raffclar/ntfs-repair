@@ -1,3 +1,4 @@
 # Commits on main that have no valid type (a SHA of 12 to 40 characters at the start of each line,
 # then an optional comment).
 # scripts/commit-types.sh skips them. Add a commit only when it is on main and cannot change.
+3918f0c099b3 Update README.md (the README heading for the new name)
