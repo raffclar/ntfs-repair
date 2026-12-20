@@ -202,9 +202,12 @@ next version:
 | `bug!: `, `feat!: ` | A change that is not compatible with the previous release | Increments MAJOR |
 
 CI fails a push or a pull request with a commit (or a pull request title) that has no type. Give
-a revert the type of the change that it makes (for example `bug: Revert "..."`). If a commit with
-no type gets onto main, add its SHA to `scripts/commit-types-skip.txt`, so that it does not block
-the next release.
+a revert the type of the change that it makes (for example `bug: Revert "..."`). The title check
+uses the script of the base branch, so a pull request cannot change it. In a squash merge, the
+merge dialog can still change the commit title after the check passed: keep the type there, because
+only the check on main finds that mistake. If a commit with no type gets onto main, add 12 or more
+characters of its SHA to `scripts/commit-types-skip.txt`, so that it does not block the next
+release.
 `scripts/commit-types.sh next` shows the next version.
 
 ### How to make a release
