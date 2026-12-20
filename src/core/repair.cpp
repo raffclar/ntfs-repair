@@ -58,15 +58,18 @@ std::set<u64> records_sharing_clusters(const std::vector<FileInfo>& files, u64 c
     return out;
 }
 
-// Gives a system file whose clusters file n also uses.
+// Gives a system file that the repair writes in place, and whose clusters file n also uses. Only
+// the clusters that the checker counts are compared: it skips a run that goes past the end of
+// the volume, and the repair makes such a run sparse.
 std::optional<u64> system_file_sharing(const std::vector<FileInfo>& files, u64 n, u64 clusters) {
-    for (u64 k = 0; k < sysfile::first_user && k < files.size(); ++k) {
-        if (k == n || !files[k].usable()) {
+    auto inside = [&](const Extent& e) { return e.lcn < clusters && e.length <= clusters - e.lcn; };
+    for (u64 k : {sysfile::mft, sysfile::mftmirr, sysfile::bitmap, sysfile::boot, sysfile::secure}) {
+        if (k == n || k >= files.size() || !files[k].usable()) {
             continue;
         }
         for (const auto& s : files[k].extents) {
             for (const auto& e : files[n].extents) {
-                if (s.lcn < clusters && e.lcn < clusters && s.lcn < e.lcn + e.length && e.lcn < s.lcn + s.length) {
+                if (inside(s) && inside(e) && s.lcn < e.lcn + e.length && e.lcn < s.lcn + s.length) {
                     return k;
                 }
             }

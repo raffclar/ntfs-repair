@@ -2900,3 +2900,56 @@ TEST_CASE("record 0 and a mirror copy that split the same runs in other places a
     CHECK_FALSE((*vol)->mft_copies_disagree());
     CHECK_FALSE((*vol)->used_mft_mirror());
 }
+
+TEST_CASE("the repair goes on when a file shares clusters only with files that the repair does not write",
+          "[hardening]") {
+    // 0: a run of other.bin goes from the clusters of $Bitmap past the end of the volume.
+    // 1: big.bin uses the clusters of $UpCase, and no cluster is free.
+    // 2: big.bin uses the clusters of other.bin, and no cluster is free.
+    const auto variant = GENERATE(0, 1, 2);
+    CAPTURE(variant);
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto first_lcn = [&](u64 n) {
+            auto rec = (*w)->load(n);
+            REQUIRE(rec.has_value());
+            const auto* d = rec->find(AttrType::data);
+            REQUIRE(d != nullptr);
+            REQUIRE_FALSE(d->runs.empty());
+            return d->runs.front().lcn;
+        };
+        auto other = test::find_path(*dev, "/docs/other.bin");
+        REQUIRE(other.has_value());
+        auto big = test::find_path(*dev, "/docs/big.bin");
+        REQUIRE(big.has_value());
+        const u64 target = variant == 0 ? other->record() : big->record();
+        auto rec = (*w)->load(target);
+        REQUIRE(rec.has_value());
+        auto* data = rec->find(AttrType::data);
+        REQUIRE(data != nullptr);
+        if (variant == 0) {
+            data->runs = {Run{0, first_lcn(sysfile::bitmap), (*w)->volume().cluster_count()}};
+        } else {
+            // Only the first cluster of big.bin moves, so that it does not reach other files.
+            const Run head = data->runs.front();
+            REQUIRE(head.length >= 2);
+            data->runs.erase(data->runs.begin());
+            data->runs.insert(data->runs.begin(),
+                              {Run{0, first_lcn(variant == 1 ? sysfile::upcase : other->record()), 1},
+                               Run{1, head.lcn + 1, head.length - 1}});
+        }
+        REQUIRE((*w)->store(*rec).has_value());
+        if (variant != 0) {
+            for (u64 c = 0; c < (*w)->volume().cluster_count(); ++c) {
+                (*w)->set_cluster_bits(c, 1, true);
+            }
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+}
