@@ -221,5 +221,17 @@ jobs:
           else
             echo "The tag v$VERSION points to $SHA already (an earlier attempt); using it."
           fi
-          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "ntfs-chkdsk v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          # Make a draft, upload the files, then publish the draft. When an earlier attempt failed
+          # after it made the draft, use that draft again. A published release cannot change.
+          draft=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          if [[ -z "$draft" ]]; then
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "ntfs-chkdsk v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          elif [[ "$draft" != true ]]; then
+            echo "::error::the release v$VERSION is published already, and a published release cannot change."
+            exit 1
+          else
+            echo "The draft release v$VERSION exists already (an earlier attempt); using it."
+          fi
+          gh release upload "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false

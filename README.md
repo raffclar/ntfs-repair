@@ -216,8 +216,11 @@ the next release.
 3. The Release workflow checks that the commit is the tip of main and of `release`, that it passed
    CI, and that the commit types give the version in the files. Then it builds, attests, creates
    the tag `vX.Y.Z` and publishes the release. A merge into main before the workflow starts stops
-   it: move `release` to the new tip. If the publish job fails after it created the tag, re-run
-   the failed jobs of that run; it uses the tag that points to the commit.
+   it: move `release` to the new tip. If the publish job fails after it created the tag or the
+   draft release, re-run the failed jobs of that run; it uses the tag that points to the commit and
+   the draft. The run keeps the build files for 7 days. After that, re-run all jobs of the run, so
+   that it builds them again. A release that is published already cannot change, and the job
+   stops with an error.
 
 The release steps always come from main: GitHub takes a `workflow_run` workflow from the default
 branch. The rulesets in `.github/rulesets` let only an admin move `release` (fast-forward only)
