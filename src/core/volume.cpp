@@ -364,7 +364,8 @@ Result<Volume::AttrView> Volume::attribute(const MftRecord& base, AttrType type,
             }
         }
         for (std::size_t i = 1; i < extents.size(); ++i) {
-            if (extents[i].lowest_vcn != extents[i - 1].highest_vcn + 1) {
+            if (extents[i - 1].highest_vcn == std::numeric_limits<u64>::max() ||
+                extents[i].lowest_vcn != extents[i - 1].highest_vcn + 1) {
                 return failf(Errc::corrupt, "{} extents of record {} are not contiguous", attr_type_name(type),
                              base.number);
             }
