@@ -3082,3 +3082,69 @@ TEST_CASE("a cross-linked file whose new runs do not fit in its record is skippe
     CHECK(std::ranges::any_of(
         r->actions, [](const std::string& a) { return a.starts_with("Did not separate the cross-linked clusters"); }));
 }
+
+TEST_CASE("the repair cuts the runs of a first piece after its last VCN and keeps its last VCN", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 total = 0;
+    {
+        // Split $DATA in two extents. The first extent keeps all its runs, but its highest_vcn
+        // ends where the second extent starts, so its runs go past its last VCN.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(big->record());
+        REQUIRE(base.has_value());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        REQUIRE(all.length >= 4);
+        total = all.length;
+        const u64 k = all.length / 2;
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        MftRecord ext;
+        ext.number = er->record();
+        ext.sequence = er->sequence();
+        ext.flags = record_flags::in_use;
+        ext.base = base->ref();
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        tail.instance = ext.next_instance++;
+        ext.attrs.push_back(tail);
+        d->highest_vcn = k - 1;
+        std::vector<AttrListEntry> list;
+        for (const auto& a : base->attrs) {
+            list.push_back({a.type, 0, a.lowest_vcn, base->ref(), a.instance, a.name});
+        }
+        list.push_back({AttrType::data, 0, k, ext.ref(), tail.instance, {}});
+        std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+            return a.type != b.type ? a.type < b.type : a.lowest_vcn < b.lowest_vcn;
+        });
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = serialize_attribute_list(list);
+        al.instance = base->next_instance++;
+        base->attrs.push_back(al);
+        std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(ext).has_value());
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    // The two pieces are still contiguous, so the whole stream can be read.
+    auto view = (*vol)->attribute(rec->record, AttrType::data);
+    INFO((view.has_value() ? std::string() : view.error().message));
+    REQUIRE(view.has_value());
+    CHECK(runlist_clusters(view->runs) == total);
+    CHECK(r->data_loss.sizes_cut == 1);
+}

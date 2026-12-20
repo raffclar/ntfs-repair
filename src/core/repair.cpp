@@ -701,7 +701,26 @@ private:
         if ((vcns == 0 && a.data_size > 0) || vcns > std::numeric_limits<u64>::max() / cs) {
             return false;
         }
-        if (vcns > 0 && a.highest_vcn + 1 != vcns) {
+        if (pieces.has(a)) {
+            // The next piece starts after highest_vcn, so highest_vcn must stay. Runs after it
+            // overlap the next piece (the reader does not use them): cut them.
+            if (vcns > a.highest_vcn + 1) {
+                RunList cut;
+                for (const auto& r : a.runs) {
+                    if (r.vcn > a.highest_vcn) {
+                        break;
+                    }
+                    Run c = r;
+                    const u64 room = a.highest_vcn - r.vcn;
+                    c.length = room < r.length ? room + 1 : r.length;
+                    cut.push_back(c);
+                }
+                a.runs = std::move(cut);
+                ++loss.sizes_cut;
+                log(std::format("Cut the runs of attribute {:#x} of file {} after VCN {}, where its next piece starts.",
+                                static_cast<u32>(a.type), n, a.highest_vcn));
+            }
+        } else if (vcns > 0 && a.highest_vcn + 1 != vcns) {
             a.highest_vcn = vcns - 1;
             log(std::format("Corrected the last VCN of attribute {:#x} of file {}.", static_cast<u32>(a.type), n));
         }
