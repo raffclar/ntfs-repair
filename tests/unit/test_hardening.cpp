@@ -4171,12 +4171,16 @@ void edit_many(MemoryDevice& dev, const ManyIndex& m, const std::function<void(B
     REQUIRE((*w)->flush().has_value());
 }
 
-bool many_complete(MemoryDevice& dev, const ManyIndex& m) {
+IndexWalk many_walk(MemoryDevice& dev, const ManyIndex& m) {
     auto vol = Volume::open(dev);
     REQUIRE(vol.has_value());
     auto rec = (*vol)->read_record(m.number);
     REQUIRE(rec.has_value());
-    return walk_index(**vol, rec->record, u"$I30").complete;
+    return walk_index(**vol, rec->record, u"$I30");
+}
+
+bool many_complete(MemoryDevice& dev, const ManyIndex& m) {
+    return many_walk(dev, m).complete;
 }
 
 // The byte offset on the device of an index block of /many.
@@ -4225,11 +4229,25 @@ TEST_CASE("an index whose node points to a block twice is not complete", "[harde
     CHECK_FALSE(many_complete(*dev, m));
 }
 
-TEST_CASE("an index block in use that no node points to and that holds lost entries makes the index incomplete",
+TEST_CASE("an index block in use that no node points to and that holds lost entries gives them as stale",
           "[hardening]") {
     auto dev = volume();
     const auto m = many_index(*dev);
     end_root_early(*dev, m);
+    const auto walk = many_walk(*dev, m);
+    CHECK(walk.complete);
+    CHECK_FALSE(walk.stale.empty());
+}
+
+TEST_CASE("an index block in use that no node points to and that cannot be read makes the index incomplete",
+          "[hardening]") {
+    auto dev = volume();
+    const auto m = many_index(*dev);
+    end_root_early(*dev, m);
+    // A torn write in each block that the walk does not reach.
+    for (std::size_t i = 1; i < m.vcns.size(); ++i) {
+        dev->data()[many_block_offset(*dev, m, m.vcns[i]) + 510] ^= std::byte{0xff};
+    }
     CHECK_FALSE(many_complete(*dev, m));
 }
 
@@ -4251,7 +4269,57 @@ TEST_CASE("an index block in use that no node points to and that holds only foun
             dev->data()[to + 0x10 + static_cast<u64>(k)] = static_cast<std::byte>((vcn >> (8 * k)) & 0xFFU);
         }
     }
-    CHECK(many_complete(*dev, m));
+    const auto walk = many_walk(*dev, m);
+    CHECK(walk.complete);
+    CHECK(walk.stale.empty());
+}
+
+TEST_CASE("an index block that no node points to and that holds old copies of found entries keeps the index complete",
+          "[hardening]") {
+    auto dev = volume();
+    const auto m = many_index(*dev);
+    end_root_early(*dev, m);
+    // Each block that the walk does not reach holds a copy of the block that it reaches, with other
+    // times in each entry, as Windows changes them after it frees a block.
+    const u64 from = many_block_offset(*dev, m, m.vcns[0]);
+    const u32 bs = 4096;
+    Bytes copy(dev->data().begin() + static_cast<std::ptrdiff_t>(from),
+               dev->data().begin() + static_cast<std::ptrdiff_t>(from + bs));
+    REQUIRE(apply_fixups(copy).has_value());
+    std::vector<std::string> problems;
+    auto node = parse_index_block(copy, m.vcns[0], false, problems);
+    REQUIRE(node.has_value());
+    REQUIRE(problems.empty());
+    // The entries start at 0x18 + the offset in the node header. Change the modification time of
+    // each entry, at offset 0x10 of its key.
+    const u32 first = get<u32>(copy, 0x18);
+    u64 at = 0x18 + first;
+    std::size_t changed = 0;
+    while (at + 0x10 <= bs) {
+        const u16 len = get<u16>(copy, at + 8);
+        const u16 key_len = get<u16>(copy, at + 10);
+        const u32 flags = get<u32>(copy, at + 12);
+        if ((flags & 2U) != 0 || len == 0) {
+            break;
+        }
+        REQUIRE(key_len >= 0x42);
+        copy[at + 0x10 + 0x10] ^= std::byte{0x5a};
+        ++changed;
+        at += len;
+    }
+    REQUIRE(changed > 0);
+    for (std::size_t i = 1; i < m.vcns.size(); ++i) {
+        Bytes block = copy;
+        const u64 vcn = m.vcns[i];
+        for (int k = 0; k < 8; ++k) {
+            block[0x10 + static_cast<u64>(k)] = static_cast<std::byte>((vcn >> (8 * k)) & 0xFFU);
+        }
+        REQUIRE(prepare_fixups(block).has_value());
+        std::ranges::copy(block, dev->data().begin() + static_cast<std::ptrdiff_t>(many_block_offset(*dev, m, vcn)));
+    }
+    const auto walk = many_walk(*dev, m);
+    CHECK(walk.complete);
+    CHECK(walk.stale.empty());
 }
 
 TEST_CASE("a corrupt record whose name hiberfil.sys crosses the end of a sector counts as hibernated", "[hardening]") {

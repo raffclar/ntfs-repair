@@ -156,6 +156,9 @@ struct IndexWalk {
     bool complete = true; // false when entries can be missing (a root or a block that cannot be read)
     IndexRootHeader header;
     std::vector<IndexEntry> entries; // in key order
+    // The entries of blocks in use that no node points to, and that the walk did not find by name
+    // and record. A driver can leave old entries in such a block, so they can be stale.
+    std::vector<IndexEntry> stale;
     u64 blocks = 0;
     std::vector<Finding> findings;
 };

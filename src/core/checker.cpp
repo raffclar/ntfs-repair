@@ -1096,7 +1096,11 @@ private:
             std::set<u64> broken;
             bool backed = false; // a corrupt record with the sequence number of the entry
             const auto walk = walk_index(*vol_, root->record, u"$I30");
-            root_complete = walk.complete;
+            // An old entry in a block that no node points to matters only when it is hiberfil.sys.
+            root_complete = walk.complete && std::ranges::none_of(walk.stale, [&](const IndexEntry& e) {
+                                auto key = FileNameAttr::parse(e.key);
+                                return !key || hiberfil(key->name);
+                            });
             for (const auto& e : walk.entries) {
                 auto key = FileNameAttr::parse(e.key);
                 const u64 t = e.file_ref().record();
@@ -1800,9 +1804,24 @@ private:
 } // namespace
 
 namespace {
-// True when the index block at off can be read and each of its entries is in found.
-bool holds_only(Volume& vol, const Volume::AttrView& alloc, u64 off, u64 vcn, u32 bs, bool view,
-                const std::vector<IndexEntry>& found) {
+// True when two entries are for the same name of the same record. Windows changes the times and
+// sizes in the key of a $I30 entry, so an old copy of an entry can have another key.
+bool same_entry(const IndexEntry& a, const IndexEntry& b) {
+    if (a.file_ref().raw != b.file_ref().raw) {
+        return false;
+    }
+    if (a.key == b.key) {
+        return true;
+    }
+    auto na = FileNameAttr::parse(a.key);
+    auto nb = FileNameAttr::parse(b.key);
+    return na && nb && na->name == nb->name && na->name_space == nb->name_space;
+}
+
+// Reads the index block at off, and adds to stale each of its entries that is not in found. False
+// when the block cannot be read or does not parse.
+bool read_unlinked_block(Volume& vol, const Volume::AttrView& alloc, u64 off, u64 vcn, u32 bs, bool view,
+                         const std::vector<IndexEntry>& found, std::vector<IndexEntry>& stale) {
     auto block = vol.read_runs(alloc.runs, off, bs);
     if (!block || !apply_fixups(*block)) {
         return false;
@@ -1812,11 +1831,12 @@ bool holds_only(Volume& vol, const Volume::AttrView& alloc, u64 off, u64 vcn, u3
     if (!node || !problems.empty()) {
         return false;
     }
-    return std::ranges::all_of(node->entries, [&](const IndexEntry& e) {
-        return e.is_end() || std::ranges::any_of(found, [&](const IndexEntry& f) {
-                   return f.key == e.key && f.file_ref().raw == e.file_ref().raw;
-               });
-    });
+    for (auto& e : node->entries) {
+        if (!e.is_end() && std::ranges::none_of(found, [&](const IndexEntry& f) { return same_entry(f, e); })) {
+            stale.push_back(std::move(e));
+        }
+    }
+    return true;
 }
 } // namespace
 
@@ -1986,9 +2006,10 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         for (u64 b = 0; b < blocks; ++b) {
             if (test_bit(bitmap, b) && !visited.contains(b * (bs / vcn_unit))) {
                 // A block in use that no node points to can hold entries that the walk did not find.
-                // A driver can also leave the bit of a free block set. Read the block: entries are
-                // missing only when it cannot be read or holds an entry that the walk did not find.
-                if (w.complete && !holds_only(vol, *alloc, b * bs, b * (bs / vcn_unit), bs, view, w.entries)) {
+                // A driver can also leave the bit of a free block set, with old entries in the block.
+                // Read the block: when it cannot be read, entries can be missing. Else give its
+                // entries that the walk did not find, and let the caller decide.
+                if (!read_unlinked_block(vol, *alloc, b * bs, b * (bs / vcn_unit), bs, view, w.entries, w.stale)) {
                     w.complete = false;
                 }
                 w.findings.push_back(make_finding(Code::index_bitmap_mismatch, d,
