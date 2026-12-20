@@ -1071,6 +1071,9 @@ private:
                 unknown("it is compressed");
                 continue;
             }
+            if (!data.resident && data.initialized_size < 4) {
+                continue; // the bytes after the initialized size read as zero
+            }
             if (!data.resident && (view->runs.empty() || view->runs.front().sparse())) {
                 unknown("its first cluster is sparse");
                 continue;

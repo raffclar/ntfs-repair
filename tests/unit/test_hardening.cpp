@@ -2437,7 +2437,7 @@ TEST_CASE("a user file that still shares clusters with a system file stops the r
 }
 
 TEST_CASE("a hiberfil.sys record that cannot be read or is corrupt counts as hibernated", "[hardening]") {
-    const auto variant = GENERATE(0, 1);
+    const auto variant = GENERATE(0, 1, 2);
     CAPTURE(variant);
     auto dev = volume();
     u64 off = 0;
@@ -2462,6 +2462,16 @@ TEST_CASE("a hiberfil.sys record that cannot be read or is corrupt counts as hib
         h.block_size = (*w)->volume().boot().index_block_size;
         h.clusters_per_block = 1;
         REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        if (variant == 2) {
+            // The "hibr" bytes are after the initialized size, so they read as zero.
+            auto rec = (*w)->load(made->ref.record());
+            REQUIRE(rec.has_value());
+            auto* data = rec->find(AttrType::data);
+            REQUIRE(data != nullptr);
+            REQUIRE_FALSE(data->resident);
+            data->initialized_size = 0;
+            REQUIRE((*w)->store(*rec).has_value());
+        }
         REQUIRE((*w)->flush().has_value());
         auto o = (*w)->volume().record_offset(made->ref.record());
         REQUIRE(o.has_value());
@@ -2474,5 +2484,5 @@ TEST_CASE("a hiberfil.sys record that cannot be read or is corrupt counts as hib
     BadClusterDevice bad(*dev, variant == 1 ? off : 0, variant == 1 ? off + 1024 : 0);
     auto r = check_volume(bad);
     REQUIRE(r.has_value());
-    CHECK(r->model.hibernated);
+    CHECK(r->model.hibernated == (variant != 2));
 }
