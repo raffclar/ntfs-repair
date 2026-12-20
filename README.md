@@ -102,8 +102,9 @@ Other options:
 - `--not-hibernated` (repair): repair when the check cannot tell if Windows is hibernated,
   because the root index cannot be read in full and a record that cannot be read can be
   `hiberfil.sys`. Use it only when you know that the volume is not the system volume of a Windows
-  that can hibernate. When the check finds `hiberfil.sys` (by its record, or by an entry of the root
-  index), the repair stops also with this option: the volume is a system volume. Start Windows and
+  that can hibernate. When the check finds `hiberfil.sys` (a record with that name, or a corrupt record
+  that a root entry with that name and its sequence number points to), the repair stops also with
+  this option: the volume is a system volume. Start Windows and
   shut it down fully first, or delete `hiberfil.sys` in Windows with `powercfg /h off`.
 - `--force` (repair): write the repair even if the check after the repair finds a problem that the
   volume did not have before, more of a problem, or a worse one, or if that check cannot complete.
