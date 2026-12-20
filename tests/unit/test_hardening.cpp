@@ -2979,6 +2979,10 @@ TEST_CASE("clusters that a step gives back are free again and are not counted as
             CHECK_FALSE((*w)->cluster_bit(static_cast<u64>(r.lcn) + c));
         }
     }
+    // The allocation hint is back too, so the next step gets the same clusters.
+    auto again = (*w)->allocate_clusters(5);
+    REQUIRE(again.has_value());
+    CHECK(*again == *runs);
 }
 
 TEST_CASE("a skipped separation of cross-linked clusters leaves nothing in the overlay", "[hardening]") {
