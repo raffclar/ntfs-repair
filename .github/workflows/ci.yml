@@ -222,10 +222,11 @@ jobs:
           extra=()
           [[ "$OS" == linux ]] && extra=(-DCMAKE_CXX_COMPILER=g++-14)
           exe="$PWD/build/$PRESET/ntfs-chkdsk"
-          [[ "$OS" == windows ]] && exe="$exe.exe"
-          cmake --preset "$PRESET-test" "${extra[@]}" -DNTFSCHK_CLI_UNDER_TEST="$exe"
+          # A Windows path: Git Bash does not convert the path in an environment variable.
+          [[ "$OS" == windows ]] && exe="$(cygpath -m "$exe.exe")"
+          cmake --preset "$PRESET-test" "${extra[@]}"
           cmake --build --preset "$PRESET-test"
-          ctest --preset "$PRESET-test"
+          NTFSCHK_CLI_UNDER_TEST="$exe" ctest --preset "$PRESET-test"
 
   valgrind:
     name: Valgrind memcheck

@@ -1,5 +1,14 @@
 # End-to-end test of the ntfs-chkdsk command line, run by CTest with "cmake -P".
-# Inputs: CHKDSK, FIXTURE, FIXTURES_DIR, WORK_DIR.
+# Inputs: CHKDSK, FIXTURE, FIXTURES_DIR, WORK_DIR. The environment variable
+# NTFSCHK_CLI_UNDER_TEST replaces CHKDSK.
+
+if(DEFINED ENV{NTFSCHK_CLI_UNDER_TEST} AND NOT "$ENV{NTFSCHK_CLI_UNDER_TEST}" STREQUAL "")
+    set(CHKDSK "$ENV{NTFSCHK_CLI_UNDER_TEST}")
+    if(NOT EXISTS "${CHKDSK}")
+        message(FATAL_ERROR "NTFSCHK_CLI_UNDER_TEST names ${CHKDSK}, which does not exist")
+    endif()
+endif()
+message(STATUS "The binary under test: ${CHKDSK}")
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")

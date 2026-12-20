@@ -39,19 +39,13 @@ ntfschk_set_options(ntfschk-tests)
 include(Catch)
 catch_discover_tests(ntfschk-tests DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS PROPERTIES TIMEOUT 900)
 
-# End-to-end tests of the command line tool on fixture images. NTFSCHK_CLI_UNDER_TEST names
-# another binary to test, for example the release binary of the dist preset.
-# Give it with -D at each configure: it is removed from the cache, so a later configure without it
-# tests this build again, not an old binary.
-if(NTFSCHK_CLI_UNDER_TEST)
-    set(cli_under_test "${NTFSCHK_CLI_UNDER_TEST}")
-else()
-    set(cli_under_test "$<TARGET_FILE:ntfs-chkdsk>")
-endif()
-unset(NTFSCHK_CLI_UNDER_TEST CACHE)
+# End-to-end tests of the command line tool on fixture images. To test another binary, for
+# example the release binary of the dist preset, set the environment variable
+# NTFSCHK_CLI_UNDER_TEST when you run ctest. The test reads it when it runs, so a configure
+# (also one that the build starts) cannot change the binary that it tests.
 add_test(NAME cli.end_to_end
     COMMAND ${CMAKE_COMMAND}
-        -DCHKDSK=${cli_under_test}
+        -DCHKDSK=$<TARGET_FILE:ntfs-chkdsk>
         -DFIXTURE=$<TARGET_FILE:ntfs-fixture>
         -DFIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures
         -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-work
