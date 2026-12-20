@@ -287,6 +287,8 @@ constexpr std::array kinds = {
                    "Make a free record an extension of /docs/notes.txt, which has no attribute list."},
     CorruptionKind{"mft-run-sparse", "Make the runs of $MFT record 0 sparse from the record of /many/file-0100.txt on. "
                                      "$MFTMirr keeps the good copy."},
+    CorruptionKind{"mft-run-moved", "Point the runs of $MFT record 0 from the record of /many/file-0100.txt on to free "
+                                    "clusters that hold zeros. $MFTMirr keeps the good copy."},
     CorruptionKind{"ntfs3-damage", "The damage that the Linux ntfs3 driver left on 2026-12-19: stale entries, a lost "
                                    "parent, a missing $FILE_NAME and the dirty flag."},
 };
@@ -468,6 +470,43 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         a.instance = ext.next_instance++;
         ext.attrs.push_back(std::move(a));
         return store(ext);
+    }
+    if (kind == "mft-run-moved") {
+        TRY_ASSIGN(ref, find_path(dev, "/many/file-0100.txt"));
+        const u64 cut = ref.record() * rs / cs;
+        if (cut * cs / rs < sysfile::first_normal) {
+            return fail(Errc::invalid_argument, "the cut would remove system records");
+        }
+        const u64 mirror_at = vol.boot().mftmirr_lcn * cs;
+        TRY_ASSIGN(mirror, dev.read_bytes(mirror_at, rs));
+        TRY_ASSIGN(rec, w->load(sysfile::mft));
+        auto* d = rec.find(AttrType::data);
+        const u64 need = runlist_clusters(d->runs) - cut;
+        // Free clusters that hold only zeros, from the middle of the volume on.
+        u64 to = 0;
+        u64 len = 0;
+        for (u64 c = vol.cluster_count() / 2; c < vol.cluster_count() && len < need; ++c) {
+            TRY_ASSIGN(data, dev.read_bytes(c * cs, cs));
+            const bool zero = std::ranges::all_of(data, [](std::byte b) { return b == std::byte{0}; });
+            len = !w->cluster_bit(c) && zero ? len + 1 : 0;
+            to = c + 1 - len;
+        }
+        if (len < need) {
+            return fail(Errc::invalid_argument, "no free clusters for the moved run");
+        }
+        RunList runs;
+        for (const auto& r : d->runs) {
+            if (r.vcn + r.length <= cut) {
+                runs.push_back(r);
+            } else if (r.vcn < cut) {
+                runs.push_back(Run{r.vcn, r.lcn, cut - r.vcn});
+            }
+        }
+        runs.push_back(Run{cut, static_cast<i64>(to), need});
+        d->runs = std::move(runs);
+        TRY(store(rec));
+        // The store also wrote the damaged record 0 to $MFTMirr. Put the good copy back.
+        return dev.write(mirror_at, mirror);
     }
     if (kind == "mft-run-sparse") {
         TRY_ASSIGN(ref, find_path(dev, "/many/file-0100.txt"));
