@@ -465,13 +465,13 @@ Status Volume::bootstrap_mft() {
     if (!used_mirror_ && rec->record.find(AttrType::attribute_list) == nullptr) {
         auto mirror = load(boot_.mftmirr_lcn);
         const Attribute* mdata = mirror && mirror->record.in_use() ? mirror->record.find(AttrType::data) : nullptr;
-        if (mdata != nullptr && !mdata->resident && !mdata->runs.empty() &&
-            mirror->record.find(AttrType::attribute_list) == nullptr && !same_runs(mdata->runs, data->runs) &&
-            mdata->runs.front().lcn >= 0 && static_cast<u64>(mdata->runs.front().lcn) == boot_.mft_lcn) {
-            // Both copies are checked against the same size and the same bitmap, so that a copy
-            // with a small initialized size cannot hide its wrong runs. A record is in use when
-            // either bitmap says so: a damaged bitmap of one copy can read as zeros.
-            const u64 initialized = std::max(data->initialized_size, mdata->initialized_size);
+        const bool mirror_usable = mdata != nullptr && !mdata->resident && !mdata->runs.empty() &&
+                                   mirror->record.find(AttrType::attribute_list) == nullptr &&
+                                   mdata->runs.front().lcn >= 0 &&
+                                   static_cast<u64>(mdata->runs.front().lcn) == boot_.mft_lcn;
+        if (mirror_usable) {
+            // A record is in use when either bitmap says so: a damaged bitmap of one copy can read
+            // as zeros, also when the $DATA runs of the two copies are the same.
             const Bytes bits_p = read_mft_bitmap(rec->record);
             const Bytes bits_m = read_mft_bitmap(mirror->record);
             either = bits_p.size() >= bits_m.size() ? bits_p : bits_m;
@@ -479,6 +479,11 @@ Status Volume::bootstrap_mft() {
             for (std::size_t i = 0; i < other.size(); ++i) {
                 either[i] |= other[i];
             }
+        }
+        if (mirror_usable && !same_runs(mdata->runs, data->runs)) {
+            // Both copies are checked against the same size and the same bitmap, so that a copy
+            // with a small initialized size cannot hide its wrong runs.
+            const u64 initialized = std::max(data->initialized_size, mdata->initialized_size);
             const Bytes& bits = either;
             const u64 bad_p = bad_mft_clusters(data->runs, initialized, bits);
             const u64 bad_m = bad_mft_clusters(mdata->runs, initialized, bits);

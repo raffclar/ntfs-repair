@@ -4661,3 +4661,50 @@ TEST_CASE("a directory counts a record of zeros that a later pass of the repair 
     REQUIRE(r.has_value());
     CHECK(r->data_loss.entries_of_zero_records == 2);
 }
+
+TEST_CASE("the $MFT bitmap of the mirror copy counts also when only the $BITMAP of record 0 is damaged",
+          "[hardening]") {
+    auto dev = volume();
+    auto x = test::find_path(*dev, "/many/file-0003.txt");
+    REQUIRE(x.has_value());
+    const Run all = mft_run(*dev);
+    const u64 z = free_zero_clusters(*dev, 8);
+    u64 cs = 0;
+    u64 rs = 0;
+    u64 off_x = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+        rs = (*vol)->record_size();
+        off_x = *(*vol)->record_offset(x->record());
+    }
+    {
+        // The $BITMAP of record 0 points to zeros. Its $DATA runs are the same as in the mirror copy.
+        const u64 at = static_cast<u64>(all.lcn) * cs;
+        Bytes raw(dev->data().begin() + static_cast<std::ptrdiff_t>(at),
+                  dev->data().begin() + static_cast<std::ptrdiff_t>(at + rs));
+        REQUIRE(apply_fixups(raw).has_value());
+        auto parsed = parse_record(raw, 0, dev->size() / cs);
+        REQUIRE(parsed.has_value());
+        auto* bm = parsed->record.find(AttrType::bitmap);
+        REQUIRE(bm != nullptr);
+        REQUIRE_FALSE(bm->resident);
+        const u64 len = runlist_clusters(bm->runs);
+        REQUIRE(len <= 8);
+        bm->runs = {Run{0, static_cast<i64>(z), len}};
+        auto out = serialize_record(parsed->record, static_cast<u32>(rs));
+        REQUIRE(out.has_value());
+        std::ranges::copy(*out, dev->data().begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    // The record of the file reads as zeros. The bitmap of the mirror copy marks it in use.
+    std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(off_x), rs, std::byte{0});
+    auto c = check_volume(*dev);
+    REQUIRE(c.has_value());
+    REQUIRE(x->record() < c->model.files.size());
+    CHECK(c->model.files[x->record()].zeros_marked_used);
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.entries_of_zero_records == 1);
+}
