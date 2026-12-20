@@ -289,6 +289,10 @@ constexpr std::array kinds = {
                                      "$MFTMirr keeps the good copy."},
     CorruptionKind{"mft-run-moved", "Point the runs of $MFT record 0 from the record of /many/file-0100.txt on to free "
                                     "clusters that hold zeros. $MFTMirr keeps the good copy."},
+    CorruptionKind{"mft-run-moved-used", "Point the runs of $MFT record 0 from the record of /many/file-0100.txt on to "
+                                         "clusters in use. $MFTMirr keeps the good copy."},
+    CorruptionKind{"mft-run-moved-both", "Point the runs of $MFT record 0 and of its $MFTMirr copy from the record of "
+                                         "/many/file-0100.txt on to free clusters that hold zeros."},
     CorruptionKind{"ntfs3-damage", "The damage that the Linux ntfs3 driver left on 2026-12-19: stale entries, a lost "
                                    "parent, a missing $FILE_NAME and the dirty flag."},
 };
@@ -471,7 +475,10 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         ext.attrs.push_back(std::move(a));
         return store(ext);
     }
-    if (kind == "mft-run-moved") {
+    if (kind == "mft-run-moved" || kind == "mft-run-moved-both" || kind == "mft-run-moved-used") {
+        // mft-run-moved-used: the run points to clusters in use. mft-run-moved-both: $MFTMirr gets the
+        // same damage.
+        const bool to_used = kind == "mft-run-moved-used";
         TRY_ASSIGN(ref, find_path(dev, "/many/file-0100.txt"));
         const u64 cut = ref.record() * rs / cs;
         if (cut * cs / rs < sysfile::first_normal) {
@@ -482,13 +489,16 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         TRY_ASSIGN(rec, w->load(sysfile::mft));
         auto* d = rec.find(AttrType::data);
         const u64 need = runlist_clusters(d->runs) - cut;
-        // Free clusters that hold only zeros, from the middle of the volume on.
+        // Free clusters that hold only zeros (or clusters in use, after the $MFT), from the middle
+        // of the volume on.
         u64 to = 0;
         u64 len = 0;
-        for (u64 c = vol.cluster_count() / 2; c < vol.cluster_count() && len < need; ++c) {
+        const u64 mft_end = static_cast<u64>(d->runs.back().lcn) + d->runs.back().length;
+        for (u64 c = to_used ? mft_end : vol.cluster_count() / 2; c < vol.cluster_count() && len < need; ++c) {
             TRY_ASSIGN(data, dev.read_bytes(c * cs, cs));
             const bool zero = std::ranges::all_of(data, [](std::byte b) { return b == std::byte{0}; });
-            len = !w->cluster_bit(c) && zero ? len + 1 : 0;
+            const bool fits = to_used ? w->cluster_bit(c) && !zero : !w->cluster_bit(c) && zero;
+            len = fits ? len + 1 : 0;
             to = c + 1 - len;
         }
         if (len < need) {
@@ -505,6 +515,9 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         runs.push_back(Run{cut, static_cast<i64>(to), need});
         d->runs = std::move(runs);
         TRY(store(rec));
+        if (kind == "mft-run-moved-both") {
+            return {};
+        }
         // The store also wrote the damaged record 0 to $MFTMirr. Put the good copy back.
         return dev.write(mirror_at, mirror);
     }
@@ -532,6 +545,9 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         }
         d->runs = std::move(runs);
         TRY(store(rec));
+        if (kind == "mft-run-moved-both") {
+            return {};
+        }
         // The store also wrote the damaged record 0 to $MFTMirr. Put the good copy back.
         return dev.write(mirror_at, mirror);
     }

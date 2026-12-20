@@ -472,6 +472,41 @@
     },
     {
       "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--mft-run-moved-used.xor.zst",
+      "description": "Point the runs of $MFT record 0 from the record of /many/file-0100.txt on to clusters in use. $MFTMirr keeps the good copy.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "mft_system_record_bad",
+          "mftmirr_mismatch"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "mft-run-moved-used",
+      "name": "fmt-4k-tree--mft-run-moved-used",
+      "sha256": "ec28fbc859e72cf7ae2043669f4c2191e0489c95e0578e5a23b005e876196085"
+    },
+    {
+      "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--mft-run-moved-both.xor.zst",
+      "description": "Point the runs of $MFT record 0 and of its $MFTMirr copy from the record of /many/file-0100.txt on to free clusters that hold zeros.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": false,
+        "codes": [
+          "mft_system_record_bad"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 3
+      },
+      "kind": "mft-run-moved-both",
+      "name": "fmt-4k-tree--mft-run-moved-both",
+      "sha256": "5c716e97d53ca9499097deda56dfa5ef8b922b2dfd35d578819e7b46dd493f7a"
+    },
+    {
+      "base": "fmt-4k-tree",
       "delta": "cases/fmt-4k-tree--ntfs3-damage.xor.zst",
       "description": "The damage that the Linux ntfs3 driver left on 2026-12-19: stale entries, a lost parent, a missing $FILE_NAME and the dirty flag.",
       "expect": {
@@ -901,6 +936,41 @@
       "kind": "mft-run-moved",
       "name": "mkntfs-4k-tree--mft-run-moved",
       "sha256": "2f2f7786b063320ffdaea6002ad75c13ada19c4b59b2555b8247145ddd3a897e"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--mft-run-moved-used.xor.zst",
+      "description": "Point the runs of $MFT record 0 from the record of /many/file-0100.txt on to clusters in use. $MFTMirr keeps the good copy.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "mft_system_record_bad",
+          "mftmirr_mismatch"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "mft-run-moved-used",
+      "name": "mkntfs-4k-tree--mft-run-moved-used",
+      "sha256": "52711b9a75a5fed33ac883e847792256dc6e7ce5984ef09716e4ff4dec935b8d"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--mft-run-moved-both.xor.zst",
+      "description": "Point the runs of $MFT record 0 and of its $MFTMirr copy from the record of /many/file-0100.txt on to free clusters that hold zeros.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": false,
+        "codes": [
+          "mft_system_record_bad"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 3
+      },
+      "kind": "mft-run-moved-both",
+      "name": "mkntfs-4k-tree--mft-run-moved-both",
+      "sha256": "3ea5e1fc3fac49e7562c2d4195ca6cbd4e0c9875399e682d7a8163202272a6f3"
     },
     {
       "base": "mkntfs-4k-tree",
