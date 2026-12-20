@@ -41,9 +41,17 @@ echo "0123456789abcdef0123" >scripts/commit-types-skip.txt
 run_check && fail "check accepts a SHA that names no commit"
 grep -q "warning" out.txt || fail "no warning for a SHA that names no commit"
 
-# A skip entry skips only its own commit, not a commit whose SHA starts with the same characters.
+# A skip entry for another commit does not skip the bad commit.
 echo "${base:0:12}" >scripts/commit-types-skip.txt
 run_check && fail "an entry for another commit skips the bad commit"
+
+# A tag with a name like a SHA comes first in rev-parse. An entry with that name must not skip the
+# commit of the tag.
+g tag 0123456789ab "$bad"
+echo "0123456789ab" >scripts/commit-types-skip.txt
+run_check && fail "an entry with the name of a tag skips the commit of the tag"
+grep -q "warning" out.txt || fail "no warning for an entry with the name of a tag"
+g tag -d 0123456789ab >/dev/null
 
 echo "${bad:0:12}" >scripts/commit-types-skip.txt
 [[ $(bash scripts/commit-types.sh next) == 0.0.1 ]] || fail "next is not 0.0.1"

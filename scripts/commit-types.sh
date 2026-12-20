@@ -38,8 +38,10 @@ subjects() {
             [[ -z $word || $word == \#* ]] && continue
             word=${word,,}
             # A short SHA can match a later commit too, so use 12 characters or more, and use
-            # the full SHA of the commit that it names.
-            if [[ $word =~ ^[0-9a-f]{12,40}$ ]] && full=$(git rev-parse -q --verify "$word^{commit}"); then
+            # the full SHA of the commit that it names. A tag or a branch with a name like a SHA
+            # comes first in rev-parse, so the full SHA must start with the word.
+            if [[ $word =~ ^[0-9a-f]{12,40}$ ]] && full=$(git rev-parse -q --verify "$word^{commit}") &&
+                [[ $full == "$word"* ]]; then
                 shas+=("$full")
             else
                 echo "::warning::${skip_file##*/}: \"$line\" does not start with 12 to 40 characters of the SHA of a" \
