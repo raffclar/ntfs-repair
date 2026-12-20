@@ -9,6 +9,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <format>
 #include <fstream>
 
 using namespace ntfs;
@@ -104,4 +106,14 @@ TEST_CASE("damaged fixtures are found and repaired as recorded", "[fixtures][slo
         CHECK(rep->clean == e.at("clean_after_repair").get<bool>());
         CHECK(exit_code_for_repair(*rep) == e.at("repair_exit").get<int>());
     }
+}
+
+TEST_CASE("a fixture file can be written into a folder that does not exist yet", "[fixtures]") {
+    const auto dir = std::filesystem::temp_directory_path() /
+                     std::format("ntfschk-write-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto p = dir / "bases" / "x.img.zst";
+    const Bytes data(4, std::byte{1});
+    CHECK(test::write_file(p, data).has_value());
+    CHECK(std::filesystem::file_size(p) == 4);
+    std::filesystem::remove_all(dir);
 }

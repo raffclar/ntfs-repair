@@ -746,6 +746,14 @@ Result<Bytes> read_file(const std::filesystem::path& p) {
 }
 
 Status write_file(const std::filesystem::path& p, ByteSpan data) {
+    // A new fixture directory has no bases/ or cases/ folder yet.
+    if (p.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(p.parent_path(), ec);
+        if (ec) {
+            return failf(Errc::io, "cannot make {}: {}", p.parent_path().string(), ec.message());
+        }
+    }
     std::ofstream out(p, std::ios::binary | std::ios::trunc);
     out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     if (!out) {
