@@ -4583,6 +4583,9 @@ TEST_CASE("record 0 is not rewritten from the copy that lost to the mirror copy"
     auto before = check_volume(*dev);
     REQUIRE(before.has_value());
     REQUIRE(before->model.records_to_rewrite.contains(sysfile::mft));
+    // The check says what to do when the repair does not correct record 0.
+    CHECK(std::ranges::any_of(diagnose(*before),
+                              [](const std::string& s) { return s.find("chkdsk /f") != std::string::npos; }));
     OverlayDevice ov(*dev);
     auto r = repair_volume(ov, {});
     INFO((r.has_value() ? std::string() : r.error().message));
@@ -4590,6 +4593,10 @@ TEST_CASE("record 0 is not rewritten from the copy that lost to the mirror copy"
     auto vol = Volume::open(ov);
     REQUIRE(vol.has_value());
     CHECK((*vol)->mft_runs() == mirror);
+    // The repair did not write record 0, so the line is a note, given once, and not an action.
+    auto skipped = [](const std::string& s) { return s.find("record 0 was not rewritten") != std::string::npos; };
+    CHECK(std::ranges::count_if(r->notes, skipped) == 1);
+    CHECK(std::ranges::none_of(r->actions, skipped));
 }
 
 TEST_CASE("a restore of record 0 from the mirror copy does not write the old $MFT bitmap", "[hardening]") {

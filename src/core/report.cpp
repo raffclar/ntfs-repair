@@ -65,6 +65,15 @@ std::vector<std::string> diagnose(const CheckResult& r) {
             "that cannot be read can own them, so they stay in use. Free space can be lost until those records "
             "are repaired.");
     }
+    const bool record0 = std::ranges::any_of(r.findings, [](const Finding& f) {
+        return f.code == Code::mft_system_record_bad && f.record && *f.record == sysfile::mft;
+    });
+    if (record0) {
+        out.emplace_back(
+            "The two copies of $MFT record 0 (in $MFT and in $MFTMirr) are damaged or do not agree. A repair "
+            "writes record 0 only when one copy is clearly good. If a repair does not correct it, copy the volume, "
+            "then run 'chkdsk /f' in Windows on the volume.");
+    }
     if (r.count(Code::cluster_unreadable) + r.count(Code::record_unreadable) > 0) {
         out.emplace_back(
             "The device has sectors that cannot be read. Copy the data to a new device (for example with ddrescue) "

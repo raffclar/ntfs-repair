@@ -149,7 +149,7 @@ public:
             // When the volume uses the mirror copy of record 0, the record at the start of $MFT is
             // the copy that lost. A rewrite would store that copy and its runs.
             if (n == sysfile::mft && writer_->volume().used_mft_mirror()) {
-                log("$MFT record 0 was not rewritten: the volume uses its $MFTMirr copy.");
+                note("$MFT record 0 was not rewritten: the volume uses its $MFTMirr copy.");
                 continue;
             }
             if (auto s =
@@ -260,6 +260,18 @@ private:
             opts_.on_action(s);
         }
         out_.actions.push_back(std::move(s));
+    }
+
+    // Gives a line that says what the repair did not do. Each pass can give the same line, so give
+    // it once.
+    void note(std::string s) {
+        if (std::ranges::find(out_.notes, s) != out_.notes.end()) {
+            return;
+        }
+        if (opts_.on_action) {
+            opts_.on_action(s);
+        }
+        out_.notes.push_back(std::move(s));
     }
 
     Status fix_boot(const VolumeModel& m) {
