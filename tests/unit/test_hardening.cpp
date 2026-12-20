@@ -2460,13 +2460,14 @@ TEST_CASE("a user file that still shares clusters with a system file stops the r
         }
         REQUIRE((*w)->flush().has_value());
     }
-    const Bytes before = dev->data();
     OverlayDevice ov(*dev);
     auto r = repair_volume(ov, {});
     // A write to $Bitmap would go into the data of big.bin. The repair must stop and write nothing.
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().message.find("system file") != std::string::npos);
-    CHECK(dev->data() == before);
+    auto changed = ov.changes();
+    REQUIRE(changed.has_value());
+    CHECK(changed->empty());
 }
 
 TEST_CASE("a hiberfil.sys record that cannot be read or is corrupt counts as hibernated", "[hardening]") {
@@ -2952,4 +2953,22 @@ TEST_CASE("the repair goes on when a file shares clusters only with files that t
     auto r = repair_volume(ov, {});
     INFO((r.has_value() ? std::string() : r.error().message));
     REQUIRE(r.has_value());
+}
+
+TEST_CASE("clusters that a step gives back are free again and are not counted as a change", "[hardening]") {
+    auto dev = volume();
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    const u64 before = (*w)->changes();
+    const auto mark = (*w)->cluster_mark();
+    auto runs = (*w)->allocate_clusters(5);
+    REQUIRE(runs.has_value());
+    CHECK((*w)->changes() != before);
+    (*w)->release_clusters(mark, *runs);
+    CHECK((*w)->changes() == before);
+    for (const auto& r : *runs) {
+        for (u64 c = 0; c < r.length; ++c) {
+            CHECK_FALSE((*w)->cluster_bit(static_cast<u64>(r.lcn) + c));
+        }
+    }
 }
