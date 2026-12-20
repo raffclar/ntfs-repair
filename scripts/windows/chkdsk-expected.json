@@ -1,0 +1,32 @@
+{
+  "damaged_exit": {
+    "stale-index-entry": 3,
+    "orphan-file": 3,
+    "torn-record": 3,
+    "bitmap-leak": 3,
+    "bitmap-hole": 3,
+    "mft-bitmap-hole": 3,
+    "mirror-mismatch": 3,
+    "boot-backup": 0,
+    "boot-primary": 3,
+    "link-count": 0,
+    "instance-tag": 3,
+    "index-unsorted": 3,
+    "dirty": 0,
+    "bad-security-id": 3,
+    "sii-empty": 3,
+    "parent-gone": 3,
+    "cross-link": 3,
+    "logfile-unclean": 0,
+    "torn-index-block": 3,
+    "missing-file-name": 3,
+    "runlist-out-of-volume": 3,
+    "extension-orphan": 3,
+    "mft-run-sparse": 3,
+    "mft-run-moved": 3,
+    "mft-run-moved-used": 3,
+    "mft-run-moved-both": 3,
+    "mft-run-moved-sparse-samples": 3,
+    "ntfs3-damage": 3
+  }
+}

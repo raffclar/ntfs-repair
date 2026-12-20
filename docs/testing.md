@@ -65,9 +65,14 @@ They are two independent NTFS repair tools in our CI:
 
 - **ntfs-3g** (`scripts/ntfs3g-interop.sh`): `ntfsfix -n`, `ntfsls -R` and `ntfsinfo` must accept
   every base image and every damaged case after our repair.
-- **The Windows chkdsk** (`scripts/windows/chkdsk-oracle.ps1`): each image goes into a VHD, which the
-  script mounts as read-only. Windows chkdsk is run against our repairs to ensure nothing untoward is found.
-  The script also records what Windows chkdsk says about each damaged case for analysis and developer review.
+- **The Windows chkdsk** (`scripts/windows/chkdsk-oracle.ps1`): each image goes into a VHD.
+  - After our repair, read-only `chkdsk` and `chkdsk /f` on a writable copy must find no problem.
+  - On each damaged case, read-only `chkdsk` must give the exit code in
+    `scripts/windows/chkdsk-expected.json`. When you add a kind of damage, add its exit code there.
+    The logs also have `chkdsk /f` on a writable copy of each damaged case.
+  - The script formats two volumes with Windows and fills them (8.3 names on and off, hard links,
+    streams, compressed and sparse files, reparse points). Windows `chkdsk` and `ntfs-repair check`
+    must both find no problem on them.
 
 ## Mount check
 

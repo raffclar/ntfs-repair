@@ -5,12 +5,18 @@ Compares ntfs-repair with Windows chkdsk on the image fixtures.
 
 .DESCRIPTION
 For each fixture, the script wraps the volume in a fixed VHD, mounts it read-only, and runs
-"chkdsk X:" (read-only check). It checks three things:
+"chkdsk X:" (read-only check). It checks these things:
   1. Windows chkdsk finds no problem on every base image with 512-byte sectors. (A fixed VHD has
      512-byte sectors, so Windows does not mount a volume with 4096-byte sectors from it.)
-  2. Windows chkdsk finds a problem on every damaged case (reported, not enforced).
-  3. Windows chkdsk finds no problem on every case after "ntfs-repair repair".
-Item 3 is the important one: it shows that our repairs give volumes that Windows accepts.
+  2. On each damaged case, read-only chkdsk gives the exit code that chkdsk-expected.json records.
+     Read-only chkdsk stops at the first error, so this shows only that Windows finds an error.
+  3. After "ntfs-repair repair", read-only chkdsk and "chkdsk /f" on a writable copy find no
+     problem. "chkdsk /f" on a writable copy of the damaged image is in the logs, for comparison.
+  4. Volumes that Windows formats and fills (Format-Volume, 8.3 names on and off, hard links,
+     alternate data streams, compressed and sparse files, reparse points, object IDs): Windows
+     chkdsk and "ntfs-repair check" must both find no problem.
+Items 3 and 4 are the important ones: they show that our repairs give volumes that Windows
+accepts, and that "check" accepts the volumes that Windows makes.
 
 The script needs administrator rights (Mount-DiskImage). The GitHub Windows runners have them.
 It never touches a real disk: it mounts only the VHD files that it makes in -Work.
@@ -37,33 +43,148 @@ function Find-Tool([string] $Name) {
 $fixture = Find-Tool 'ntfs-fixture.exe'
 $chkdsk = Find-Tool 'ntfs-repair.exe'
 
-function Invoke-WindowsChkdsk([string] $Image, [string] $Name) {
-    $vhd = Join-Path $Work "$Name.vhd"
-    & $fixture to-vhd $Image $vhd
-    if ($LASTEXITCODE -ne 0) { throw "to-vhd failed for $Name" }
-    $disk = Mount-DiskImage -ImagePath $vhd -Access ReadOnly -PassThru | Get-Disk
+# Mounts a VHD and gives the drive letter of its volume.
+function Mount-Vhd([string] $Vhd, [switch] $Writable) {
+    $access = if ($Writable) { 'ReadWrite' } else { 'ReadOnly' }
+    $disk = Mount-DiskImage -ImagePath $Vhd -Access $access -PassThru | Get-Disk
+    if ($Writable) {
+        if ($disk.IsOffline) { $disk | Set-Disk -IsOffline $false | Out-Null }
+        if ($disk.IsReadOnly) { $disk | Set-Disk -IsReadOnly $false | Out-Null }
+    }
+    $volume = $null
+    for ($i = 0; $i -lt 20 -and -not $volume; $i++) {
+        $volume = $disk | Get-Partition | Get-Volume | Where-Object DriveLetter
+        if (-not $volume) { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $volume) {
+        $part = $disk | Get-Partition | Select-Object -First 1
+        $part | Add-PartitionAccessPath -AssignDriveLetter | Out-Null
+        $volume = $part | Get-Volume
+    }
+    return "$($volume.DriveLetter):"
+}
+
+# Runs Windows chkdsk on the volume in a VHD. Without -Fix, the VHD is mounted read-only and
+# chkdsk only reads. With -Fix, the VHD is mounted writable and "chkdsk /f /x" corrects it.
+function Invoke-ChkdskOnVhd([string] $Vhd, [string] $Name, [switch] $Fix) {
+    $letter = Mount-Vhd $Vhd -Writable:$Fix
     try {
-        $volume = $null
-        for ($i = 0; $i -lt 20 -and -not $volume; $i++) {
-            $volume = $disk | Get-Partition | Get-Volume | Where-Object DriveLetter
-            if (-not $volume) { Start-Sleep -Milliseconds 500 }
-        }
-        if (-not $volume) {
-            $part = $disk | Get-Partition | Select-Object -First 1
-            $part | Add-PartitionAccessPath -AssignDriveLetter
-            $volume = $part | Get-Volume
-        }
-        $letter = "$($volume.DriveLetter):"
         $log = Join-Path $Work "$Name.txt"
-        & chkdsk.exe $letter *> $log
+        # "N" answers a question about a check at the next restart, so that chkdsk cannot wait.
+        if ($Fix) { 'N' | & chkdsk.exe $letter /f /x *> $log } else { & chkdsk.exe $letter *> $log }
         return $LASTEXITCODE
     } finally {
-        Dismount-DiskImage -ImagePath $vhd | Out-Null
+        Dismount-DiskImage -ImagePath $Vhd | Out-Null
+    }
+}
+
+function Invoke-WindowsChkdsk([string] $Image, [string] $Name, [switch] $Fix) {
+    $vhd = Join-Path $Work "$Name.vhd"
+    & $fixture to-vhd $Image $vhd | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "to-vhd failed for $Name" }
+    try {
+        return Invoke-ChkdskOnVhd $vhd $Name -Fix:$Fix
+    } finally {
         Remove-Item $vhd -Force
     }
 }
 
+# Puts data on a volume as Windows writes it. A step that this Windows cannot do (for example
+# case-sensitive directories) is written to the log and skipped.
+function Add-WindowsData([string] $Letter, [string] $Log) {
+    $root = "$Letter\"
+    function Step([string] $What, [scriptblock] $Do) {
+        try {
+            $out = & $Do 2>&1 | Out-String
+            "== $What (exit $LASTEXITCODE)`n$out" | Out-File -FilePath $Log -Append -Encoding utf8
+        } catch {
+            "== $What failed: $_" | Out-File -FilePath $Log -Append -Encoding utf8
+        }
+    }
+    # 8.3 names on: Windows gives a long name a Win32 name and a DOS name.
+    Step '8.3 names on' { fsutil 8dot3name set $Letter 0 }
+    $short = New-Item -ItemType Directory -Path (Join-Path $root 'Short Names')
+    foreach ($n in 'readme.txt', 'MixedCase.Txt', 'Long File Name Number One.txt', 'a.b.c.d.txt', 'name;with=signs.txt',
+                   "$([char]0x00DC)nic$([char]0x00F6)de name.txt") {
+        Set-Content -Path (Join-Path $short $n) -Value $n
+    }
+    $many = New-Item -ItemType Directory -Path (Join-Path $root 'many')
+    foreach ($i in 1..400) { Set-Content -Path (Join-Path $many "file with a long name $i.txt") -Value $i }
+    # Free records and holes in the index.
+    foreach ($i in 1..400) { if ($i % 3 -eq 0) { Remove-Item (Join-Path $many "file with a long name $i.txt") } }
+    $strip = New-Item -ItemType Directory -Path (Join-Path $root 'stripped')
+    foreach ($i in 1..20) { Set-Content -Path (Join-Path $strip "stripped long name $i.txt") -Value $i }
+    Step 'strip the 8.3 names' { 'Y' | fsutil 8dot3name strip /f /s $strip.FullName }
+    $deep = $root
+    foreach ($i in 1..12) { $deep = (New-Item -ItemType Directory -Path (Join-Path $deep "level $i")).FullName }
+    Set-Content -Path (Join-Path $deep 'deep.txt') -Value 'deep'
+    # 8.3 names off: Windows gives new names no DOS name.
+    Step '8.3 names off' { fsutil 8dot3name set $Letter 1 }
+    $long = New-Item -ItemType Directory -Path (Join-Path $root 'no short names')
+    foreach ($n in 'Another Long Name.txt', 'x.txt', 'UPPER.TXT', 'two.dots.in.name.txt') {
+        Set-Content -Path (Join-Path $long $n) -Value $n
+    }
+    $first = Join-Path $short 'readme.txt'
+    Step 'hard link' { New-Item -ItemType HardLink -Path (Join-Path $long 'hard link to readme.txt') -Target $first }
+    Step 'alternate data stream' { Set-Content -Path $first -Stream 'extra' -Value 'stream data' }
+    $big = Join-Path $long 'big.bin'
+    $bytes = [byte[]]::new(3MB)
+    [System.Random]::new(1).NextBytes($bytes)
+    [System.IO.File]::WriteAllBytes($big, $bytes)
+    $text = Join-Path $long 'compressed.txt'
+    Set-Content -Path $text -Value ('compressible text ' * 100000)
+    Step 'compressed file' { compact.exe /c /q $text }
+    $sparse = Join-Path $long 'sparse.bin'
+    Step 'sparse file' {
+        fsutil file createnew $sparse 8388608
+        fsutil sparse setflag $sparse
+        fsutil sparse setrange $sparse 0 8388608
+    }
+    Step 'object id' { fsutil objectid create $first }
+    Step 'junction' { New-Item -ItemType Junction -Path (Join-Path $root 'junction') -Target $long.FullName }
+    Step 'symbolic link' { New-Item -ItemType SymbolicLink -Path (Join-Path $root 'symlink.txt') -Target $first }
+    $cs = New-Item -ItemType Directory -Path (Join-Path $root 'case sensitive')
+    Step 'case-sensitive directory' {
+        fsutil file setCaseSensitiveInfo $cs.FullName enable
+        if ($LASTEXITCODE -eq 0) {
+            Set-Content -Path (Join-Path $cs 'name.txt') -Value 'lower'
+            Set-Content -Path (Join-Path $cs 'NAME.txt') -Value 'upper'
+        }
+    }
+}
+
+# Makes a fixed VHD with one partition, formats it with Format-Volume and fills it.
+function New-WindowsVolume([string] $Name, [int] $SizeMiB, [int] $ClusterSize) {
+    $raw = Join-Path $Work "$Name.raw"
+    $vhd = Join-Path $Work "$Name.vhd"
+    $stream = [System.IO.File]::Create($raw)
+    try { $stream.SetLength([int64] $SizeMiB * 1MB) } finally { $stream.Dispose() }
+    # to-vhd gives a disk with an MBR and one partition. The partition holds only zeros (RAW).
+    & $fixture to-vhd $raw $vhd | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "to-vhd failed for $Name" }
+    Remove-Item $raw
+    $disk = Mount-DiskImage -ImagePath $vhd -Access ReadWrite -PassThru | Get-Disk
+    try {
+        if ($disk.IsOffline) { $disk | Set-Disk -IsOffline $false | Out-Null }
+        if ($disk.IsReadOnly) { $disk | Set-Disk -IsReadOnly $false | Out-Null }
+        $part = $disk | Get-Partition | Select-Object -First 1
+        $part | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'ORACLE' -AllocationUnitSize $ClusterSize `
+            -Confirm:$false -Force | Out-Null
+        $part = $disk | Get-Partition | Select-Object -First 1
+        if (-not $part.DriveLetter -or $part.DriveLetter -eq [char]0) {
+            $part | Add-PartitionAccessPath -AssignDriveLetter | Out-Null
+            $part = $disk | Get-Partition | Select-Object -First 1
+        }
+        Add-WindowsData "$($part.DriveLetter):" (Join-Path $Work "$Name.fill.txt") | Out-Null
+    } finally {
+        Dismount-DiskImage -ImagePath $vhd | Out-Null
+    }
+    return $vhd
+}
+
 $manifest = Get-Content (Join-Path $Fixtures 'manifest.json') -Raw | ConvertFrom-Json
+# The exit code of read-only chkdsk on each kind of damage (the part of the case name after "--").
+$expected = Get-Content (Join-Path $PSScriptRoot 'chkdsk-expected.json') -Raw | ConvertFrom-Json -AsHashtable
 $failures = [System.Collections.Generic.List[string]]::new()
 $rows = [System.Collections.Generic.List[string]]::new()
 
@@ -78,7 +199,7 @@ foreach ($base in $manifest.bases) {
     try { [void]$stream.Read($boot, 0, $boot.Length) } finally { $stream.Dispose() }
     $sector = [System.BitConverter]::ToUInt16($boot, 11)
     if ($sector -ne 512) {
-        $rows.Add("| $($base.name) | base | | | skip ($sector-byte sectors: a fixed VHD has 512-byte sectors) |")
+        $rows.Add("| $($base.name) | base | | | | | skip ($sector-byte sectors: a fixed VHD has 512-byte sectors) |")
         Remove-Item $img
         continue
     }
@@ -86,9 +207,24 @@ foreach ($base in $manifest.bases) {
     # A base without expect_clean must check clean, as in tests/unit/test_fixtures.cpp.
     $expectClean = if ($null -eq $base.expect_clean) { $true } else { [bool]$base.expect_clean }
     $ok = ($code -eq 0) -eq $expectClean
-    $rows.Add("| $($base.name) | base | $code | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
+    $rows.Add("| $($base.name) | base: $code | | | | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
     if (-not $ok) { $failures.Add("base $($base.name): chkdsk exit $code") }
     Remove-Item $img
+}
+
+foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096 }, @{ Name = 'windows-1k'; Size = 64; Cluster = 1024 })) {
+    $name = $spec.Name
+    $vhd = New-WindowsVolume $name $spec.Size $spec.Cluster
+    $windows = Invoke-ChkdskOnVhd $vhd $name
+    # The VHD is a raw disk image with a footer, so "check" reads it with --partition 1.
+    & $chkdsk check --no-progress --verbose --partition 1 $vhd *> (Join-Path $Work "$name.check.txt")
+    $ours = $LASTEXITCODE
+    $ok = $windows -eq 0 -and $ours -eq 0
+    $rows.Add("| $name | made by Windows: $windows | | check: $ours | | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
+    if ($windows -ne 0) { $failures.Add("$($name): Windows chkdsk exit $windows on a volume that Windows made") }
+    if ($ours -ne 0) { $failures.Add("$($name): ntfs-repair check exit $ours on a volume that Windows made") }
+    # Keep a volume that fails for the artifact.
+    if ($ok) { Remove-Item $vhd }
 }
 
 foreach ($case in $manifest.cases) {
@@ -96,27 +232,39 @@ foreach ($case in $manifest.cases) {
     & $fixture materialize $Fixtures $case.name $img
     if ($LASTEXITCODE -ne 0) { throw "materialize failed for $($case.name)" }
     $damaged = Invoke-WindowsChkdsk $img "$($case.name).damaged"
+    # The full view of Windows: "chkdsk /f" on a writable copy of the damaged image (the VHD is a
+    # copy). Read-only chkdsk stops at the first error. This result is only for the logs and the
+    # summary.
+    $damagedFix = Invoke-WindowsChkdsk $img "$($case.name).damaged-fix" -Fix
 
     $repairArgs = @('repair', '--yes', '--quiet', '--no-progress', '--allow-data-loss', '--undo-file', "$img.undo")
     if ($case.expect.needs_discard_log) { $repairArgs += '--discard-log' }
     & $chkdsk @repairArgs $img | Out-Null
     $ours = $LASTEXITCODE
     $after = Invoke-WindowsChkdsk $img "$($case.name).repaired"
+    $afterFix = Invoke-WindowsChkdsk $img "$($case.name).repaired-fix" -Fix
     $mustBeClean = [bool]$case.expect.clean_after_repair
+    $kind = ($case.name -split '--', 2)[1]
+    $wantDamaged = $expected.damaged_exit[$kind]
+    $damagedOk = $null -ne $wantDamaged -and $damaged -eq [int]$wantDamaged
     # Our own repair must give the exit code that the manifest records, or a refused repair on a
     # case that Windows does not flag would pass.
     $oursOk = $ours -eq [int]$case.expect.repair_exit
-    $ok = $oursOk -and ((-not $mustBeClean) -or ($after -eq 0))
-    $rows.Add("| $($case.name) | $damaged | $ours | $after | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
+    $cleanOk = (-not $mustBeClean) -or ($after -eq 0 -and $afterFix -eq 0)
+    $ok = $damagedOk -and $oursOk -and $cleanOk
+    $rows.Add("| $($case.name) | $damaged | $damagedFix | $ours | $after | $afterFix | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
+    if (-not $damagedOk) {
+        $failures.Add("case $($case.name): Windows chkdsk exit $damaged on the damaged image, chkdsk-expected.json gives $(if ($null -eq $wantDamaged) { 'nothing' } else { $wantDamaged })")
+    }
     if (-not $oursOk) { $failures.Add("case $($case.name): ntfs-repair repair exit $ours, the manifest expects $($case.expect.repair_exit)") }
-    elseif (-not $ok) { $failures.Add("case $($case.name): Windows chkdsk exit $after after our repair") }
+    elseif (-not $cleanOk) { $failures.Add("case $($case.name): Windows chkdsk exit $after (read-only) and $afterFix (/f) after our repair") }
     Remove-Item $img, "$img.undo" -ErrorAction SilentlyContinue
 }
 
 $summary = @(
     '## Windows chkdsk oracle', '',
-    '| Image | chkdsk on damaged image | ntfs-repair repair | chkdsk after repair | Result |',
-    '| --- | --- | --- | --- | --- |'
+    '| Image | chkdsk on damaged image | chkdsk /f on damaged copy | ntfs-repair repair | chkdsk after repair | chkdsk /f after repair | Result |',
+    '| --- | --- | --- | --- | --- | --- | --- |'
 ) + $rows
 $summary | Out-File -FilePath (Join-Path $Work 'summary.txt') -Encoding utf8
 if ($env:GITHUB_STEP_SUMMARY) { $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
@@ -125,4 +273,4 @@ if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Host "::error::$_" }
     exit 1
 }
-Write-Host 'Windows chkdsk agrees with ntfs-repair on every fixture.'
+Write-Host 'Windows chkdsk agrees with ntfs-repair on every fixture and on the volumes that Windows made.'
