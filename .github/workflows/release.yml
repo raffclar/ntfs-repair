@@ -74,6 +74,11 @@ jobs:
             echo "::error::release moved after $SHA. The run for the new tip makes the release."
             exit 1
           fi
+          # A re-run keeps the GITHUB_SHA of the first run, so also compare with main as it is now.
+          if [[ "$(git rev-parse origin/main)" != "$SHA" ]]; then
+            echo "::error::main moved after $SHA. Move release to the tip of main."
+            exit 1
+          fi
           # The build provenance names the commit of this run (github.sha: the tip of main when the
           # run started). It must be the commit that is built, so release only the tip of main.
           if [[ "$GITHUB_SHA" != "$SHA" ]]; then
