@@ -4817,3 +4817,29 @@ TEST_CASE("a record of zeros after the end of a short $MFT bitmap counts as in u
     REQUIRE(x->record() < c->model.files.size());
     CHECK(c->model.files[x->record()].zeros_marked_used);
 }
+
+TEST_CASE("a first piece is not made sparse when the attribute list gives another start for the next piece",
+          "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    split_data(*dev, big->record(), 0, 0, 2);
+    {
+        // The run of the first piece is outside the volume. A hole needs the sizes of all pieces,
+        // and the list does not agree with the next piece.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(big->record());
+        REQUIRE(base.has_value());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->runs.size() == 1);
+        d->runs.front().lcn = static_cast<i64>((*w)->volume().cluster_count() + 100);
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.ranges_zeroed == 0);
+}

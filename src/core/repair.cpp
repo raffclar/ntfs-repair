@@ -787,6 +787,10 @@ private:
                 for (const FileRef& seg : info->records) {
                     sparse_pieces.push_back({seg, a.type, a.name});
                 }
+            } else if (pieces.has(a)) {
+                // Later pieces exist, but the attribute list does not agree with them. Their sizes
+                // are not known, and they cannot get the sparse flag.
+                return false;
             }
             a.compressed_size = used * cs;
             made_sparse = made_sparse || (a.type == AttrType::data && a.name.empty());
