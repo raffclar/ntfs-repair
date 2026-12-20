@@ -4209,3 +4209,27 @@ TEST_CASE("an index allocation with a run outside the volume does not become spa
         CHECK((ia->flags & attr_flags::sparse) == 0);
     }
 }
+
+TEST_CASE("found.000 is not made when every orphan goes back to its own directory", "[hardening]") {
+    auto dev = volume();
+    {
+        // A torn write in the first block of the root index. The directories below a directory in
+        // the root then cannot be reached, but their parents are valid.
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto root = (*vol)->read_record(sysfile::root);
+        REQUIRE(root.has_value());
+        const auto* ia = root->record.find(AttrType::index_allocation, u"$I30");
+        REQUIRE(ia != nullptr);
+        REQUIRE_FALSE(ia->runs.empty());
+        dev->data()[static_cast<u64>(ia->runs.front().lcn) * (*vol)->cluster_size() + 510] ^= std::byte{0xff};
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE_FALSE(before->model.orphans_to_lost_found.empty());
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(test::find_path(*dev, "/found.000").has_value());
+}

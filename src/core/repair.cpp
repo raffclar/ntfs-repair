@@ -1085,6 +1085,34 @@ private:
     }
 
     Status recover_orphans(const std::set<u64>& orphans) {
+        // An orphan whose names all have a valid parent goes back to that parent. Make found.000
+        // only when an orphan must go there.
+        auto parent_ok = [&](const NameLink& nl) {
+            const u64 p = nl.parent.record();
+            return p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
+                   files_[p].sequence == nl.parent.sequence();
+        };
+        const bool needed = std::ranges::any_of(orphans, [&](u64 n) {
+            if (n >= files_.size() || !files_[n].usable()) {
+                return false;
+            }
+            const auto& names = files_[n].names;
+            return names.empty() || std::ranges::any_of(names, [&](const NameLink& nl) {
+                       return !parent_ok(nl) && nl.name_space != FileNameSpace::dos;
+                   });
+        });
+        if (!needed) {
+            for (u64 n : orphans) {
+                if (n < files_.size() && files_[n].usable()) {
+                    if (auto s = attempt(std::format("recover the orphan file {}", n),
+                                         [&] { return recover_orphan(n, FileRef(), writer_->upcase(), no_names_); });
+                        !s) {
+                        return s;
+                    }
+                }
+            }
+            return {};
+        }
         auto found = lost_and_found();
         if (!found) {
             return std::unexpected(found.error());
@@ -1346,6 +1374,7 @@ private:
     Device& dev_;
     const RepairOptions& opts_;
     RepairResult& out_;
+    std::set<std::u16string> no_names_;        // the names in found.000 when it is not made
     std::set<u64> zeros_counted_;              // the directories whose entries of zero records are counted
     std::map<u64, u64> dropped_entries_;       // the directory, and the entries dropped and counted
     std::vector<std::string>* held_ = nullptr; // the log lines of the step that attempt() runs
