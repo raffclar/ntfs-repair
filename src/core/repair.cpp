@@ -669,9 +669,9 @@ private:
             return !r.sparse() &&
                    (r.lcn < 0 || static_cast<u64>(r.lcn) >= clusters || r.length > clusters - static_cast<u64>(r.lcn));
         };
-        // A first piece that goes on in other records. The next piece starts after highest_vcn, so
-        // highest_vcn must stay.
-        const bool goes_on = pieces.has(a);
+        // A first piece that goes on in other records (by a list that can be read). The next piece
+        // starts after highest_vcn, so highest_vcn must stay.
+        const bool goes_on = pieces.find(a) != nullptr;
         if (goes_on) {
             // Runs after highest_vcn overlap the next piece. The reader does not use them, so a cut
             // loses nothing.
@@ -735,6 +735,8 @@ private:
         if ((vcns == 0 && a.data_size > 0) || vcns > std::numeric_limits<u64>::max() / cs) {
             return false;
         }
+        // When the attribute list cannot be read, the pieces are not known. The reader then uses all
+        // runs of the record, so highest_vcn follows the runs.
         if (!goes_on && vcns > 0 && a.highest_vcn + 1 != vcns) {
             a.highest_vcn = vcns - 1;
             log(std::format("Corrected the last VCN of attribute {:#x} of file {}.", static_cast<u32>(a.type), n));

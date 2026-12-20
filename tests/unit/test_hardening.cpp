@@ -3624,3 +3624,43 @@ TEST_CASE("a first piece whose last VCN is the largest VCN is not cut in each pa
     CHECK(std::ranges::none_of(r->actions, [](const std::string& a) { return a.starts_with("Cut the runs"); }));
     CHECK(r->data_loss.sizes_cut == 0);
 }
+
+TEST_CASE("an attribute list that cannot be read does not make the repair cut the runs of an attribute",
+          "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    u64 total = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(big->record());
+        REQUIRE(base.has_value());
+        auto* d = base->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        total = runlist_clusters(d->runs);
+        REQUIRE(total >= 2);
+        // The last VCN is too low, and an attribute list that does not parse.
+        d->highest_vcn = total / 2 - 1;
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.value = Bytes(16, std::byte{0xff});
+        al.instance = base->next_instance++;
+        base->attrs.push_back(al);
+        std::ranges::stable_sort(base->attrs, [](const Attribute& a, const Attribute& b) { return a.type < b.type; });
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.sizes_cut == 0);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    const auto* d = rec->record.find(AttrType::data);
+    REQUIRE(d != nullptr);
+    CHECK(runlist_clusters(d->runs) == total);
+}
