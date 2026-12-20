@@ -157,8 +157,14 @@ void VolumeWriter::set_mft_bit(u64 n, bool used) {
 
 Result<FileRef> VolumeWriter::allocate_record() {
     const u64 count = vol_->mft_record_count();
+    // A run of $MFT that does not hold $MFT records points to the wrong clusters. A record there
+    // would go over those clusters, which can belong to another file.
+    const auto bad = vol_->bad_mft_record_ranges();
+    auto in_bad_run = [&](u64 n) {
+        return std::ranges::any_of(bad, [&](const auto& r) { return n >= r.first && n < r.second; });
+    };
     for (u64 n = sysfile::first_normal; n < count; ++n) {
-        if (mft_bit(n)) {
+        if (mft_bit(n) || in_bad_run(n)) {
             continue;
         }
         u16 seq = 1;

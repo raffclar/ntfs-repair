@@ -3489,3 +3489,24 @@ TEST_CASE("the option not to assume hibernation works only when the hibernation 
     auto fixed = repair_volume(ov, o);
     CHECK(fixed.has_value() == (variant == 0));
 }
+
+TEST_CASE("a new record is not put in a $MFT run that does not hold $MFT records", "[hardening]") {
+    auto dev = volume();
+    const u64 cut = clusters_before(*dev, "/many/file-0039.txt");
+    const Run all = mft_run(*dev);
+    const u64 to = free_zero_clusters(*dev, all.length - cut);
+    const RunList moved{Run{0, all.lcn, cut}, Run{cut, static_cast<i64>(to), all.length - cut}};
+    set_mft_runs(*dev, moved, moved);
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    const auto bad = (*w)->volume().bad_mft_record_ranges();
+    REQUIRE(bad.size() == 1);
+    // Every record before the bad run is in use.
+    for (u64 n = sysfile::first_normal; n < bad.front().first; ++n) {
+        (*w)->set_mft_bit(n, true);
+    }
+    auto ref = (*w)->allocate_record();
+    if (ref.has_value()) {
+        CHECK((ref->record() < bad.front().first || ref->record() >= bad.front().second));
+    }
+}
