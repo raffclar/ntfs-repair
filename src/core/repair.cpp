@@ -346,11 +346,7 @@ private:
                 }
                 log(std::format("Copied $MFT record {} to $MFTMirr.", i));
             } else if (m_ok) {
-                auto off = vol.record_offset(i);
-                if (!off) {
-                    return fail(Errc::corrupt, "cannot locate $MFT record for the mirror copy");
-                }
-                if (auto s = dev_.write(*off, *mirror); !s) {
+                if (auto s = writer_->write_stream(vol.mft_runs(), i * rs, *mirror); !s) {
                     return s;
                 }
                 log(std::format("Restored $MFT record {} from $MFTMirr.", i));
