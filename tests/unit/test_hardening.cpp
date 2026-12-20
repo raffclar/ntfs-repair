@@ -4071,25 +4071,28 @@ TEST_CASE("a $MFT run shorter than one record that points to zeros is a bad run"
     CHECK(bad.front().first == c1 * 512 / rs);
 }
 
-TEST_CASE("an index whose node points to a block twice is not complete", "[hardening]") {
-    auto dev = volume();
-    auto many = test::find_path(*dev, "/many");
+namespace {
+// The /many directory, with the offsets in its index root value of the VCNs of the entries
+// that have a child, and the VCNs.
+struct ManyIndex {
+    u64 number = 0;
+    std::vector<std::size_t> at;
+    std::vector<u64> vcns;
+    std::vector<std::size_t> entries; // the offsets of the entries with a child
+};
+
+ManyIndex many_index(MemoryDevice& dev) {
+    auto many = test::find_path(dev, "/many");
     REQUIRE(many.has_value());
-    auto w = VolumeWriter::open(*dev);
-    REQUIRE(w.has_value());
-    auto rec = (*w)->load(many->record());
+    auto vol = Volume::open(dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(many->record());
     REQUIRE(rec.has_value());
-    REQUIRE(walk_index((*w)->volume(), *rec, u"$I30").complete);
-    Attribute* ir = nullptr;
-    for (auto& a : rec->attrs) {
-        if (a.type == AttrType::index_root) {
-            ir = &a;
-        }
-    }
+    const auto* ir = rec->record.find(AttrType::index_root, u"$I30");
     REQUIRE(ir != nullptr);
-    // The entries of the root node, and the offsets of the VCNs of the entries with a child.
-    Bytes& v = ir->value;
-    std::vector<std::size_t> vcns;
+    const Bytes& v = ir->value;
+    ManyIndex m;
+    m.number = many->record();
     std::size_t at = 16 + get<u32>(v, 16);
     while (at + 16 <= v.size()) {
         const u16 len = get<u16>(v, at + 8);
@@ -4098,23 +4101,120 @@ TEST_CASE("an index whose node points to a block twice is not complete", "[harde
             break;
         }
         if ((flags & 1U) != 0) {
-            vcns.push_back(at + len - 8);
+            m.at.push_back(at + len - 8);
+            m.vcns.push_back(get<u64>(v, at + len - 8));
+            m.entries.push_back(at);
         }
         if ((flags & 2U) != 0) {
             break;
         }
         at += len;
     }
-    REQUIRE(vcns.size() >= 2);
-    // The first child pointer now points to the block of the second one.
-    std::copy_n(v.begin() + static_cast<std::ptrdiff_t>(vcns[1]), 8, v.begin() + static_cast<std::ptrdiff_t>(vcns[0]));
+    REQUIRE(m.at.size() >= 2);
+    return m;
+}
+
+// Changes the index root value and the index bitmap of /many.
+void edit_many(MemoryDevice& dev, const ManyIndex& m, const std::function<void(Bytes&)>& root,
+               const std::function<void(Bytes&)>& bitmap) {
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    auto rec = (*w)->load(m.number);
+    REQUIRE(rec.has_value());
+    for (auto& a : rec->attrs) {
+        if (a.type == AttrType::index_root && root) {
+            root(a.value);
+        }
+        if (a.type == AttrType::bitmap && bitmap) {
+            REQUIRE(a.resident);
+            bitmap(a.value);
+        }
+    }
     REQUIRE((*w)->store(*rec).has_value());
     REQUIRE((*w)->flush().has_value());
-    auto vol = Volume::open(*dev);
+}
+
+bool many_complete(MemoryDevice& dev, const ManyIndex& m) {
+    auto vol = Volume::open(dev);
     REQUIRE(vol.has_value());
-    auto again = (*vol)->read_record(many->record());
-    REQUIRE(again.has_value());
-    CHECK_FALSE(walk_index(**vol, again->record, u"$I30").complete);
+    auto rec = (*vol)->read_record(m.number);
+    REQUIRE(rec.has_value());
+    return walk_index(**vol, rec->record, u"$I30").complete;
+}
+
+// The byte offset on the device of an index block of /many.
+u64 many_block_offset(MemoryDevice& dev, const ManyIndex& m, u64 vcn) {
+    auto vol = Volume::open(dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(m.number);
+    REQUIRE(rec.has_value());
+    auto view = (*vol)->attribute(rec->record, AttrType::index_allocation, u"$I30");
+    REQUIRE(view.has_value());
+    const u64 cs = (*vol)->cluster_size();
+    REQUIRE((*vol)->boot().index_block_size >= cs);
+    for (const auto& r : view->runs) {
+        if (!r.sparse() && vcn >= r.vcn && vcn < r.vcn + r.length) {
+            return (static_cast<u64>(r.lcn) + vcn - r.vcn) * cs;
+        }
+    }
+    FAIL("no block");
+    return 0;
+}
+
+// Sets the last-entry flag on the first entry with a child of the root of /many. The walk then
+// stops after the child of that entry, and does not reach the other children.
+void end_root_early(MemoryDevice& dev, const ManyIndex& m) {
+    edit_many(dev, m, [&](Bytes& v) { v[m.entries[0] + 12] |= std::byte{2}; }, {});
+}
+} // namespace
+
+TEST_CASE("an index whose node points to a block twice is not complete", "[hardening]") {
+    auto dev = volume();
+    const auto m = many_index(*dev);
+    REQUIRE(many_complete(*dev, m));
+    // The first child pointer now points to the block of the second one. The bitmap bit of the
+    // block that lost its pointer is clear, so only the second use of a block shows the loss.
+    edit_many(
+        *dev, m,
+        [&](Bytes& v) {
+            std::copy_n(v.begin() + static_cast<std::ptrdiff_t>(m.at[1]), 8,
+                        v.begin() + static_cast<std::ptrdiff_t>(m.at[0]));
+        },
+        [&](Bytes& bits) {
+            const u64 b = m.vcns[0];
+            REQUIRE(b / 8 < bits.size());
+            bits[b / 8] &= static_cast<std::byte>(~(1U << (b % 8)));
+        });
+    CHECK_FALSE(many_complete(*dev, m));
+}
+
+TEST_CASE("an index block in use that no node points to and that holds lost entries makes the index incomplete",
+          "[hardening]") {
+    auto dev = volume();
+    const auto m = many_index(*dev);
+    end_root_early(*dev, m);
+    CHECK_FALSE(many_complete(*dev, m));
+}
+
+TEST_CASE("an index block in use that no node points to and that holds only found entries keeps the index complete",
+          "[hardening]") {
+    auto dev = volume();
+    const auto m = many_index(*dev);
+    end_root_early(*dev, m);
+    // Each block that the walk does not reach now holds a copy of the block that it reaches, as a
+    // free block whose bit a driver left set can hold old entries.
+    const u64 from = many_block_offset(*dev, m, m.vcns[0]);
+    const u32 bs = 4096;
+    for (std::size_t i = 1; i < m.vcns.size(); ++i) {
+        const u64 to = many_block_offset(*dev, m, m.vcns[i]);
+        std::copy_n(dev->data().begin() + static_cast<std::ptrdiff_t>(from), bs,
+                    dev->data().begin() + static_cast<std::ptrdiff_t>(to));
+        const u64 vcn = m.vcns[i];
+        for (int k = 0; k < 8; ++k) {
+            dev->data()[to + 0x10 + static_cast<u64>(k)] = static_cast<std::byte>((vcn >> (8 * k)) & 0xFFU);
+        }
+    }
+    CHECK(many_complete(*dev, m));
 }
 
 TEST_CASE("a corrupt record whose name hiberfil.sys crosses the end of a sector counts as hibernated", "[hardening]") {

@@ -1791,6 +1791,27 @@ private:
 
 } // namespace
 
+namespace {
+// True when the index block at off can be read and each of its entries is in found.
+bool holds_only(Volume& vol, const Volume::AttrView& alloc, u64 off, u64 vcn, u32 bs, bool view,
+                const std::vector<IndexEntry>& found) {
+    auto block = vol.read_runs(alloc.runs, off, bs);
+    if (!block || !apply_fixups(*block)) {
+        return false;
+    }
+    std::vector<std::string> problems;
+    auto node = parse_index_block(*block, vcn, view, problems);
+    if (!node || !problems.empty()) {
+        return false;
+    }
+    return std::ranges::all_of(node->entries, [&](const IndexEntry& e) {
+        return e.is_end() || std::ranges::any_of(found, [&](const IndexEntry& f) {
+                   return f.key == e.key && f.file_ref().raw == e.file_ref().raw;
+               });
+    });
+}
+} // namespace
+
 IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name) {
     IndexWalk w;
     const u64 d = rec.number;
@@ -1957,7 +1978,11 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
         for (u64 b = 0; b < blocks; ++b) {
             if (test_bit(bitmap, b) && !visited.contains(b * (bs / vcn_unit))) {
                 // A block in use that no node points to can hold entries that the walk did not find.
-                w.complete = false;
+                // A driver can also leave the bit of a free block set. Read the block: entries are
+                // missing only when it cannot be read or holds an entry that the walk did not find.
+                if (w.complete && !holds_only(vol, *alloc, b * bs, b * (bs / vcn_unit), bs, view, w.entries)) {
+                    w.complete = false;
+                }
                 w.findings.push_back(make_finding(Code::index_bitmap_mismatch, d,
                                                   std::format("index {} of file {}: block {} is marked used but no "
                                                               "node points to it",
