@@ -4233,3 +4233,32 @@ TEST_CASE("found.000 is not made when every orphan goes back to its own director
     CHECK(r->clean);
     CHECK_FALSE(test::find_path(*dev, "/found.000").has_value());
 }
+
+TEST_CASE("a $MFT run shorter than one record that points to the header of another record is a bad run",
+          "[hardening]") {
+    auto dev = volume(512);
+    const Run all = mft_run(*dev);
+    u64 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        REQUIRE((*vol)->cluster_size() == 512);
+        REQUIRE(rs == 1024);
+    }
+    // A run of one cluster that holds the first half of a record points to the first half of the
+    // next record.
+    u64 c1 = clusters_before(*dev, "/many/file-0010.txt");
+    if (c1 % 2 != 0) {
+        ++c1;
+    }
+    REQUIRE(all.length > c1 + 4);
+    const RunList moved{Run{0, all.lcn, c1}, Run{c1, all.lcn + static_cast<i64>(c1 + 2), 1},
+                        Run{c1 + 1, all.lcn + static_cast<i64>(c1 + 1), all.length - c1 - 1}};
+    set_mft_runs(*dev, moved, moved);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    const auto bad = (*vol)->bad_mft_record_ranges();
+    REQUIRE(bad.size() == 1);
+    CHECK(bad.front().first == c1 * 512 / rs);
+}

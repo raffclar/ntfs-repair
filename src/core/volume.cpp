@@ -642,6 +642,10 @@ bool Volume::part_of_record_bad(const Run& r, std::span<const Run> all, u64 init
     if (usa < 0x30 || usa + 2U > 512) {
         return false;
     }
+    // NTFS 3.1 keeps the record number at 0x2C. A header of another record is wrong.
+    if (header_here && get<u32>(*head, 0x2C) != static_cast<u32>(index)) {
+        return true;
+    }
     const u16 usn = get<u16>(*head, usa);
     const u64 run_end = start + r.length * cs;
     for (u64 s = index * rs + 510; s < index * rs + rs; s += 512) {
