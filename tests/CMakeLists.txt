@@ -52,6 +52,16 @@ add_test(NAME cli.end_to_end
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_test.cmake)
 set_tests_properties(cli.end_to_end PROPERTIES TIMEOUT 600 LABELS cli)
 
+# Tests of the shell scripts. They need bash and git.
+find_program(NTFSCHK_BASH bash)
+find_package(Git QUIET)
+if(NTFSCHK_BASH AND GIT_FOUND AND NOT WIN32)
+    add_test(NAME scripts.commit_types
+        COMMAND ${NTFSCHK_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/commit_types_test.sh
+            ${PROJECT_SOURCE_DIR}/scripts/commit-types.sh ${CMAKE_CURRENT_BINARY_DIR}/commit-types-work)
+    set_tests_properties(scripts.commit_types PROPERTIES TIMEOUT 120 LABELS scripts)
+endif()
+
 # Replays the fuzzer inputs in fuzz/regressions with every compiler, sanitizer and valgrind.
 foreach(name IN ITEMS fuzz_record fuzz_index fuzz_runlist fuzz_volume fuzz_parsers)
     add_executable(replay_${name} ${PROJECT_SOURCE_DIR}/fuzz/${name}.cpp ${PROJECT_SOURCE_DIR}/fuzz/replay_main.cpp)

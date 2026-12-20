@@ -9,7 +9,7 @@
 # previous release (a removed option, a changed exit code or report format). The next release then
 # increments MAJOR. "misc!" is not valid: misc never changes the version.
 #
-# scripts/commit-types-skip.txt lists commits (a SHA of 7 to 40 characters at the start of each
+# scripts/commit-types-skip.txt lists commits (a SHA of 12 to 40 characters at the start of each
 # line, then an optional comment; a line that starts with # is a comment) that have no valid type
 # but are on main already. check and bump ignore them, so that one bad subject (for example from a
 # squash merge) cannot block every later release.
@@ -30,24 +30,26 @@ readonly skip_file="$(dirname "$0")/commit-types-skip.txt"
 # The commits as "SHA subject" lines, without the commits in the skip file. A failure of git log
 # stops the script (set -e), so a bad range cannot check zero commits and pass.
 subjects() {
-    local out line word prefixes=()
+    local out line word full shas=()
     out=$(git log --no-merges --format='%H %s' "$@")
     if [[ -f $skip_file ]]; then
         while IFS= read -r line || [[ -n $line ]]; do
             read -r word _ <<<"$line" # this also removes the indentation
             [[ -z $word || $word == \#* ]] && continue
             word=${word,,}
-            if [[ $word =~ ^[0-9a-f]{7,40}$ ]]; then
-                prefixes+=("$word")
+            # A short SHA can match a later commit too, so use 12 characters or more, and use
+            # the full SHA of the commit that it names.
+            if [[ $word =~ ^[0-9a-f]{12,40}$ ]] && full=$(git rev-parse -q --verify "$word^{commit}"); then
+                shas+=("$full")
             else
-                echo "::warning::${skip_file##*/}: \"$line\" does not start with a commit SHA, so it is ignored." >&2
+                echo "::warning::${skip_file##*/}: \"$line\" does not start with 12 to 40 characters of the SHA of a" \
+                    "commit, so it is ignored." >&2
             fi
         done <"$skip_file"
     fi
-    # Compare each SHA in the skip file with the start of the full SHA of each commit.
-    printf '%s\n' "$out" | awk -v list="${prefixes[*]}" '
-        BEGIN { n = split(list, p, " ") }
-        NF { for (i = 1; i <= n; i++) if (index($1, p[i]) == 1) next; print }'
+    printf '%s\n' "$out" | awk -v list="${shas[*]}" '
+        BEGIN { n = split(list, p, " "); for (i = 1; i <= n; i++) skip[p[i]] = 1 }
+        NF && !($1 in skip)'
 }
 
 # Prints a hint for a subject (or a pull request title) that has no valid type.
