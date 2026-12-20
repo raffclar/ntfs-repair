@@ -99,6 +99,11 @@ Other options:
   Only the Windows system volume has `hiberfil.sys`. On a data volume of a Windows that used Fast
   Startup or hibernation, the transactions in the log are the only sign that Windows still uses the
   volume. Do not use this option on such a volume: start Windows and shut it down fully first.
+- `--not-hibernated` (repair): repair when the check cannot tell if Windows is hibernated,
+  because the record of `hiberfil.sys` cannot be read (or can be one of the records that cannot be
+  read). Use it only when you know that the volume is not the system volume of a Windows that can
+  hibernate. When `hiberfil.sys` can be read and starts with `hibr`, the repair stops also with this
+  option: start Windows and shut it down fully first.
 - `--force` (repair): write the repair even if the check after the repair finds a problem that the
   volume did not have before, more of a problem, or a worse one, or if that check cannot complete.
 - `--allow-data-loss` (repair): write a repair that deletes data. Without it, the tool refuses a

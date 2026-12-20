@@ -1441,12 +1441,25 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     if (!out.before.completed) {
         return fail(Errc::unsupported, "the check could not complete, so a repair is not safe");
     }
-    if (out.before.model.hibernated) {
+    const auto& model = out.before.model;
+    if (model.hibernated && (model.hibernation_proven || !opts.assume_not_hibernated)) {
         return fail(
             Errc::unsupported,
-            "Windows is hibernated (or shut down with Fast Startup), and it will write its cached data back over "
-            "a repair. Start Windows and shut it down fully (hold Shift when you click Shut down), or turn off "
-            "Fast Startup, then repair. If hiberfil.sys cannot be read, delete it in Windows with 'powercfg /h off'");
+            std::string("Windows is hibernated (or shut down with Fast Startup), and it will write its cached data "
+                        "back over a repair. Start Windows and shut it down fully (hold Shift when you click Shut "
+                        "down), or turn off Fast Startup, then repair. If hiberfil.sys cannot be read, delete it in "
+                        "Windows with 'powercfg /h off'") +
+                (model.hibernation_proven ? ""
+                                          : ". If you know that this volume is not the system volume of a Windows "
+                                            "that can hibernate, use --not-hibernated"));
+    }
+    if (model.hibernated) {
+        const std::string note = "The check cannot tell if Windows is hibernated; the repair goes on because of "
+                                 "--not-hibernated.";
+        out.actions.push_back(note);
+        if (opts.on_action) {
+            opts.on_action(note);
+        }
     }
     if (out.before.count(Code::logfile_unclean) > 0 && !opts.discard_log) {
         return fail(Errc::unsupported,

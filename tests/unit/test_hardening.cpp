@@ -3435,3 +3435,57 @@ TEST_CASE("a cut $MFT and a root index that cannot be read count as hibernated",
     // hiberfil.sys can be after the cut.
     CHECK(r->model.hibernated);
 }
+
+TEST_CASE("the option not to assume hibernation works only when the hibernation is a guess", "[hardening]") {
+    // 0: the record of hiberfil.sys is corrupt, so the state is a guess.
+    // 1: hiberfil.sys starts with "hibr".
+    const auto variant = GENERATE(0, 1);
+    CAPTURE(variant);
+    auto dev = volume();
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        NewFileSpec s;
+        s.parent = FileRef(sysfile::root, sysfile::root);
+        s.name = u"hiberfil.sys";
+        s.data = Bytes(8192, std::byte{0});
+        std::ranges::copy(std::string_view("hibr"), reinterpret_cast<char*>(s.data.data()));
+        auto made = (*w)->create_file(s);
+        REQUIRE(made.has_value());
+        // The root index lists the file.
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        auto entries = walk_index((*w)->volume(), *root, u"$I30").entries;
+        entries.push_back(make_file_name_entry(made->ref, made->file_name));
+        const Collator coll(Collation::file_name, &(*w)->upcase());
+        std::ranges::sort(entries, [&](const auto& a, const auto& b) { return coll.compare(a.key, b.key) < 0; });
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto o = (*w)->volume().record_offset(made->ref.record());
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    if (variant == 0) {
+        // A torn write: the last bytes of the first sector do not match the update sequence.
+        dev->data()[off + 510] ^= std::byte{0xff};
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    REQUIRE(r->model.hibernated);
+    CHECK(r->model.hibernation_proven == (variant == 1));
+    {
+        OverlayDevice ov(*dev);
+        auto refused = repair_volume(ov, {});
+        REQUIRE_FALSE(refused.has_value());
+        CHECK((refused.error().message.find("--not-hibernated") != std::string::npos) == (variant == 0));
+    }
+    OverlayDevice ov(*dev);
+    RepairOptions o;
+    o.assume_not_hibernated = true;
+    auto fixed = repair_volume(ov, o);
+    CHECK(fixed.has_value() == (variant == 0));
+}

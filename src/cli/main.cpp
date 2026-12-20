@@ -227,6 +227,7 @@ struct RepairCliOptions {
     bool discard_log = false;
     bool force = false;
     bool allow_data_loss = false;
+    bool not_hibernated = false;
     std::string undo_file;
 };
 
@@ -250,6 +251,7 @@ int cmd_repair(const TargetOptions& t, const OutputOptions& out, const CheckOpti
     opts.check = base;
     opts.check.progress = progress.callback();
     opts.discard_log = ro.discard_log;
+    opts.assume_not_hibernated = ro.not_hibernated;
     auto r = repair_volume(overlay, opts);
     progress.done();
     if (!r) {
@@ -512,6 +514,8 @@ int main(int argc, char** argv) {
     r->add_flag("--force", ro.force, "Write the repair even when the volume would be worse after it");
     r->add_flag("--allow-data-loss", ro.allow_data_loss,
                 "Write a repair that deletes file records or attributes, or replaces data with zeros");
+    r->add_flag("--not-hibernated", ro.not_hibernated,
+                "Repair when the check cannot tell if Windows is hibernated, because hiberfil.sys cannot be read");
 
     auto* u = app.add_subcommand("undo", "Restore a volume from an undo file");
     add_target(u);

@@ -1192,6 +1192,7 @@ private:
             }
             if (magic == "hibr") {
                 res_.model.hibernated = true;
+                res_.model.hibernation_proven = true;
                 add(Code::volume_hibernated, n,
                     "Windows is hibernated or used Fast Startup (hiberfil.sys starts with \"hibr\"), so the volume is "
                     "still in use by Windows");

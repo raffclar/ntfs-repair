@@ -10,6 +10,9 @@ namespace ntfs {
 struct RepairOptions {
     CheckOptions check;
     bool discard_log = false; // repair also when $LogFile has transactions that Windows did not apply
+    // Repair also when the check cannot tell if Windows is hibernated (hiberfil.sys cannot be read).
+    // A hiberfil.sys that starts with "hibr" still stops the repair.
+    bool assume_not_hibernated = false;
     unsigned max_passes = 4;
     std::function<void(const std::string&)> on_action;
 };
