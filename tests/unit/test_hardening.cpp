@@ -2361,3 +2361,42 @@ TEST_CASE("the records after the cut of the $MFT runs keep their names and their
     CHECK(ok->findings.empty());
     CHECK(test::find_path(*dev, path).has_value());
 }
+
+TEST_CASE("a skipped step does not give its log lines", "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        // Files in /many that its index does not list. The new index needs more clusters. Two of
+        // them have the same name, so the rebuild keeps only one of the two.
+        for (int i = 0; i < 200; ++i) {
+            NewFileSpec s;
+            s.parent = *many;
+            s.name = i == 199 ? from_utf8(std::format("{:0>120}", 0)) : from_utf8(std::format("{:0>120}", i));
+            REQUIRE((*w)->create_file(s).has_value());
+        }
+        // No free cluster for the new index blocks, so the first pass skips the rebuild.
+        for (u64 c = 0; c < (*w)->volume().cluster_count(); ++c) {
+            (*w)->set_cluster_bits(c, 1, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    std::vector<std::string> given;
+    RepairOptions o;
+    o.on_action = [&](const std::string& a) { given.push_back(a); };
+    auto r = repair_volume(ov, o);
+    REQUIRE(r.has_value());
+    auto count = [](const std::vector<std::string>& v, std::string_view start) {
+        return std::ranges::count_if(v, [&](const std::string& a) { return a.starts_with(start); });
+    };
+    CHECK(count(r->actions, "Did not rebuild index") == 1);
+    // Only a pass that rebuilt the index drops the entry.
+    const auto rebuilt = count(r->actions, "Rebuilt index");
+    CHECK(rebuilt >= 1);
+    CHECK(count(r->actions, "Directory ") == rebuilt);
+    CHECK(count(given, "Directory ") == rebuilt);
+    CHECK(r->data_loss.entries_dropped == 1);
+}

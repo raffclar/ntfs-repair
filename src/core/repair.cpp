@@ -210,7 +210,13 @@ public:
     }
 
 private:
+    // A step that attempt() runs keeps its log lines until it completes. A skipped step did
+    // not change the volume, so its lines are not given.
     void log(std::string s) {
+        if (held_ != nullptr) {
+            held_->push_back(std::move(s));
+            return;
+        }
         if (opts_.on_action) {
             opts_.on_action(s);
         }
@@ -695,11 +701,20 @@ private:
     Status attempt(std::string_view what, F&& step) {
         const u64 changes = writer_->changes();
         const DataLoss loss = out_.data_loss;
+        std::vector<std::string> lines;
+        std::vector<std::string>* outer = std::exchange(held_, &lines);
         auto s = step();
+        held_ = outer;
+        const bool skip = !s && writer_->changes() == changes;
+        if (!skip) {
+            for (auto& l : lines) {
+                log(std::move(l));
+            }
+        }
         if (s) {
             return s;
         }
-        if (writer_->changes() != changes) {
+        if (!skip) {
             return failf(s.error().code, "cannot {}: {}", what, s.error().message);
         }
         out_.data_loss = loss;
@@ -1068,8 +1083,6 @@ private:
             u64 dropped = 0;
             for (auto& e : list) {
                 if (!unique.empty() && coll.compare(unique.back().key, e.key) == 0) {
-                    log(std::format("Directory {:#x} has two entries with the same name; only the first one was kept.",
-                                    d));
                     ++dropped;
                     continue;
                 }
@@ -1093,6 +1106,9 @@ private:
             }
             if (!rebuilt) {
                 continue;
+            }
+            for (u64 i = 0; i < dropped; ++i) {
+                log(std::format("Directory {:#x} has two entries with the same name; only the first one was kept.", d));
             }
             log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
             // Count a drop only after the rebuild is written. A later pass can rebuild the same
@@ -1182,7 +1198,8 @@ private:
     Device& dev_;
     const RepairOptions& opts_;
     RepairResult& out_;
-    std::map<u64, u64> dropped_entries_; // the directory, and the entries dropped and counted
+    std::map<u64, u64> dropped_entries_;       // the directory, and the entries dropped and counted
+    std::vector<std::string>* held_ = nullptr; // the log lines of the step that attempt() runs
     std::unique_ptr<VolumeWriter> writer_;
     std::vector<FileInfo> files_;
     std::set<u64> extra_dirs_;
