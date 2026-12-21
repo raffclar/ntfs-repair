@@ -77,8 +77,9 @@ They are two independent NTFS repair tools in our CI:
     `ntfs-repair check` on the mounted volume (`\\.\X:`) must all find no problem on them.
   - The 4 KiB volume also gets the test tree, made by Windows. The script applies each kind of
     damage to it (`ntfs-fixture corrupt`). Windows `chkdsk` must give the exit code in
-    `chkdsk-expected.json`, `check` must find the damage, and after our repair Windows `chkdsk` must
-    find no problem when the same damage on `fmt-4k-tree` is clean after the repair.
+    `chkdsk-expected.json`, `check` and `repair` must give the exit codes of the same damage on
+    `fmt-4k-tree`, and after our repair Windows `chkdsk` must find no problem when that case is clean
+    after the repair. Two kinds need the layout of our formatter and are skipped.
 
 ## Mount check
 

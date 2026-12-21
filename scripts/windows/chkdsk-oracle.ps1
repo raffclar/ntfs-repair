@@ -18,8 +18,9 @@ For each fixture, the script wraps the volume in a fixed VHD, mounts it read-onl
      an $ATTRIBUTE_LIST, a USN journal, quotas, ACLs, EFS): Windows chkdsk, "ntfs-repair check" on
      the VHD and "ntfs-repair check" on the mounted volume (\\.\X:) must all find no problem.
   5. Each kind of damage on windows-4k (after it gets the tree of populate()): Windows chkdsk gives
-     the exit code in chkdsk-expected.json, "check" finds the damage, and Windows chkdsk finds no
-     problem after our repair when the same damage on fmt-4k-tree is clean after the repair.
+     the exit code in chkdsk-expected.json, "check" and "repair" give the exit codes of the same
+     damage on fmt-4k-tree, and Windows chkdsk finds no problem after our repair when that case is
+     clean after the repair.
 Items 3 and 4 are the important ones: they show that our repairs give volumes that Windows
 accepts, and that "check" accepts the volumes that Windows makes.
 
@@ -268,8 +269,10 @@ foreach ($base in $manifest.bases) {
 }
 
 # Applies each kind of damage to a volume that Windows made. Windows chkdsk must give the exit code
-# of chkdsk-expected.json, and "check" must find the damage. After our repair, Windows chkdsk must
-# find no problem when the same kind of damage on fmt-4k-tree is clean after the repair.
+# of chkdsk-expected.json. "check" and "repair" must give the exit codes of the same kind of damage
+# on fmt-4k-tree in the manifest. After our repair, Windows chkdsk must find no problem when that
+# case is clean after the repair. A kind that needs the layout of our formatter (for example free
+# clusters of zeros) can fail to apply; it is reported as skipped.
 function Test-WindowsDamage([string] $Vhd, [string] $Name) {
     $img = Join-Path $Work "$Name.img"
     & $fixture from-vhd $Vhd $img | Out-Null
@@ -296,12 +299,12 @@ function Test-WindowsDamage([string] $Vhd, [string] $Name) {
         $mustBeClean = $reference -and [bool]$reference.expect.clean_after_repair
         $wantDamaged = $expected.damaged_exit[$kind]
         $damagedOk = $null -ne $wantDamaged -and $damaged -eq [int]$wantDamaged
-        $foundOk = $found -ne 0
+        $foundOk = $reference -and $found -eq [int]$reference.expect.check_exit -and $ours -eq [int]$reference.expect.repair_exit
         $cleanOk = (-not $mustBeClean) -or ($after -eq 0 -and $afterFix -eq 0)
         $ok = $damagedOk -and $foundOk -and $cleanOk
         $rows.Add("| $case | $damaged | check: $found | $ours | $after | $afterFix | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
         if (-not $damagedOk) { $failures.Add("case $($case): Windows chkdsk exit $damaged on the damaged image, chkdsk-expected.json gives $wantDamaged") }
-        if (-not $foundOk) { $failures.Add("case $($case): ntfs-repair check found no damage") }
+        if (-not $foundOk) { $failures.Add("case $($case): ntfs-repair check exit $found and repair exit $ours, fmt-4k-tree--$kind expects $($reference.expect.check_exit) and $($reference.expect.repair_exit)") }
         if (-not $cleanOk) { $failures.Add("case $($case): Windows chkdsk exit $after (read-only) and $afterFix (/f) after our repair (exit $ours)") }
         Remove-Item $dimg, "$dimg.undo" -ErrorAction SilentlyContinue
     }
