@@ -2112,21 +2112,65 @@ FileNameSpace correct_namespace(const FileInfo& f, FileRef parent, FileNameSpace
         return nl.name_space == FileNameSpace::win32 ||
                (nl.name_space == FileNameSpace::win32_and_dos && !is_valid_dos_name(nl.name));
     };
-    // One DOS name pairs with one Win32 name. Give the DOS names of the directory to its Win32
-    // names in the order of the names in the record.
-    const auto dos = static_cast<std::size_t>(std::ranges::count_if(
-        f.names, [&](const NameLink& nl) { return nl.name_space == FileNameSpace::dos && nl.parent.record() == p; }));
-    std::size_t before = 0;
+    // One DOS name pairs with one Win32 name. A DOS name first pairs with a Win32 name that it was
+    // made from: the upcased Win32 name, without spaces and dots, starts with the text of the DOS
+    // name before the "~". The DOS names that are left pair with the Win32 names that are left, in
+    // the order of the names in the record.
+    std::vector<const NameLink*> longs;
+    std::vector<const NameLink*> shorts;
     for (const auto& nl : f.names) {
         if (nl.parent.record() != p) {
             continue;
         }
-        if (nl.name_space == ns && nl.name == name) {
+        if (nl.name_space == FileNameSpace::dos) {
+            shorts.push_back(&nl);
+        } else if (needs_dos(nl)) {
+            longs.push_back(&nl);
+        }
+    }
+    auto made_from = [](const NameLink& dos_name, const NameLink& long_name) {
+        const auto tilde = dos_name.name.find(u'~');
+        if (tilde == std::u16string::npos || tilde == 0) {
+            return false;
+        }
+        std::u16string basis;
+        for (const char16_t c : long_name.name) {
+            if (c == u' ' || c == u'.') {
+                continue;
+            }
+            if (c >= 0x80 || std::u16string_view(u"+,;=[]").find(c) != std::u16string_view::npos) {
+                basis += u'_';
+            } else {
+                basis += (c >= u'a' && c <= u'z') ? static_cast<char16_t>(c - u'a' + u'A') : c;
+            }
+        }
+        return basis.starts_with(std::u16string_view(dos_name.name).substr(0, tilde));
+    };
+    std::vector<bool> paired(longs.size(), false);
+    std::size_t left = 0; // the DOS names that no Win32 name was made from
+    for (const NameLink* d : shorts) {
+        bool found = false;
+        for (std::size_t i = 0; i < longs.size() && !found; ++i) {
+            if (!paired[i] && made_from(*d, *longs[i])) {
+                paired[i] = true;
+                found = true;
+            }
+        }
+        left += found ? 0U : 1U;
+    }
+    for (std::size_t i = 0; i < longs.size() && left > 0; ++i) {
+        if (!paired[i]) {
+            paired[i] = true;
+            --left;
+        }
+    }
+    bool has_dos = false;
+    for (std::size_t i = 0; i < longs.size(); ++i) {
+        if (longs[i]->name_space == ns && longs[i]->name == name) {
+            has_dos = paired[i];
             break;
         }
-        before += needs_dos(nl) ? 1U : 0U;
     }
-    const bool has_dos = before < dos;
     if (ns == FileNameSpace::win32_and_dos && !is_valid_dos_name(name)) {
         return has_dos ? FileNameSpace::win32 : FileNameSpace::posix;
     }

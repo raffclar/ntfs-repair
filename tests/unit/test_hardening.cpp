@@ -5297,6 +5297,25 @@ TEST_CASE("one DOS name pairs with only one Win32 name in a directory", "[harden
     CHECK(correct_namespace(g, dir, FileNameSpace::win32, u"Long name one.txt") == FileNameSpace::posix);
 }
 
+TEST_CASE("a DOS name pairs first with the Win32 name that it was made from", "[hardening]") {
+    FileInfo f;
+    const FileRef dir(5, 5);
+    // A damaged record: an earlier Win32 and DOS name that is not a valid 8.3 name, then the DOS
+    // name, then the long name that the DOS name was made from.
+    f.names.push_back(NameLink{dir, FileNameSpace::win32_and_dos, u"Other file.txt", {}, 0});
+    f.names.push_back(NameLink{dir, FileNameSpace::dos, u"LONGNA~1.TXT", {}, 0});
+    f.names.push_back(NameLink{dir, FileNameSpace::win32, u"Long name one.txt", {}, 0});
+    CHECK(correct_namespace(f, dir, FileNameSpace::win32, u"Long name one.txt") == FileNameSpace::win32);
+    CHECK(correct_namespace(f, dir, FileNameSpace::win32_and_dos, u"Other file.txt") == FileNameSpace::posix);
+    // A DOS name that no name was made from pairs in the order of the record.
+    FileInfo g;
+    g.names.push_back(NameLink{dir, FileNameSpace::win32, u"First long name.txt", {}, 0});
+    g.names.push_back(NameLink{dir, FileNameSpace::win32, u"Second long name.txt", {}, 0});
+    g.names.push_back(NameLink{dir, FileNameSpace::dos, u"XYZ~1.TXT", {}, 0});
+    CHECK(correct_namespace(g, dir, FileNameSpace::win32, u"First long name.txt") == FileNameSpace::win32);
+    CHECK(correct_namespace(g, dir, FileNameSpace::win32, u"Second long name.txt") == FileNameSpace::posix);
+}
+
 TEST_CASE("a DOS name counts in the link count, as Windows counts it", "[hardening]") {
     auto dev = volume();
     auto f = test::find_path(*dev, "/docs/LongFileName.txt");
