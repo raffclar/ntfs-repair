@@ -40,6 +40,8 @@ All notable changes to this project are in this file. The format follows
 - A link count above the number of names on a file with an `$ATTRIBUTE_LIST` is the new cleanup
   finding `link_count_above_names`, not `link_count_mismatch`. Windows keeps such counts on its
   own system volumes, and its `chkdsk` does not correct them. `repair` still lowers the count.
+- `repair` refuses before it writes when the volume uses the `$MFTMirr` copy of record 0, a run of
+  `$MFT` is bad and record 0 has a resident `$MFT` bitmap. Before, it stopped in a pass.
 - A DOS name pairs first with the Win32 name that it was made from, then in the order of the
   record.
 

@@ -1655,6 +1655,19 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
                     "$LogFile holds transactions that Windows did not apply. Mount the volume once in Windows to apply "
                     "them, or use --discard-log to throw them away");
     }
+    // The writer cannot write a resident $MFT bitmap when the volume uses the $MFTMirr copy of record 0
+    // and a run of $MFT is bad (see VolumeWriter::flush). Refuse before the first write, so that the
+    // repair does not stop in the middle of a pass.
+    if (auto vol = Volume::open(dev); vol && (*vol)->used_mft_mirror() && !(*vol)->bad_mft_record_ranges().empty()) {
+        if (auto rec0 = (*vol)->mft_record_in_use(); rec0) {
+            if (auto bm = (*vol)->attribute(rec0->record, AttrType::bitmap); bm && bm->first.resident) {
+                return fail(Errc::unsupported,
+                            "the volume uses the $MFTMirr copy of record 0, a run of $MFT does not hold $MFT records, "
+                            "and record 0 has a resident $MFT bitmap. The repair cannot write that bitmap, so it "
+                            "writes nothing");
+            }
+        }
+    }
     const CheckOptions& copts = opts.check;
     auto recheck = [&]() { return check_volume(dev, copts); };
     Repairer r(dev, opts, out);

@@ -5266,19 +5266,28 @@ TEST_CASE("a resident $MFT bitmap is not written over record 0 when the volume u
     }
     const Bytes record0(dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at),
                         dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at + rs));
-    auto w = VolumeWriter::open(*dev);
-    REQUIRE(w.has_value());
-    REQUIRE((*w)->volume().used_mft_mirror());
-    u64 n = sysfile::first_user;
-    while ((*w)->mft_bit(n)) {
-        ++n;
+    SECTION("the writer refuses the write") {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        REQUIRE((*w)->volume().used_mft_mirror());
+        u64 n = sysfile::first_user;
+        while ((*w)->mft_bit(n)) {
+            ++n;
+        }
+        (*w)->set_mft_bit(n, true);
+        // The runs of the mirror copy are bad too, so record 0 must keep its own runs.
+        CHECK_FALSE((*w)->flush().has_value());
+        const Bytes after(dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at),
+                          dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at + rs));
+        CHECK(after == record0);
     }
-    (*w)->set_mft_bit(n, true);
-    // The runs of the mirror copy are bad too, so record 0 must keep its own runs.
-    CHECK_FALSE((*w)->flush().has_value());
-    const Bytes after(dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at),
-                      dev->data().begin() + static_cast<std::ptrdiff_t>(mft_at + rs));
-    CHECK(after == record0);
+    SECTION("the repair refuses before it writes") {
+        const Bytes before = dev->data();
+        auto r = repair_volume(*dev, {});
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message.find("resident $MFT bitmap") != std::string::npos);
+        CHECK(dev->data() == before);
+    }
 }
 
 TEST_CASE("one DOS name pairs with only one Win32 name in a directory", "[hardening]") {
