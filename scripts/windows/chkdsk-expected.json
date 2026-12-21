@@ -5,9 +5,7 @@
   "windows_skip": [
     "mft-run-moved-sparse-samples"
   ],
-  "fill_may_fail": [
-    "windows-1k: fragments of fragmented.bin"
-  ],
+  "fill_may_fail": [],
   "damaged_exit": {
     "stale-index-entry": 3,
     "orphan-file": 3,

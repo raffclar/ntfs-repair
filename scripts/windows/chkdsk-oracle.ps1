@@ -227,9 +227,13 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
         # The volume is full. This is the aim.
         "== the volume is full: $_" | Out-File -FilePath $Log -Append -Encoding utf8
     }
+    $zone = $drive.AvailableFreeSpace
     Get-ChildItem $holes -Filter 'hole *.bin' | Where-Object { [int]($_.BaseName -replace '\D', '') % 2 -eq 0 } | Remove-Item
     $fragPath = Join-Path $holes 'fragmented.bin'
-    $free += "$n small files, free after them: $($drive.AvailableFreeSpace)"
+    # Windows frees the clusters of a deleted file a short time later. Wait for them. The rest of
+    # the free space is the $MFT zone, and the file must be larger than it, so that it uses the holes.
+    for ($wait = 0; $wait -lt 60 -and $drive.AvailableFreeSpace -lt $zone + 1MB; $wait++) { Start-Sleep -Milliseconds 500 }
+    $free += "$n small files, free after them: $zone"
     $free += "free after the deletion of every second small file: $($drive.AvailableFreeSpace)"
     $free -join "`n" | Out-File -FilePath $Log -Append -Encoding utf8
     $frag = [byte[]]::new([int]($drive.AvailableFreeSpace * 0.8))
@@ -358,7 +362,7 @@ function Test-WindowsDamage([string] $Vhd, [string] $Name) {
 }
 
 foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = $true; Lists = @('many links.txt', 'many streams.txt', 'fragmented.bin') },
-                     @{ Name = 'windows-1k'; Size = 64; Cluster = 1024; Damage = $false; Lists = @('many links.txt', 'many streams.txt') })) {
+                     @{ Name = 'windows-1k'; Size = 64; Cluster = 1024; Damage = $false; Lists = @('many links.txt', 'many streams.txt', 'fragmented.bin') })) {
     $name = $spec.Name
     $vhd = New-WindowsVolume $name $spec.Size $spec.Cluster
     $windows = Invoke-ChkdskOnVhd $vhd $name
