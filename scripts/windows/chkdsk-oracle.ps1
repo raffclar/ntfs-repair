@@ -220,11 +220,6 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
     } finally {
         $stream.Dispose()
     }
-    Step 'fragments of fragmented.bin' {
-        $extents = @(fsutil file queryextents $fragPath | Where-Object { $_ -match '^VCN' }).Count
-        "$extents extents"
-        if ($extents -le 100) { throw "fragmented.bin has only $extents extents; it must have more than 100" }
-    }
     Step 'USN journal' { fsutil usn createjournal m=1048576 a=131072 $Letter }
     Step 'quotas' { fsutil quota track $Letter }
     Step 'ACL' { icacls $first /grant 'Users:(M)' }
@@ -369,6 +364,12 @@ foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = 
         if (-not ($lists | Where-Object { $_.Contains($want) })) {
             $failures.Add("$($name): $want has no `$ATTRIBUTE_LIST")
         }
+    }
+    # The runs of fragmented.bin. fsutil joins data ranges that are next to each other on the disk,
+    # so its count of extents is smaller than the number of runs.
+    $frag = $lists | Where-Object { $_.Contains('fragmented.bin') } | Select-Object -First 1
+    if ($frag -and -not ($frag -match 'runs=(\d+)' -and [int]$Matches[1] -gt 100)) {
+        $failures.Add("$($name): fragmented.bin must have more than 100 runs: $frag")
     }
     $ok = $windows -eq 0 -and $ours -eq 0 -and $live -eq 0
     $rows.Add("| $name | made by Windows: $windows | | check: $ours, on \\.\X: $live | | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
