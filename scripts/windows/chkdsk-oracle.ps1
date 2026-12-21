@@ -202,47 +202,29 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
     $streams = Join-Path $links 'many streams.txt'
     Set-Content -Path $streams -Value 'streams'
     Step 'streams' { foreach ($i in 1..120) { Set-Content -Path $streams -Stream "stream number $i" -Value $i } }
-    # Holes in the free space: a file written after this has many runs, and an $ATTRIBUTE_LIST.
-    # Windows puts a file in a large free area when it can, so first fill the free space with
-    # large files. Then only the holes are free. The large files are deleted at the end.
-    $drive = [System.IO.DriveInfo]::new($Letter)
-    $filler = New-Item -ItemType Directory -Path (Join-Path $root 'filler')
-    $holes = New-Item -ItemType Directory -Path (Join-Path $root 'holes')
-    $mib = [byte[]]::new(1MB)
+    # A file with many runs, and so an $ATTRIBUTE_LIST: two files grow at the same time in steps of
+    # 8 KiB, and each step goes to the disk before the next one. Windows gives each step the next
+    # free clusters, so the runs of the two files interleave.
+    $frags = New-Item -ItemType Directory -Path (Join-Path $root 'fragments')
+    $fragPath = Join-Path $frags 'fragmented.bin'
     $chunk = [byte[]]::new(8192)
-    $n = 0
-    $free = @("free at the start: $($drive.AvailableFreeSpace)")
+    [System.Random]::new(2).NextBytes($chunk)
+    $one = [System.IO.File]::Open($fragPath, 'CreateNew')
+    $two = [System.IO.File]::Open((Join-Path $frags 'interleaved.bin'), 'CreateNew')
     try {
-        while ($drive.AvailableFreeSpace -gt 8MB) {
-            [System.IO.File]::WriteAllBytes((Join-Path $filler "filler $n.bin"), $mib)
-            $n++
+        foreach ($i in 1..400) {
+            $one.Write($chunk, 0, $chunk.Length)
+            $one.Flush($true)
+            $two.Write($chunk, 0, $chunk.Length)
+            $two.Flush($true)
         }
-        $free += "$n large files, free after them: $($drive.AvailableFreeSpace)"
-        $n = 0
-        while ($drive.AvailableFreeSpace -gt 64KB) {
-            [System.IO.File]::WriteAllBytes((Join-Path $holes "hole $n.bin"), $chunk)
-            $n++
-        }
-    } catch {
-        # The volume is full. This is the aim.
-        "== the volume is full: $_" | Out-File -FilePath $Log -Append -Encoding utf8
+    } finally {
+        $one.Dispose()
+        $two.Dispose()
     }
-    $zone = $drive.AvailableFreeSpace
-    Get-ChildItem $holes -Filter 'hole *.bin' | Where-Object { [int]($_.BaseName -replace '\D', '') % 2 -eq 0 } | Remove-Item
-    $fragPath = Join-Path $holes 'fragmented.bin'
-    # Windows frees the clusters of a deleted file a short time later. Wait for them. The rest of
-    # the free space is the $MFT zone, and the file must be larger than it, so that it uses the holes.
-    for ($wait = 0; $wait -lt 60 -and $drive.AvailableFreeSpace -lt $zone + 1MB; $wait++) { Start-Sleep -Milliseconds 500 }
-    $free += "$n small files, free after them: $zone"
-    $free += "free after the deletion of every second small file: $($drive.AvailableFreeSpace)"
-    $free -join "`n" | Out-File -FilePath $Log -Append -Encoding utf8
-    $frag = [byte[]]::new([int]($drive.AvailableFreeSpace * 0.8))
-    [System.Random]::new(2).NextBytes($frag)
-    [System.IO.File]::WriteAllBytes($fragPath, $frag)
-    Remove-Item $filler -Recurse
     Step 'fragments of fragmented.bin' {
         $extents = @(fsutil file queryextents $fragPath | Where-Object { $_ -match '^VCN' }).Count
-        "$extents extents, $($frag.Length) bytes"
+        "$extents extents"
         if ($extents -le 100) { throw "fragmented.bin has only $extents extents; it must have more than 100" }
     }
     Step 'USN journal' { fsutil usn createjournal m=1048576 a=131072 $Letter }
