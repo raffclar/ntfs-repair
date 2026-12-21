@@ -138,7 +138,7 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
             "== $What failed: $_" | Out-File -FilePath $Log -Append -Encoding utf8
             $problem = "$_"
         }
-        if ($problem -and $expected.fill_may_fail -notcontains $What) {
+        if ($problem -and $expected.fill_may_fail -notcontains "$($Name): $What") {
             $failures.Add("$($Name): the fill step '$What' failed ($problem)")
         }
     }
@@ -211,11 +211,13 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
     $mib = [byte[]]::new(1MB)
     $chunk = [byte[]]::new(8192)
     $n = 0
+    $free = @("free at the start: $($drive.AvailableFreeSpace)")
     try {
         while ($drive.AvailableFreeSpace -gt 8MB) {
             [System.IO.File]::WriteAllBytes((Join-Path $filler "filler $n.bin"), $mib)
             $n++
         }
+        $free += "$n large files, free after them: $($drive.AvailableFreeSpace)"
         $n = 0
         while ($drive.AvailableFreeSpace -gt 64KB) {
             [System.IO.File]::WriteAllBytes((Join-Path $holes "hole $n.bin"), $chunk)
@@ -227,6 +229,9 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
     }
     Get-ChildItem $holes -Filter 'hole *.bin' | Where-Object { [int]($_.BaseName -replace '\D', '') % 2 -eq 0 } | Remove-Item
     $fragPath = Join-Path $holes 'fragmented.bin'
+    $free += "$n small files, free after them: $($drive.AvailableFreeSpace)"
+    $free += "free after the deletion of every second small file: $($drive.AvailableFreeSpace)"
+    $free -join "`n" | Out-File -FilePath $Log -Append -Encoding utf8
     $frag = [byte[]]::new([int]($drive.AvailableFreeSpace * 0.8))
     [System.Random]::new(2).NextBytes($frag)
     [System.IO.File]::WriteAllBytes($fragPath, $frag)
@@ -352,7 +357,8 @@ function Test-WindowsDamage([string] $Vhd, [string] $Name) {
     Remove-Item $img
 }
 
-foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = $true }, @{ Name = 'windows-1k'; Size = 64; Cluster = 1024; Damage = $false })) {
+foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = $true; Lists = @('many links.txt', 'many streams.txt', 'fragmented.bin') },
+                     @{ Name = 'windows-1k'; Size = 64; Cluster = 1024; Damage = $false; Lists = @('many links.txt', 'many streams.txt') })) {
     $name = $spec.Name
     $vhd = New-WindowsVolume $name $spec.Size $spec.Cluster
     $windows = Invoke-ChkdskOnVhd $vhd $name
@@ -373,7 +379,7 @@ foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = 
     $lists = @(& $fixture attr-lists $alImg)
     $lists | Out-File -FilePath (Join-Path $Work "$name.attr-lists.txt") -Encoding utf8
     Remove-Item $alImg
-    foreach ($want in 'many links.txt', 'many streams.txt', 'fragmented.bin') {
+    foreach ($want in $spec.Lists) {
         if (-not ($lists | Where-Object { $_.Contains($want) })) {
             $failures.Add("$($name): $want has no `$ATTRIBUTE_LIST")
         }

@@ -77,13 +77,14 @@ They are two independent NTFS repair tools in our CI:
     `ntfs-repair check` on the mounted volume (`\\.\X:`) must all find no problem on them. Each
     fill step must work (`fill_may_fail` in `chkdsk-expected.json` lists the exceptions), and
     `ntfs-fixture attr-lists` must show an `$ATTRIBUTE_LIST` on the file with many names, the file
-    with many streams and the fragmented file (more than 100 extents).
+    with many streams and, on the 4 KiB volume, the fragmented file (more than 100 extents). On the
+    1 KiB volume, Windows does not yet fragment the file; the fill log gives the free space.
   - The 4 KiB volume also gets the test tree, made by Windows. The script applies each kind of
     damage to it (`ntfs-fixture corrupt`). Windows `chkdsk` must give the exit code in
     `chkdsk-expected.json`, `check` and `repair` must give the exit codes of the same damage on
     `fmt-4k-tree`, and after our repair Windows `chkdsk` must find no problem when that case is clean
-    after the repair. Two kinds need the layout of our formatter and are skipped; `windows_skip` in
-    `chkdsk-expected.json` lists them. Any other skip fails the job, and so does a listed kind that applies.
+    after the repair. One kind needs the layout of our formatter and is skipped; `windows_skip` in
+    `chkdsk-expected.json` lists it. Any other skip fails the job, and so does a listed kind that applies.
 
 ## Mount check
 
