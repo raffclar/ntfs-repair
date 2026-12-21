@@ -5336,3 +5336,41 @@ TEST_CASE("a DOS name counts in the link count, as Windows counts it", "[hardeni
     CHECK(after->record.link_count == 2);
 }
 
+TEST_CASE("a link count above the names on a record with an $ATTRIBUTE_LIST is cleanup, as on Windows", "[hardening]") {
+    auto dev = volume();
+    move_to_extension(*dev, "/docs/LongFileName.txt", AttrType::data);
+    auto f = test::find_path(*dev, "/docs/LongFileName.txt");
+    REQUIRE(f.has_value());
+    auto set_links = [&](u16 links) {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(f->record());
+        REQUIRE(rec.has_value());
+        rec->link_count = links;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    };
+    // Windows keeps counts like this on real volumes. A check must not call the volume damaged.
+    set_links(66);
+    auto high = check_volume(*dev);
+    REQUIRE(high.has_value());
+    CHECK(high->count(Code::link_count_mismatch) == 0);
+    CHECK(high->count(Code::link_count_above_names) == 1);
+    CHECK(exit_code_for_check(*high) == exit_code::cleanup);
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(f->record());
+        REQUIRE(rec.has_value());
+        CHECK(rec->record.link_count == 2);
+    }
+    // A count below the names is still a minor finding.
+    set_links(1);
+    auto low = check_volume(*dev);
+    REQUIRE(low.has_value());
+    CHECK(low->count(Code::link_count_mismatch) == 1);
+    CHECK(low->count(Code::link_count_above_names) == 0);
+}

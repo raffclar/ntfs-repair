@@ -870,7 +870,14 @@ private:
                     std::format("directory {} has {} names; a directory can have only one name (and its DOS name)", n,
                                 links));
             }
-            if (!f.names.empty() && f.link_count != expected) {
+            // On records with an $ATTRIBUTE_LIST, Windows often keeps a link count that is more than the
+            // number of names, and its chkdsk does not correct it. This is cleanup, not damage: a check of a
+            // good Windows volume must find it clean. A repair still lowers the count.
+            if (!f.names.empty() && f.has_attr_list && f.link_count > expected) {
+                add(Code::link_count_above_names, n,
+                    std::format("file {} has link count {} but {} names", n, f.link_count, expected), true, expected);
+                res_.model.records_to_rewrite.insert(n);
+            } else if (!f.names.empty() && f.link_count != expected) {
                 add(Code::link_count_mismatch, n,
                     std::format("file {} has link count {} but {} names", n, f.link_count, expected), true, expected);
                 res_.model.records_to_rewrite.insert(n);

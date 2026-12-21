@@ -90,6 +90,7 @@ enum class Stage : u8 {
     X(volume_hibernated, info, names)                                                                                  \
     X(file_name_dos_invalid, minor, names)                                                                             \
     X(file_name_dos_missing, minor, names)                                                                             \
+    X(link_count_above_names, cleanup, names)                                                                          \
     X(security_stream_invalid, error, security)                                                                        \
     X(security_descriptor_invalid, error, security)                                                                    \
     X(security_hash_mismatch, minor, security)                                                                         \

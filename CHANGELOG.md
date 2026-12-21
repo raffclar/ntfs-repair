@@ -37,6 +37,9 @@ All notable changes to this project are in this file. The format follows
   or a record of zeros that a name points to) and is free after the repair is in
   `records_lost`. These replace `records_freed`, `entries_dropped` and `entries_of_zero_records`
   in the JSON report.
+- A link count above the number of names on a file with an `$ATTRIBUTE_LIST` is the new cleanup
+  finding `link_count_above_names`, not `link_count_mismatch`. Windows keeps such counts on its
+  own system volumes, and its `chkdsk` does not correct them. `repair` still lowers the count.
 - The JSON report gives `arg0` and `arg1` for each finding (for example the cross-linked cluster
   and its first owner), so that a script does not have to read the message.
 
