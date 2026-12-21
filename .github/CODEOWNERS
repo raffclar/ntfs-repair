@@ -1,4 +1,6 @@
-# Every change needs a review from a code owner (the ruleset turns this on).
+# GitHub asks a code owner to review each pull request. The ruleset does not require the review: the
+# only maintainer cannot approve their own pull request. When there is a second maintainer, turn on
+# the review rules in .github/rulesets/main.json.
 # Replace @raffclar with the owner of the repository if it is different.
 *         @raffclar
 /.github/ @raffclar
