@@ -84,6 +84,8 @@ They are two independent NTFS repair tools in our CI:
     `fmt-4k-tree`, and after our repair Windows `chkdsk` must find no problem when that case is clean
     after the repair. One kind needs the layout of our formatter and is skipped; `windows_skip` in
     `chkdsk-expected.json` lists it. Any other skip fails the job, and so does a listed kind that applies.
+    A kind in `windows_may_skip` depends on where Windows put the records: it can apply or not, and
+    when it applies, it must pass.
 
 ## Mount check
 

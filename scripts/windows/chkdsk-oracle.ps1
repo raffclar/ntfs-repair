@@ -212,7 +212,7 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
     $one = [System.IO.File]::Open($fragPath, 'CreateNew')
     $two = [System.IO.File]::Open((Join-Path $frags 'interleaved.bin'), 'CreateNew')
     try {
-        foreach ($i in 1..400) {
+        foreach ($i in 1..1600) {
             $one.Write($chunk, 0, $chunk.Length)
             $one.Flush($true)
             $two.Write($chunk, 0, $chunk.Length)
@@ -299,7 +299,9 @@ foreach ($base in $manifest.bases) {
 # on fmt-4k-tree in the manifest. After our repair, Windows chkdsk must find no problem when that
 # case is clean after the repair. A kind that needs the layout of our formatter (for example free
 # clusters of zeros) cannot be applied. chkdsk-expected.json lists these kinds in windows_skip. Any
-# other kind that cannot be applied is a failure, and so is a listed kind that applies.
+# other kind that cannot be applied is a failure, and so is a listed kind that applies. A kind in
+# windows_may_skip depends on where Windows put the records: it can apply or not, and when it
+# applies, it must pass.
 function Test-WindowsDamage([string] $Vhd, [string] $Name) {
     $img = Join-Path $Work "$Name.img"
     & $fixture from-vhd $Vhd $img | Out-Null
@@ -311,13 +313,13 @@ function Test-WindowsDamage([string] $Vhd, [string] $Name) {
         $dimg = Join-Path $Work "$case.img"
         & $fixture corrupt $img $dimg $kind *> (Join-Path $Work "$case.corrupt.txt")
         $applied = $LASTEXITCODE -eq 0
-        $maySkip = $expected.windows_skip -contains $kind
+        $maySkip = $expected.windows_skip -contains $kind -or $expected.windows_may_skip -contains $kind
         if (-not $applied) {
             $rows.Add("| $case | | | | | | $(if ($maySkip) { 'skip (ntfs-fixture corrupt cannot apply it)' } else { 'FAIL' }) |")
             if (-not $maySkip) { $failures.Add("case $($case): ntfs-fixture corrupt cannot apply this kind, and windows_skip does not list it") }
             continue
         }
-        if ($maySkip) { $failures.Add("case $($case): this kind now applies; remove it from windows_skip in chkdsk-expected.json") }
+        if ($expected.windows_skip -contains $kind) { $failures.Add("case $($case): this kind now applies; remove it from windows_skip in chkdsk-expected.json") }
         $damaged = Invoke-WindowsChkdsk $dimg "$case.damaged"
         & $chkdsk check --no-progress --verbose $dimg *> (Join-Path $Work "$case.check.txt")
         $found = $LASTEXITCODE

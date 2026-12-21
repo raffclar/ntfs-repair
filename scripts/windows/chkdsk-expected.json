@@ -5,6 +5,9 @@
   "windows_skip": [
     "mft-run-moved-sparse-samples"
   ],
+  "windows_may_skip": [
+    "mft-run-moved-used"
+  ],
   "fill_may_fail": [],
   "damaged_exit": {
     "stale-index-entry": 3,
