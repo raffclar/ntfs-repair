@@ -4,12 +4,14 @@
 #include "expectations.hpp"
 #include "support.hpp"
 
+#include "ntfs/attrs.hpp"
 #include "ntfs/fixup.hpp"
 
 #include <CLI/CLI.hpp>
 #include <nlohmann/json.hpp>
 
 #include <fstream>
+#include <map>
 #include <print>
 
 namespace {
@@ -252,6 +254,55 @@ int write_seeds(const fs::path& out) {
     return 0;
 }
 
+// Prints one line for each file that has an $ATTRIBUTE_LIST: the record number, the number of
+// runs of its unnamed $DATA, and its names. The names come from the base record and from its
+// extension records. The chkdsk oracle uses this to prove that a volume has such files.
+int print_attribute_lists(const std::string& in) {
+    auto img = unpack(in);
+    if (!img) {
+        return die(img.error());
+    }
+    MemoryDevice dev(std::move(*img));
+    auto vol = Volume::open(dev);
+    if (!vol) {
+        return die(vol.error());
+    }
+    struct Seen {
+        bool list = false;
+        std::size_t runs = 0;
+        std::vector<std::string> names;
+    };
+    std::map<u64, Seen> files;
+    for (u64 n = 0; n < (*vol)->mft_record_count(); ++n) {
+        auto rec = (*vol)->read_record(n);
+        if (!rec || !rec->record.in_use()) {
+            continue;
+        }
+        auto& f = files[rec->record.base.raw == 0 ? n : rec->record.base.record()];
+        for (const auto& a : rec->record.attrs) {
+            if (a.type == AttrType::attribute_list) {
+                f.list = true;
+            } else if (a.type == AttrType::data && a.name.empty() && !a.resident) {
+                f.runs += a.runs.size();
+            } else if (a.type == AttrType::file_name) {
+                if (auto fn = FileNameAttr::parse(a.value); fn && !fn->is_dos_only()) {
+                    f.names.push_back(to_utf8(fn->name));
+                }
+            }
+        }
+    }
+    for (const auto& [n, f] : files) {
+        if (f.list) {
+            std::string names;
+            for (const auto& nm : f.names) {
+                names += names.empty() ? nm : "|" + nm;
+            }
+            std::println("{} runs={} names={} {}", n, f.runs, f.names.size(), names);
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -312,6 +363,8 @@ int main(int argc, char** argv) {
     mbr->add_option("out", out)->required();
     auto* seeds = app.add_subcommand("fuzz-seeds", "Write seed inputs for the fuzzers from a filled volume");
     seeds->add_option("out", out)->required();
+    auto* alists = app.add_subcommand("attr-lists", "List the files that have an $ATTRIBUTE_LIST in a volume image");
+    alists->add_option("in", in)->required();
     auto* list = app.add_subcommand("list", "List the bases and cases in the manifest");
     list->add_option("dir", dir)->required();
 
@@ -331,6 +384,9 @@ int main(int argc, char** argv) {
             std::println("{:<24} {}", k.name, k.description);
         }
         return 0;
+    }
+    if (alists->parsed()) {
+        return print_attribute_lists(in);
     }
     if (mb->parsed()) {
         for (const auto& s : base_specs()) {

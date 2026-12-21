@@ -15,7 +15,8 @@ For each fixture, the script wraps the volume in a fixed VHD, mounts it read-onl
      in the logs, for comparison.
   4. Volumes that Windows formats and fills (Format-Volume, 8.3 names on and off, hard links,
      alternate data streams, compressed and sparse files, reparse points, object IDs, files with
-     an $ATTRIBUTE_LIST, a USN journal, quotas, ACLs, EFS): Windows chkdsk, "ntfs-repair check" on
+     an $ATTRIBUTE_LIST, a USN journal, quotas, ACLs, EFS). Each fill step must work, and
+     "ntfs-fixture attr-lists" must show an $ATTRIBUTE_LIST on the files that need one: Windows chkdsk, "ntfs-repair check" on
      the VHD and "ntfs-repair check" on the mounted volume (\\.\X:) must all find no problem.
   5. Each kind of damage on windows-4k (after it gets the tree of populate()): Windows chkdsk gives
      the exit code in chkdsk-expected.json, "check" and "repair" give the exit codes of the same
@@ -120,16 +121,25 @@ function Add-TestTree([string] $Letter) {
     New-Item -ItemType Directory -Path (Join-Path $root 'empty-dir') | Out-Null
 }
 
-# Puts data on a volume as Windows writes it. A step that this Windows cannot do (for example
-# case-sensitive directories) is written to the log and skipped.
-function Add-WindowsData([string] $Letter, [string] $Log) {
+# Puts data on a volume as Windows writes it. Each step must work: a step that fails (an exception
+# or a native command with a nonzero exit code) is a failure of the job, unless chkdsk-expected.json
+# lists it in fill_may_fail. Then a change of the runner image cannot remove coverage without notice.
+function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
     $root = "$Letter\"
     function Step([string] $What, [scriptblock] $Do) {
+        $global:LASTEXITCODE = 0
+        $problem = $null
         try {
             $out = & $Do 2>&1 | Out-String
-            "== $What (exit $LASTEXITCODE)`n$out" | Out-File -FilePath $Log -Append -Encoding utf8
+            $code = $LASTEXITCODE
+            "== $What (exit $code)`n$out" | Out-File -FilePath $Log -Append -Encoding utf8
+            if ($code -ne 0) { $problem = "exit $code" }
         } catch {
             "== $What failed: $_" | Out-File -FilePath $Log -Append -Encoding utf8
+            $problem = "$_"
+        }
+        if ($problem -and $expected.fill_may_fail -notcontains $What) {
+            $failures.Add("$($Name): the fill step '$What' failed ($problem)")
         }
     }
     # 8.3 names on: Windows gives a long name a Win32 name and a DOS name.
@@ -193,14 +203,39 @@ function Add-WindowsData([string] $Letter, [string] $Log) {
     Set-Content -Path $streams -Value 'streams'
     Step 'streams' { foreach ($i in 1..120) { Set-Content -Path $streams -Stream "stream number $i" -Value $i } }
     # Holes in the free space: a file written after this has many runs, and an $ATTRIBUTE_LIST.
+    # Windows puts a file in a large free area when it can, so first fill the free space with
+    # large files. Then only the holes are free. The large files are deleted at the end.
+    $drive = [System.IO.DriveInfo]::new($Letter)
+    $filler = New-Item -ItemType Directory -Path (Join-Path $root 'filler')
     $holes = New-Item -ItemType Directory -Path (Join-Path $root 'holes')
+    $mib = [byte[]]::new(1MB)
     $chunk = [byte[]]::new(8192)
-    foreach ($i in 1..600) { [System.IO.File]::WriteAllBytes((Join-Path $holes "hole $i.bin"), $chunk) }
-    foreach ($i in 1..600) { if ($i % 2 -eq 0) { Remove-Item (Join-Path $holes "hole $i.bin") } }
-    $frag = [byte[]]::new(2400KB)
+    $n = 0
+    try {
+        while ($drive.AvailableFreeSpace -gt 8MB) {
+            [System.IO.File]::WriteAllBytes((Join-Path $filler "filler $n.bin"), $mib)
+            $n++
+        }
+        $n = 0
+        while ($drive.AvailableFreeSpace -gt 64KB) {
+            [System.IO.File]::WriteAllBytes((Join-Path $holes "hole $n.bin"), $chunk)
+            $n++
+        }
+    } catch {
+        # The volume is full. This is the aim.
+        "== the volume is full: $_" | Out-File -FilePath $Log -Append -Encoding utf8
+    }
+    Get-ChildItem $holes -Filter 'hole *.bin' | Where-Object { [int]($_.BaseName -replace '\D', '') % 2 -eq 0 } | Remove-Item
+    $fragPath = Join-Path $holes 'fragmented.bin'
+    $frag = [byte[]]::new([int]($drive.AvailableFreeSpace * 0.8))
     [System.Random]::new(2).NextBytes($frag)
-    [System.IO.File]::WriteAllBytes((Join-Path $holes 'fragmented.bin'), $frag)
-    Step 'fragments of fragmented.bin' { "$((fsutil file queryextents (Join-Path $holes 'fragmented.bin')).Count) extents" }
+    [System.IO.File]::WriteAllBytes($fragPath, $frag)
+    Remove-Item $filler -Recurse
+    Step 'fragments of fragmented.bin' {
+        $extents = @(fsutil file queryextents $fragPath | Where-Object { $_ -match '^VCN' }).Count
+        "$extents extents, $($frag.Length) bytes"
+        if ($extents -le 100) { throw "fragmented.bin has only $extents extents; it must have more than 100" }
+    }
     Step 'USN journal' { fsutil usn createjournal m=1048576 a=131072 $Letter }
     Step 'quotas' { fsutil quota track $Letter }
     Step 'ACL' { icacls $first /grant 'Users:(M)' }
@@ -231,7 +266,7 @@ function New-WindowsVolume([string] $Name, [int] $SizeMiB, [int] $ClusterSize) {
             $part = $disk | Get-Partition | Select-Object -First 1
         }
         Add-TestTree "$($part.DriveLetter):" | Out-Null
-        Add-WindowsData "$($part.DriveLetter):" (Join-Path $Work "$Name.fill.txt") | Out-Null
+        Add-WindowsData "$($part.DriveLetter):" (Join-Path $Work "$Name.fill.txt") $Name | Out-Null
     } finally {
         Dismount-DiskImage -ImagePath $vhd | Out-Null
     }
@@ -272,20 +307,26 @@ foreach ($base in $manifest.bases) {
 # of chkdsk-expected.json. "check" and "repair" must give the exit codes of the same kind of damage
 # on fmt-4k-tree in the manifest. After our repair, Windows chkdsk must find no problem when that
 # case is clean after the repair. A kind that needs the layout of our formatter (for example free
-# clusters of zeros) can fail to apply; it is reported as skipped.
+# clusters of zeros) cannot be applied. chkdsk-expected.json lists these kinds in windows_skip. Any
+# other kind that cannot be applied is a failure, and so is a listed kind that applies.
 function Test-WindowsDamage([string] $Vhd, [string] $Name) {
     $img = Join-Path $Work "$Name.img"
     & $fixture from-vhd $Vhd $img | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "from-vhd failed for $Name" }
-    $kinds = & $fixture kinds | ForEach-Object { ($_ -split '\s+', 2)[0] } | Where-Object { $_ }
+    $kinds = @(& $fixture kinds | ForEach-Object { ($_ -split '\s+', 2)[0] } | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0 -or $kinds.Count -eq 0) { throw "ntfs-fixture kinds gave no kinds (exit $LASTEXITCODE)" }
     foreach ($kind in $kinds) {
         $case = "$Name--$kind"
         $dimg = Join-Path $Work "$case.img"
         & $fixture corrupt $img $dimg $kind *> (Join-Path $Work "$case.corrupt.txt")
-        if ($LASTEXITCODE -ne 0) {
-            $rows.Add("| $case | | | | | | skip (ntfs-fixture corrupt cannot apply it) |")
+        $applied = $LASTEXITCODE -eq 0
+        $maySkip = $expected.windows_skip -contains $kind
+        if (-not $applied) {
+            $rows.Add("| $case | | | | | | $(if ($maySkip) { 'skip (ntfs-fixture corrupt cannot apply it)' } else { 'FAIL' }) |")
+            if (-not $maySkip) { $failures.Add("case $($case): ntfs-fixture corrupt cannot apply this kind, and windows_skip does not list it") }
             continue
         }
+        if ($maySkip) { $failures.Add("case $($case): this kind now applies; remove it from windows_skip in chkdsk-expected.json") }
         $damaged = Invoke-WindowsChkdsk $dimg "$case.damaged"
         & $chkdsk check --no-progress --verbose $dimg *> (Join-Path $Work "$case.check.txt")
         $found = $LASTEXITCODE
@@ -325,6 +366,17 @@ foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = 
         $live = $LASTEXITCODE
     } finally {
         Dismount-DiskImage -ImagePath $vhd | Out-Null
+    }
+    # Prove that the fill made files with an $ATTRIBUTE_LIST: many names, many streams, many runs.
+    $alImg = Join-Path $Work "$name.alist.img"
+    & $fixture from-vhd $vhd $alImg | Out-Null
+    $lists = @(& $fixture attr-lists $alImg)
+    $lists | Out-File -FilePath (Join-Path $Work "$name.attr-lists.txt") -Encoding utf8
+    Remove-Item $alImg
+    foreach ($want in 'many links.txt', 'many streams.txt', 'fragmented.bin') {
+        if (-not ($lists | Where-Object { $_.Contains($want) })) {
+            $failures.Add("$($name): $want has no `$ATTRIBUTE_LIST")
+        }
     }
     $ok = $windows -eq 0 -and $ours -eq 0 -and $live -eq 0
     $rows.Add("| $name | made by Windows: $windows | | check: $ours, on \\.\X: $live | | | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
@@ -377,7 +429,7 @@ foreach ($case in $manifest.cases) {
 
 $summary = @(
     '## Windows chkdsk oracle', '',
-    '| Image | chkdsk on damaged image | chkdsk /f on damaged copy | ntfs-repair repair | chkdsk after repair | chkdsk /f after repair | Result |',
+    '| Image | chkdsk on damaged image | chkdsk /f on damaged copy, or ntfs-repair check | ntfs-repair repair | chkdsk after repair | chkdsk /f after repair | Result |',
     '| --- | --- | --- | --- | --- | --- | --- |'
 ) + $rows
 $summary | Out-File -FilePath (Join-Path $Work 'summary.txt') -Encoding utf8
