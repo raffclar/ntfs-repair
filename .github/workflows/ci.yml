@@ -5,8 +5,8 @@
 # - The default token has no permissions; each job asks only for what it needs.
 # - No pull_request_target, no secrets, and checkout does not keep credentials.
 # - The "guard" job fails a pull request that changes .github/. It runs the workflow of the pull
-#   request itself, so a pull request can change or remove it. It only warns a reviewer. The real
-#   control is CODEOWNERS for .github/ and the review that the ruleset requires.
+#   request itself, so a pull request can change or remove it. It only warns the maintainer. The
+#   real control is that only a maintainer can merge: look at each change to .github/ before that.
 name: CI
 
 on:
