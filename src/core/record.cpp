@@ -205,7 +205,15 @@ Result<RecordParse> parse_record(ByteSpan raw, u64 number, u64 cluster_count) {
             // NTFS uses a compression unit of 16 clusters (the value 4), and 0 when the attribute is
             // not compressed.
             const bool compressed = (a.flags & attr_flags::compression_mask) != 0;
-            if ((a.compression_unit != 0 && a.compression_unit != 4) || (compressed && a.compression_unit == 0)) {
+            if (compressed && a.compression_unit == 0 && a.lowest_vcn > 0) {
+                // ntfs-3g can leave stray flags in a later piece of a file that is not compressed.
+                add(Code::attr_header_invalid,
+                    std::format("{} attribute: the piece from VCN {} has the compression flags {:#x}, but no "
+                                "compression unit",
+                                attr_type_name(a.type), a.lowest_vcn, a.flags & attr_flags::compression_mask),
+                    pos, type);
+            } else if ((a.compression_unit != 0 && a.compression_unit != 4) ||
+                       (compressed && a.compression_unit == 0)) {
                 add(Code::attr_header_invalid,
                     std::format("{} attribute: the compression unit {} is invalid", attr_type_name(a.type),
                                 a.compression_unit),
