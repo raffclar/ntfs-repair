@@ -5182,7 +5182,7 @@ TEST_CASE("an old entry in a block that no node points to blocks the index rebui
         put<u64>(old_block, 0x10, index * (bs / cs));
         std::ranges::copy(old_block, dev->data().begin() + static_cast<std::ptrdiff_t>(at * cs));
         (*w)->set_cluster_bits(at, bs / cs, true);
-        const Run& tail = ia->runs.back();
+        const Run tail = ia->runs.back(); // a copy: push_back can move the runs
         ia->runs.push_back(Run{tail.vcn + tail.length, static_cast<i64>(at), bs / cs});
         // One more block in a run outside the volume, which no entry uses: the repair deletes the
         // index allocation and rebuilds the index from the names of the files.
