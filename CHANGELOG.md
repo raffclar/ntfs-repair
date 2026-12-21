@@ -32,10 +32,11 @@ All notable changes to this project are in this file. The format follows
 ### Changed
 
 - The data-loss count of `repair` compares the volume before and after the repair. A name that
-  a user could find in a directory before the repair and cannot find after it is in
-  `names_lost`. A record that held a file (also a corrupt record, a record that cannot be read,
-  or a record of zeros that a name points to) and is free after the repair is in
-  `records_lost`. These replace `records_freed`, `entries_dropped` and `entries_of_zero_records`
+  a user could find in a directory before the repair and cannot find after it, and whose file no
+  other name leads to, is in `names_lost`. A record that held a file (also a corrupt record, a
+  record that cannot be read, or a record of zeros that a name points to) and is free after the
+  repair is in `records_lost`. Each record that the repair deletes is also in `records_lost` (also
+  an extension record that no base record lists), even when the repair uses that record again. These replace `records_freed`, `entries_dropped` and `entries_of_zero_records`
   in the JSON report.
 - A link count above the number of names on a file with an `$ATTRIBUTE_LIST` is the new cleanup
   finding `link_count_above_names`, not `link_count_mismatch`. Windows keeps such counts on its

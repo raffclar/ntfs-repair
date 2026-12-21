@@ -5,6 +5,8 @@
 #include "ntfs/checker.hpp"
 #include "ntfs/writer.hpp"
 
+#include <set>
+
 namespace ntfs {
 
 struct RepairOptions {
@@ -18,11 +20,13 @@ struct RepairOptions {
 };
 
 // The repair actions that lose user data. The CLI writes them only with --allow-data-loss.
-// names_lost and records_lost come from a comparison of the volume before and after the repair,
-// not from the actions: a name or a file that the repair loses in any way is in them.
+// names_lost and records_lost come from a comparison of the volume before and after the repair, and
+// from the records that the repair deleted: a name or a file that the repair loses in any way is in them.
 struct DataLoss {
-    u64 names_lost = 0;          // names that a user could find before the repair, and cannot find after it
-    u64 records_lost = 0;        // records that held a file, or could hold one, and are free after the repair
+    // names that a user could find before the repair and cannot find after it, and whose file no other name leads to
+    u64 names_lost = 0;
+    // records that the repair deleted (also extension records), and records that held a file and are free after it
+    u64 records_lost = 0;
     u64 attributes_deleted = 0;  // attributes that the repair cannot correct
     u64 attribute_tails_cut = 0; // records that lost the attributes after a corrupt attribute header
     u64 ranges_zeroed = 0;       // runs outside the volume that became sparse ranges
@@ -46,8 +50,11 @@ struct DataLoss {
 };
 
 // Compares the check before a repair with the check after it. Gives the names that a user could
-// find before and cannot find after, and the records that held a file and are free after.
-void count_lost_names_and_records(const CheckResult& before, const CheckResult& after, DataLoss& loss);
+// find before and cannot find after, and the records that held a file and are free after. The repair
+// can put a new file (for example found.000) in a record that it deleted, so the comparison also
+// needs deleted, the records that the repair deleted.
+void count_lost_names_and_records(const CheckResult& before, const CheckResult& after, const std::set<u64>& deleted,
+                                  DataLoss& loss);
 
 struct RepairResult {
     CheckResult before;
@@ -55,6 +62,7 @@ struct RepairResult {
     std::vector<std::string> actions;
     std::vector<std::string> notes; // what the repair says, but did not do
     unsigned passes = 0;
+    std::set<u64> records_deleted; // the corrupt records and the orphan extension records that the repair deleted
     DataLoss data_loss;
     // True when the last check found no problem of minor severity or higher.
     bool clean = false;

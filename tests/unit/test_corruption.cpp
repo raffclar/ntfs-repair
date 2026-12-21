@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <filesystem>
 
 using namespace ntfs;
@@ -69,6 +70,10 @@ TEST_CASE("every kind of damage is found, repaired and undone", "[corruption][sl
         UNSCOPED_INFO("action: " << a);
     }
     CHECK(dev.data() == damaged);
+    // A repair that deletes a file record must say so, whatever the repair puts in that record later.
+    const auto deleted = std::ranges::count_if(
+        rep->actions, [](const std::string& a) { return a.starts_with("Deleted corrupt file record segment"); });
+    CHECK(rep->data_loss.records_lost >= static_cast<u64>(deleted));
     CHECK(rep->clean == exp->clean_after_repair);
     CHECK(exit_code_for_repair(*rep) == exp->repair_exit);
 

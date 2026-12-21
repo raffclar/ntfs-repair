@@ -870,6 +870,7 @@ private:
             return s;
         }
         files_[n] = FileInfo{};
+        out_.records_deleted.insert(n);
         log(std::format("Deleted corrupt file record segment {}.", n));
         return {};
     }
@@ -1551,13 +1552,18 @@ std::vector<std::string> repair_regressions(const RepairResult& r) {
     return out;
 }
 
-void count_lost_names_and_records(const CheckResult& before, const CheckResult& after, DataLoss& loss) {
+void count_lost_names_and_records(const CheckResult& before, const CheckResult& after, const std::set<u64>& deleted,
+                                  DataLoss& loss) {
     // A name is lost when no entry with the same directory, name and record is left, and no
-    // other name leads to the file. A file that the repair moves to found.000 loses no data.
+    // other name leads to the file. A file that the repair moves to found.000 loses no data. A name
+    // that leads to a deleted record leads to a new file, not to the file from before the repair.
     const auto& b = after.model.names;
     std::set<u64> hashes_after;
     std::set<u64> records_after;
     for (const auto& [h, t] : b) {
+        if (deleted.contains(t)) {
+            continue;
+        }
         hashes_after.insert(h);
         records_after.insert(t);
     }
@@ -1579,7 +1585,8 @@ void count_lost_names_and_records(const CheckResult& before, const CheckResult& 
             f.zeros_marked_used && (before.model.zero_records_named.contains(n) || !before.model.names_complete);
         const bool held = (f.usable() && f.is_base()) || zeros_held || f.state == RecordState::corrupt ||
                           f.state == RecordState::unreadable;
-        if (held && n < fb.size() && fb[n].state == RecordState::unused && !fb[n].zeros_marked_used) {
+        const bool free_after = n < fb.size() && fb[n].state == RecordState::unused && !fb[n].zeros_marked_used;
+        if (deleted.contains(n) || (held && free_after)) {
             ++loss.records_lost;
         }
     }
@@ -1588,10 +1595,13 @@ void count_lost_names_and_records(const CheckResult& before, const CheckResult& 
 std::string describe(const DataLoss& loss) {
     std::vector<std::string> parts;
     if (loss.names_lost > 0) {
-        parts.push_back(std::format("removes {} names of files from their directories", loss.names_lost));
+        parts.push_back(loss.names_lost == 1
+                            ? std::string("removes 1 name of a file from its directory")
+                            : std::format("removes {} names of files from their directories", loss.names_lost));
     }
     if (loss.records_lost > 0) {
-        parts.push_back(std::format("deletes {} files whose records are corrupt or read as zeros", loss.records_lost));
+        parts.push_back(std::format("deletes {} file record{} (corrupt, zeros or without a base record)",
+                                    loss.records_lost, loss.records_lost == 1 ? "" : "s"));
     }
     if (loss.attributes_deleted > 0) {
         parts.push_back(std::format("deletes {} attributes", loss.attributes_deleted));
@@ -1746,7 +1756,7 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     }
     out.after = std::move(*final_check);
     out.clean = out.after.completed && out.after.count_at_least(Severity::minor) == 0;
-    count_lost_names_and_records(out.before, out.after, out.data_loss);
+    count_lost_names_and_records(out.before, out.after, out.records_deleted, out.data_loss);
     return out;
 }
 

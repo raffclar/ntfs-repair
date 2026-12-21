@@ -83,7 +83,7 @@ set(torn "${WORK_DIR}/torn.img")
 run(0 "${FIXTURE}" materialize "${FIXTURES_DIR}" fmt-4k-tree--torn-record "${torn}")
 file(SHA256 "${torn}" torn_hash)
 run(3 "${CHKDSK}" repair --dry-run --no-progress "${torn}")
-expect_contains("Data loss: this repair removes 3 names of files from their directories and deletes 1 files whose records are corrupt or read as zeros.")
+expect_contains("Data loss: this repair removes 3 names of files from their directories and deletes 1 file record (corrupt, zeros or without a base record).")
 run(3 "${CHKDSK}" repair --yes --no-progress --undo-file "${WORK_DIR}/torn.undo" "${torn}")
 file(SHA256 "${torn}" torn_after)
 if(NOT torn_after STREQUAL torn_hash)
@@ -91,6 +91,18 @@ if(NOT torn_after STREQUAL torn_hash)
 endif()
 run(1 "${CHKDSK}" repair --yes --allow-data-loss --no-progress --undo-file "${WORK_DIR}/torn.undo" "${torn}")
 run(0 "${CHKDSK}" check --no-progress "${torn}")
+
+# The same for a directory whose record the repair uses again for found.000, and for an extension
+# record that no base record lists.
+foreach(kind torn-directory extension-orphan)
+    run(0 "${FIXTURE}" materialize "${FIXTURES_DIR}" "fmt-4k-tree--${kind}" "${torn}")
+    file(SHA256 "${torn}" torn_hash)
+    run(3 "${CHKDSK}" repair --yes --no-progress --undo-file "${WORK_DIR}/${kind}.undo" "${torn}")
+    file(SHA256 "${torn}" torn_after)
+    if(NOT torn_after STREQUAL torn_hash)
+        message(FATAL_ERROR "${kind}: a repair with data loss was written without --allow-data-loss")
+    endif()
+endforeach()
 
 # A report file that cannot be written gives exit 3, also on a clean volume.
 run(3 "${CHKDSK}" check --no-progress --report "${WORK_DIR}/no-such-dir/report.json" "${clean}")

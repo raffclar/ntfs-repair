@@ -111,6 +111,24 @@
     },
     {
       "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--torn-directory.xor.zst",
+      "description": "Break the update sequence of the record of the directory /many (a torn write).",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "record_fixup_failed",
+          "file_name_parent_invalid"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "torn-directory",
+      "name": "fmt-4k-tree--torn-directory",
+      "sha256": "4d156fdcac5c1619cb159206bd2ede96be08702b4ae262bb2748869af0a7094d"
+    },
+    {
+      "base": "fmt-4k-tree",
       "delta": "cases/fmt-4k-tree--bitmap-leak.xor.zst",
       "description": "Mark 100 free clusters as used in $Bitmap.",
       "expect": {
@@ -593,6 +611,24 @@
       "kind": "torn-record",
       "name": "mkntfs-4k-tree--torn-record",
       "sha256": "d7d6a8f5ad176a2dde7fdb69210ce64437a8c8c5ec5f46ae245bf6d71a31bf34"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--torn-directory.xor.zst",
+      "description": "Break the update sequence of the record of the directory /many (a torn write).",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "record_fixup_failed",
+          "file_name_parent_invalid"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "torn-directory",
+      "name": "mkntfs-4k-tree--torn-directory",
+      "sha256": "6611c3c83e88876cee6fdb72384dd8775cc453994a03a8cb246a0ed9e63384ae"
     },
     {
       "base": "mkntfs-4k-tree",

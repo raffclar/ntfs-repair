@@ -13,6 +13,7 @@
     "stale-index-entry": 3,
     "orphan-file": 3,
     "torn-record": 3,
+    "torn-directory": 3,
     "bitmap-leak": 3,
     "bitmap-hole": 3,
     "mft-bitmap-hole": 3,

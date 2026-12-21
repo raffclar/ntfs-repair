@@ -5402,3 +5402,65 @@ TEST_CASE("a link count above the names on a record with an $ATTRIBUTE_LIST is c
     CHECK(low->count(Code::link_count_mismatch) == 1);
     CHECK(low->count(Code::link_count_above_names) == 0);
 }
+
+TEST_CASE("a directory whose record becomes found.000 counts as lost", "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    REQUIRE(test::corrupt(*dev, "torn-directory").has_value());
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto found = test::find_path(*dev, "/found.000");
+    REQUIRE(found.has_value());
+    // The repair deletes the record of /many, and found.000 gets the same record.
+    REQUIRE(found->record() == many->record());
+    CHECK(r->data_loss.records_lost == 1);
+    CHECK(r->data_loss.names_lost == 1);
+}
+
+TEST_CASE("a file whose record becomes found.000 counts as lost", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    auto orphan = test::find_path(*dev, "/many/file-0001.txt");
+    REQUIRE(big.has_value());
+    REQUIRE(orphan.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(orphan->record());
+        REQUIRE(rec.has_value());
+        for (auto& a : rec->attrs) {
+            if (a.type == AttrType::file_name) {
+                auto fn = FileNameAttr::parse(a.value);
+                REQUIRE(fn.has_value());
+                fn->parent = FileRef((*w)->volume().mft_record_count() - 1, 77);
+                a.value = fn->serialize();
+            }
+        }
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto off = (*w)->volume().record_offset(big->record());
+        REQUIRE(off.has_value());
+        REQUIRE(dev->write(*off + 510, Bytes{std::byte{0xEF}, std::byte{0xBE}}).has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto found = test::find_path(*dev, "/found.000");
+    REQUIRE(found.has_value());
+    REQUIRE(found->record() == big->record());
+    CHECK(r->data_loss.records_lost == 1);
+    CHECK(r->data_loss.names_lost == 1);
+}
+
+TEST_CASE("an extension record that the repair deletes counts as lost", "[hardening]") {
+    auto dev = volume();
+    REQUIRE(test::corrupt(*dev, "extension-orphan").has_value());
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    // The record holds a $DATA attribute. It can be the only copy of the data.
+    CHECK(r->data_loss.records_lost == 1);
+    CHECK(r->data_loss.names_lost == 0);
+}

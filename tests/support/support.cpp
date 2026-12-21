@@ -264,6 +264,7 @@ constexpr std::array kinds = {
                                         "(the ntfs3 'Inode is not in use' pattern)."},
     CorruptionKind{"orphan-file", "Remove /many/file-0007.txt from the index of its directory."},
     CorruptionKind{"torn-record", "Break the update sequence of the record of /docs/readme.txt (a torn write)."},
+    CorruptionKind{"torn-directory", "Break the update sequence of the record of the directory /many (a torn write)."},
     CorruptionKind{"bitmap-leak", "Mark 100 free clusters as used in $Bitmap."},
     CorruptionKind{"bitmap-hole", "Mark the clusters of /docs/big.bin as free in $Bitmap."},
     CorruptionKind{"mft-bitmap-hole", "Mark the record of /docs/big.bin as free in the $MFT bitmap."},
@@ -339,8 +340,8 @@ Status corrupt_one(Device& dev, std::string_view kind) {
             });
         });
     }
-    if (kind == "torn-record") {
-        TRY_ASSIGN(ref, find_path(dev, "/docs/readme.txt"));
+    if (kind == "torn-record" || kind == "torn-directory") {
+        TRY_ASSIGN(ref, find_path(dev, kind == "torn-record" ? "/docs/readme.txt" : "/many"));
         auto off = vol.record_offset(ref.record());
         const Bytes junk{std::byte{0xEF}, std::byte{0xBE}};
         return dev.write(*off + 510, junk);
