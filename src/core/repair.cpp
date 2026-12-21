@@ -165,6 +165,16 @@ public:
                 return s;
             }
         }
+        for (u64 n : m.attr_lists_to_rebuild) {
+            if (m.records_to_free.contains(n)) {
+                continue;
+            }
+            if (auto s = attempt(std::format("rebuild the attribute list of file {}", n),
+                                 [&] { return rebuild_attribute_list(n); });
+                !s) {
+                return s;
+            }
+        }
         if (!m.orphans_to_lost_found.empty()) {
             if (auto s = attempt("recover the orphan files", [&] { return recover_orphans(m.orphans_to_lost_found); });
                 !s) {
@@ -185,6 +195,11 @@ public:
         dirs.insert(extra_dirs_.begin(), extra_dirs_.end());
         if (!dirs.empty()) {
             if (auto s = rebuild_directories(dirs, m.entries_to_keep); !s) {
+                return s;
+            }
+        }
+        if (m.reparse_index_wrong) {
+            if (auto s = attempt("rebuild the $R index of $Reparse", [&] { return rebuild_reparse_index(); }); !s) {
                 return s;
             }
         }
@@ -438,6 +453,35 @@ private:
         return {};
     }
 
+    // Stores rec. When rec is part of a file with an $ATTRIBUTE_LIST, write all the records of the
+    // file with store_file, so that the list follows a change to the attributes of rec.
+    Status store_record(const MftRecord& rec) {
+        if (rec.is_base() && rec.find(AttrType::attribute_list) == nullptr) {
+            return writer_->store(rec);
+        }
+        const u64 b = rec.is_base() ? rec.number : rec.base.record();
+        if (b >= files_.size() || !files_[b].usable()) {
+            return writer_->store(rec);
+        }
+        auto file = writer_->load_file(b, files_[b].extensions);
+        if (!file) {
+            return std::unexpected(file.error());
+        }
+        if (rec.number == b) {
+            file->base = rec;
+        } else if (auto it = std::ranges::find(file->extensions, rec.number, &MftRecord::number);
+                   it != file->extensions.end()) {
+            *it = rec;
+        } else {
+            file->extensions.push_back(rec);
+        }
+        if (auto s = writer_->store_file(*file); !s) {
+            return s;
+        }
+        refresh_file(b, *file);
+        return {};
+    }
+
     Status rewrite_record(u64 n, const CheckResult& state) {
         auto raw = writer_->volume().read_record_raw(n);
         if (!raw) {
@@ -468,23 +512,50 @@ private:
         DataLoss loss;
         // Read the list before the loop below moves the attributes out of rec.
         const auto pieces = later_pieces(rec);
+        std::map<std::pair<AttrType, std::u16string>, Attribute> firsts;
+        for (const auto& a : rec.attrs) {
+            if (!a.resident && a.lowest_vcn > 0) {
+                if (auto f = first_piece(rec, a)) {
+                    firsts.emplace(std::pair{a.type, a.name}, std::move(*f));
+                }
+            }
+        }
         bool made_sparse = false;
         std::vector<PieceRef> sparse_pieces;
         std::vector<Attribute> keep;
         for (auto& a : rec.attrs) {
             bool drop = bad_offsets.contains(a.offset_in_record);
             if (!drop && size_offsets.contains(a.offset_in_record) && !a.resident) {
+                // When the attribute goes, nothing in it was zeroed: count only the deletion.
+                const DataLoss kept = loss;
                 drop = !fix_attribute_header(pieces, a, n, clusters, cs, loss, made_sparse, sparse_pieces);
+                if (drop) {
+                    loss = kept;
+                }
             }
             if (!drop && a.type == AttrType::standard_information) {
                 drop = !a.resident || !StandardInformation::parse(a.value);
             }
             // The check accepts a compression unit of 0 or 4 (16 clusters), and 4 for a compressed
-            // attribute. Write 4 for a compressed attribute and 0 for any other.
+            // attribute. A later piece takes the flags and the unit of the first piece, which tells
+            // whether the attribute is compressed. Else write 4 for a compressed attribute and 0 for
+            // any other.
             if (!drop && !a.resident) {
                 const bool compressed = (a.flags & attr_flags::compression_mask) != 0;
                 if ((a.compression_unit != 0 && a.compression_unit != 4) || (compressed && a.compression_unit == 0)) {
-                    a.compression_unit = compressed ? 4 : 0;
+                    const u16 old_flags = a.flags;
+                    const u8 old_unit = a.compression_unit;
+                    if (auto first = firsts.find({a.type, a.name}); first != firsts.end() && a.lowest_vcn > 0) {
+                        constexpr u16 mask = attr_flags::compression_mask | attr_flags::sparse;
+                        a.flags = static_cast<u16>((a.flags & ~mask) | (first->second.flags & mask));
+                        a.compression_unit = first->second.compression_unit;
+                    } else {
+                        a.compression_unit = compressed ? 4 : 0;
+                    }
+                    log(std::format("Corrected the compression flags ({:#x} to {:#x}) and unit ({} to {}) of the {} "
+                                    "attribute from VCN {} in file record segment {}.",
+                                    old_flags, a.flags, old_unit, a.compression_unit, attr_type_name(a.type),
+                                    a.lowest_vcn, n));
                 }
             }
             if (!drop && a.type == AttrType::file_name) {
@@ -620,7 +691,7 @@ private:
         // Count the loss before the first store, so that the gate sees it also when a later
         // store fails. A failed store stops the repair (see pass()).
         out_.data_loss += loss;
-        if (auto s = writer_->store(rec); !s) {
+        if (auto s = store_record(rec); !s) {
             return s;
         }
         for (auto& ext : later) {
@@ -652,6 +723,75 @@ private:
             return it == attrs.end() || !it->second.agrees ? nullptr : &it->second;
         }
     };
+    // The first piece (lowest VCN 0) of the attribute that a is a later piece of, from the base
+    // record of rec. None when it cannot be read.
+    std::optional<Attribute> first_piece(const MftRecord& rec, const Attribute& a) {
+        auto base = rec.is_base() ? Result<MftRecord>(rec) : writer_->load(rec.base.record());
+        if (!base) {
+            return std::nullopt;
+        }
+        auto view = writer_->volume().attribute(*base, a.type, a.name);
+        if (!view || view->first.lowest_vcn != 0 || view->first.resident) {
+            return std::nullopt;
+        }
+        return view->first;
+    }
+
+    // Makes the $ATTRIBUTE_LIST of file n again from the attributes that its records hold, as
+    // chkdsk does. An attribute that the list did not name becomes listed; an entry for an
+    // attribute that no record holds goes away. When two attributes have the same type, name and
+    // first VCN (a file can have only one), the one that the old list named stays.
+    Status rebuild_attribute_list(u64 n) {
+        auto file = writer_->load_file(n, files_[n].extensions);
+        if (!file) {
+            return std::unexpected(file.error());
+        }
+        std::set<std::tuple<u64, AttrType, std::u16string, u16>> listed;
+        if (auto bytes = writer_->volume().read_attribute(file->base, AttrType::attribute_list, {}, 1ULL << 20);
+            bytes) {
+            if (auto list = parse_attribute_list(*bytes); list) {
+                for (const auto& e : *list) {
+                    listed.emplace(e.ref.record(), e.type, e.name, e.instance);
+                }
+            }
+        }
+        std::set<std::tuple<AttrType, std::u16string, u64>> seen;
+        u64 dropped = 0;
+        auto pass = [&](MftRecord& r, bool want_listed) {
+            std::erase_if(r.attrs, [&](const Attribute& a) {
+                if (a.type == AttrType::attribute_list || a.type == AttrType::file_name) {
+                    return false; // a file can have many names
+                }
+                const bool is_listed = listed.contains({r.number, a.type, a.name, a.instance});
+                if (is_listed != want_listed) {
+                    return false;
+                }
+                if (seen.emplace(a.type, a.name, a.resident ? 0 : a.lowest_vcn).second) {
+                    return false;
+                }
+                log(std::format("Deleting the {} attribute (instance {}) of file record segment {}: the file has "
+                                "this attribute already.",
+                                attr_type_name(a.type), a.instance, r.number));
+                ++dropped;
+                return true;
+            });
+        };
+        for (bool want : {true, false}) {
+            pass(file->base, want);
+            for (auto& e : file->extensions) {
+                pass(e, want);
+            }
+        }
+        if (auto s = writer_->store_file(*file); !s) {
+            return s;
+        }
+        out_.data_loss.attributes_deleted += dropped;
+        refresh_file(n, *file);
+        log(std::format("Rebuilt the attribute list of file {:#x} from the attributes of its {} records.", n,
+                        file->extensions.size() + 1));
+        return {};
+    }
+
     LaterPieces later_pieces(const MftRecord& rec) {
         LaterPieces p;
         const auto* al = rec.find(AttrType::attribute_list);
@@ -707,6 +847,15 @@ private:
                               bool& made_sparse, std::vector<PieceRef>& sparse_pieces) {
         if (a.lowest_vcn != 0) {
             return false;
+        }
+        // Later pieces exist, but the attribute list does not agree with them. A change to this
+        // piece needs the start and the sizes of the next pieces, so leave it as it is. The repair
+        // makes the list again, and the next pass corrects the piece.
+        if (pieces.has(a) && pieces.find(a) == nullptr) {
+            log(std::format("Did not correct attribute {:#x} of file {} in this pass: its attribute list does not "
+                            "agree with its later pieces.",
+                            static_cast<u32>(a.type), n));
+            return true;
         }
         auto outside = [&](const Run& r) {
             return !r.sparse() &&
@@ -881,6 +1030,24 @@ private:
             files_.resize(n + 1);
         }
         return files_[n];
+    }
+
+    // Like refresh, for all the records of a file: store_file can move a name to another record.
+    void refresh_file(u64 n, const FileRecords& file) {
+        auto& f = file_info(n);
+        f.names.clear();
+        refresh(n, file.base);
+        f.extensions.clear();
+        for (const auto& e : file.extensions) {
+            f.extensions.push_back(e.number);
+            for (const auto& a : e.attrs) {
+                if (a.type == AttrType::file_name) {
+                    if (auto fn = FileNameAttr::parse(a.value); fn) {
+                        f.names.push_back({fn->parent, fn->name_space, fn->name, a.value, e.number});
+                    }
+                }
+            }
+        }
     }
 
     void refresh(u64 n, const MftRecord& rec) {
@@ -1226,48 +1393,57 @@ private:
     }
 
     Status recover_orphan(u64 n, const FileRef& found, const Upcase& upcase, std::set<std::u16string>& taken) {
-        auto rec = writer_->load(n);
-        if (!rec) {
-            return std::unexpected(rec.error());
+        // The names can be in extension records, and a longer name can need more space than the
+        // record has: load all the records of the file and write them with store_file.
+        auto file = writer_->load_file(n, files_[n].extensions);
+        if (!file) {
+            return std::unexpected(file.error());
         }
+        MftRecord* rec = &file->base;
         bool changed = false;
         bool any_name = false;
-        std::vector<Attribute> keep;
-        for (auto& a : rec->attrs) {
-            auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
-            if (a.type != AttrType::file_name || !fn) {
+        auto fix_names = [&](MftRecord& r) {
+            std::vector<Attribute> keep;
+            for (auto& a : r.attrs) {
+                auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
+                if (a.type != AttrType::file_name || !fn) {
+                    keep.push_back(std::move(a));
+                    continue;
+                }
+                any_name = true;
+                const u64 p = fn->parent.record();
+                const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
+                                       files_[p].sequence == fn->parent.sequence();
+                if (parent_ok) {
+                    keep.push_back(std::move(a));
+                    continue;
+                }
+                // A DOS name in found.000 can collide with other short names. The Win32 name stays.
+                if (fn->name_space == FileNameSpace::dos) {
+                    changed = true;
+                    continue;
+                }
+                fn->parent = found;
+                const auto name = unique_name(upcase, fn->name, n, taken);
+                // The DOS name stays behind, so a Win32 name becomes a POSIX name.
+                if (fn->name_space == FileNameSpace::win32_and_dos) {
+                    fn->name_space = namespace_for(name);
+                } else if (fn->name_space == FileNameSpace::win32) {
+                    fn->name_space = FileNameSpace::posix;
+                }
+                fn->name = name;
+                a.value = fn->serialize();
                 keep.push_back(std::move(a));
-                continue;
-            }
-            any_name = true;
-            const u64 p = fn->parent.record();
-            const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
-                                   files_[p].sequence == fn->parent.sequence();
-            if (parent_ok) {
-                keep.push_back(std::move(a));
-                continue;
-            }
-            // A DOS name in found.000 can collide with other short names. The Win32 name stays.
-            if (fn->name_space == FileNameSpace::dos) {
                 changed = true;
-                continue;
+                log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
+                                found.record()));
             }
-            fn->parent = found;
-            const auto name = unique_name(upcase, fn->name, n, taken);
-            // The DOS name stays behind, so a Win32 name becomes a POSIX name.
-            if (fn->name_space == FileNameSpace::win32_and_dos) {
-                fn->name_space = namespace_for(name);
-            } else if (fn->name_space == FileNameSpace::win32) {
-                fn->name_space = FileNameSpace::posix;
-            }
-            fn->name = name;
-            a.value = fn->serialize();
-            keep.push_back(std::move(a));
-            changed = true;
-            log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
-                            found.record()));
+            r.attrs = std::move(keep);
+        };
+        fix_names(file->base);
+        for (auto& e : file->extensions) {
+            fix_names(e);
         }
-        rec->attrs = std::move(keep);
         if (!any_name) {
             FileNameAttr fn;
             fn.parent = found;
@@ -1289,10 +1465,10 @@ private:
                             found.record()));
         }
         if (changed) {
-            if (auto s = writer_->store(*rec); !s) {
+            if (auto s = writer_->store_file(*file); !s) {
                 return s;
             }
-            refresh(n, *rec);
+            refresh_file(n, *file);
         }
         return {};
     }
@@ -1377,6 +1553,58 @@ private:
             }
             log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
         }
+        return {};
+    }
+
+    // Makes the $R index of $Reparse again from the files that have a reparse point. Each entry has
+    // the key (reparse tag, file reference) and no data.
+    Status rebuild_reparse_index() {
+        auto& vol = writer_->volume();
+        std::optional<u64> reparse;
+        for (u64 n = sysfile::first_user; n < files_.size() && !reparse; ++n) {
+            const auto& f = files_[n];
+            if (f.usable() && f.is_base() && std::ranges::any_of(f.names, [](const NameLink& nl) {
+                    return nl.parent.record() == sysfile::extend && nl.name == u"$Reparse";
+                })) {
+                reparse = n;
+            }
+        }
+        if (!reparse) {
+            return fail(Errc::corrupt, "the volume has no $Extend\\$Reparse");
+        }
+        auto rec = writer_->load(*reparse);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        const auto old = walk_index(vol, *rec, u"$R");
+        IndexRootHeader h = old.header;
+        h.collation = Collation::ntofs_ulongs;
+        std::vector<IndexEntry> entries;
+        for (u64 n = sysfile::first_user; n < files_.size(); ++n) {
+            const auto& f = files_[n];
+            if (!f.usable() || !f.is_base() || !f.has_reparse) {
+                continue;
+            }
+            auto base = writer_->load(n);
+            if (!base) {
+                continue;
+            }
+            auto value = vol.read_attribute(*base, AttrType::reparse_point, {}, 1 << 16);
+            if (!value || value->size() < 4) {
+                continue;
+            }
+            Bytes key(12);
+            put<u32>(key, 0, get<u32>(*value, 0));
+            put<u64>(key, 4, FileRef(n, f.sequence).raw);
+            entries.push_back(make_view_entry(std::move(key), {}));
+        }
+        const Collator c(Collation::ntofs_ulongs, nullptr);
+        std::ranges::sort(entries,
+                          [&](const IndexEntry& a, const IndexEntry& b) { return c.compare(a.key, b.key) < 0; });
+        if (auto s = writer_->rebuild_index(*reparse, u"$R", h, entries); !s) {
+            return s;
+        }
+        log(std::format("Rebuilt the $R index of $Reparse ({} files with a reparse point).", entries.size()));
         return {};
     }
 

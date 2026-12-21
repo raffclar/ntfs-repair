@@ -97,6 +97,11 @@ struct VolumeModel {
     std::set<u64> records_cross_linked;  // user records whose clusters another record uses too
     // Records with a name in a namespace that Windows does not accept (see correct_namespace()).
     std::set<u64> names_bad_namespace;
+    // Base records whose $ATTRIBUTE_LIST does not agree with the attributes of the file. The repair
+    // makes the list again from the attributes that the records hold.
+    std::set<u64> attr_lists_to_rebuild;
+    // The $R index of $Reparse does not agree with the files that have a reparse point.
+    bool reparse_index_wrong = false;
     bool mft_bitmap_wrong = false;
     bool cluster_bitmap_wrong = false;
     bool mftmirr_wrong = false;
