@@ -53,6 +53,23 @@ u64 CheckResult::count_at_least(Severity s) const noexcept {
 
 namespace {
 
+// FNV-1a over a directory, a name and a record. A collision can hide one lost name; with 64 bits
+// that is very rare, and a hash keeps the list small on a volume with millions of names.
+u64 name_hash(u64 dir, std::u16string_view name, u64 record) {
+    u64 h = 0xcbf29ce484222325ULL;
+    auto mix = [&](u64 v, int bytes) {
+        for (int i = 0; i < bytes; ++i) {
+            h = (h ^ ((v >> (8 * i)) & 0xFF)) * 0x100000001b3ULL;
+        }
+    };
+    mix(dir, 8);
+    for (const char16_t c : name) {
+        mix(c, 2);
+    }
+    mix(record, 8);
+    return h;
+}
+
 class Sink {
 public:
     Sink(CheckResult& res, std::size_t cap) : res_(res), cap_(cap) {}
@@ -582,8 +599,7 @@ private:
             // Also a bit of the other copy of record 0: the bitmap of the copy in use can be damaged.
             // A record after the end of both bitmaps has no bit. It can be in use, as in mft_run_bad.
             const bool no_bit = n / 8 >= mft_bitmap_.size() && n / 8 >= vol_->mft_bitmap_any().size();
-            fi.zeros_marked_used =
-                bit || no_bit || test_bit(vol_->mft_bitmap_any(), n) || opts_.zero_records.contains(n);
+            fi.zeros_marked_used = bit || no_bit || test_bit(vol_->mft_bitmap_any(), n);
             if (bit && n >= sysfile::first_normal) {
                 out.push_back(
                     make_finding(Code::mft_bitmap_mismatch_free, n,
@@ -1257,6 +1273,10 @@ private:
             bool rebuild = false;
             auto rec = vol_->read_record(d);
             if (!rec) {
+                {
+                    std::scoped_lock lock(mu);
+                    res_.model.names_complete = false;
+                }
                 add(Code::record_unreadable, d,
                     std::format("cannot read directory {} to check its index: {}", d, rec.error().message));
                 progress(Stage::names, ++done, dirs.size());
@@ -1266,6 +1286,15 @@ private:
             if (!walk.structure_ok || !walk.findings.empty()) {
                 rebuild = true;
             }
+            std::vector<u64> zero_named;
+            for (const auto* list : {&walk.entries, &walk.stale}) {
+                for (const auto& e : *list) {
+                    const u64 t = e.file_ref().record();
+                    if (t < nrec_ && files[t].zeros_marked_used) {
+                        zero_named.push_back(t);
+                    }
+                }
+            }
             for (auto& f : walk.findings) {
                 f.repairable = true;
                 local.push_back(std::move(f));
@@ -1274,7 +1303,7 @@ private:
             std::unordered_set<std::u16string> seen;
             std::unordered_set<std::u16string> seen_upper;
             std::vector<IndexEntry> kept;
-            std::map<u64, u64> zero_targets; // record -> entries
+            std::vector<std::pair<u64, u64>> names;
             const Upcase& up = vol_->upcase();
             for (const auto& e : walk.entries) {
                 const FileRef ref = e.file_ref();
@@ -1293,6 +1322,9 @@ private:
                                     d, key.error().message));
                     continue;
                 }
+                if (key->parent.record() == d && key->name_space != FileNameSpace::dos && names_a_file(t, ref)) {
+                    names.emplace_back(name_hash(d, key->name, t), t);
+                }
                 const std::string nm = to_utf8(key->name);
                 if (key->parent.record() != d) {
                     bad(Code::index_entry_invalid,
@@ -1306,9 +1338,6 @@ private:
                     continue;
                 }
                 if (t >= nrec_ || files[t].state != RecordState::in_use) {
-                    if (t < nrec_ && files[t].zeros_marked_used) {
-                        ++zero_targets[t];
-                    }
                     bad(Code::index_entry_target_free,
                         std::format("index entry {} in index $I30 of file {} points to file {}, which is not in use",
                                     nm, d, t));
@@ -1371,8 +1400,10 @@ private:
             if (!kept.empty()) {
                 res_.model.entries_to_keep[d] = std::move(kept);
             }
-            if (!zero_targets.empty()) {
-                res_.model.entries_of_zero_records[d] = std::move(zero_targets);
+            res_.model.names.insert(res_.model.names.end(), names.begin(), names.end());
+            res_.model.zero_records_named.insert(zero_named.begin(), zero_named.end());
+            if (!walk.complete) {
+                res_.model.names_complete = false;
             }
             if (rebuild) {
                 res_.model.dirs_to_rebuild.insert(d);
@@ -1381,6 +1412,13 @@ private:
             progress(Stage::names, ++done, dirs.size());
         });
         res_.stats.index_entries = entries_total;
+        std::ranges::sort(res_.model.names);
+        if (!vol_->bad_mft_record_ranges().empty() || mft_end_ > nrec_ ||
+            std::ranges::any_of(files, [](const FileInfo& f) {
+                return f.state == RecordState::corrupt || f.state == RecordState::unreadable;
+            })) {
+            res_.model.names_complete = false;
+        }
 
         // Each name must be in the index of its parent directory.
         for (u64 n = 0; n < nrec_; ++n) {
@@ -1795,6 +1833,25 @@ private:
     // after the cut of a $MFT whose runs map fewer records than its size.
     [[nodiscard]] bool in_bad_mft_run(u64 n) const {
         return std::ranges::any_of(bad_mft_ranges_, [&](const auto& r) { return n >= r.first && n < r.second; });
+    }
+
+    // True when index entry ref names a file that a user can find (also with a name that the file
+    // does not have: Windows opens the file through the entry), or a file whose content the check
+    // cannot see (a record that cannot be read, that is corrupt, or that reads as zeros while the
+    // $MFT bitmap marks it in use). An entry to a free record or to an old sequence number names
+    // nothing.
+    [[nodiscard]] bool names_a_file(u64 t, FileRef ref) const {
+        if (unknown_record(t)) {
+            return true;
+        }
+        if (t >= nrec_) {
+            return false;
+        }
+        const auto& f = res_.model.files[t];
+        if (f.zeros_marked_used || f.state == RecordState::corrupt) {
+            return true;
+        }
+        return f.usable() && f.is_base() && f.sequence == ref.sequence();
     }
 
     [[nodiscard]] bool unknown_record(u64 n) const {

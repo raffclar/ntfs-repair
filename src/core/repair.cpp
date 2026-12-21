@@ -184,7 +184,7 @@ public:
         std::set<u64> dirs = m.dirs_to_rebuild;
         dirs.insert(extra_dirs_.begin(), extra_dirs_.end());
         if (!dirs.empty()) {
-            if (auto s = rebuild_directories(dirs, m.entries_to_keep, m.entries_of_zero_records); !s) {
+            if (auto s = rebuild_directories(dirs, m.entries_to_keep); !s) {
                 return s;
             }
         }
@@ -438,22 +438,6 @@ private:
         return {};
     }
 
-    // True when no record is corrupt, cannot be read or reads as zeros while in use, so the names of
-    // all files are known. With zeros_known, a record of zeros that the $MFT bitmap marks in use does
-    // not count: the caller knows every name that such a record can have lost.
-    [[nodiscard]] bool all_records_known(bool zeros_known = false) const {
-        const auto& vol = writer_->volume();
-        if (!vol.bad_mft_record_ranges().empty() ||
-            vol.mft_data().data_size / vol.record_size() > vol.mft_record_count()) {
-            return false; // records in a bad run of $MFT, or after a cut of its runs, are not known
-        }
-        // A record that reads as zeros, but that the $MFT bitmap marks in use, lost its names too.
-        return std::ranges::none_of(files_, [&](const FileInfo& f) {
-            return f.state == RecordState::corrupt || f.state == RecordState::unreadable ||
-                   (f.zeros_marked_used && !zeros_known);
-        });
-    }
-
     Status rewrite_record(u64 n, const CheckResult& state) {
         auto raw = writer_->volume().read_record_raw(n);
         if (!raw) {
@@ -484,11 +468,6 @@ private:
         DataLoss loss;
         // Read the list before the loop below moves the attributes out of rec.
         const auto pieces = later_pieces(rec);
-        // When the walk of the directory index reads every block that an entry uses, the rebuild
-        // knows every name in the index. A name that points to a record of zeros is then counted
-        // as lost when the index is rebuilt, and a free record of zeros (a leak) holds no name.
-        const bool i30_walk_complete = rec.find(AttrType::index_allocation, u"$I30") != nullptr &&
-                                       walk_index(writer_->volume(), rec, u"$I30").complete;
         bool made_sparse = false;
         std::vector<PieceRef> sparse_pieces;
         std::vector<Attribute> keep;
@@ -514,10 +493,11 @@ private:
             if (drop) {
                 log(std::format("Deleting corrupt attribute record ({:#x}, \"{}\") from file record segment {}.",
                                 static_cast<u32>(a.type), to_utf8(a.name), n));
-                // The blocks of a directory index hold only names that the files also hold. When
-                // every record can be read, a rebuild of the index from those names loses nothing.
+                // The blocks of a directory index hold only names that the files also hold, so the
+                // index is rebuilt from those names. A name that the rebuild cannot give back (for
+                // example of a record that reads as zeros) is in DataLoss::names_lost.
                 if (a.type == AttrType::index_allocation && a.name == u"$I30" &&
-                    !bad_offsets.contains(a.offset_in_record) && all_records_known(i30_walk_complete)) {
+                    !bad_offsets.contains(a.offset_in_record)) {
                     extra_dirs_.insert(n);
                     continue;
                 }
@@ -890,7 +870,6 @@ private:
             return s;
         }
         files_[n] = FileInfo{};
-        ++out_.data_loss.records_freed;
         log(std::format("Deleted corrupt file record segment {}.", n));
         return {};
     }
@@ -1317,8 +1296,7 @@ private:
         return {};
     }
 
-    Status rebuild_directories(const std::set<u64>& dirs, const std::map<u64, std::vector<IndexEntry>>& keep,
-                               const std::map<u64, std::map<u64, u64>>& zero_targets) {
+    Status rebuild_directories(const std::set<u64>& dirs, const std::map<u64, std::vector<IndexEntry>>& keep) {
         std::map<u64, std::vector<IndexEntry>> entries;
         for (u64 d : dirs) {
             entries[d];
@@ -1390,32 +1368,13 @@ private:
             if (!rebuilt) {
                 continue;
             }
-            // Count and log a drop only after the rebuild is written. A later pass can rebuild the
-            // same directory again, so give only the drops that an earlier pass did not give.
-            auto& counted = dropped_entries_[d];
-            for (u64 i = counted; i < dropped; ++i) {
+            // A later pass can rebuild the same directory again. Give only the drops that an earlier
+            // pass did not give.
+            auto& logged = drops_logged_[d];
+            for (; logged < dropped; ++logged) {
                 log(std::format("Directory {:#x} has two entries with the same name; only the first one was kept.", d));
             }
             log(std::format("Rebuilt index $I30 of file {:#x} with {} entries.", d, unique.size()));
-            if (dropped > counted) {
-                out_.data_loss.entries_dropped += dropped - counted;
-                counted = dropped;
-            }
-            // An entry that points to a record of zeros that the $MFT bitmap marks in use is lost
-            // with its file. The record was in use, so its content is lost, not deleted. A later pass
-            // can find more such records in the same directory, so count each record once.
-            if (auto z = zero_targets.find(d); z != zero_targets.end()) {
-                u64 lost = 0;
-                for (const auto& [t, count] : z->second) {
-                    if (zeros_counted_.emplace(d, t).second) {
-                        lost += count;
-                    }
-                }
-                if (lost > 0) {
-                    log(std::format("Directory {:#x} lost {} entries of files whose records read as zeros.", d, lost));
-                    out_.data_loss.entries_of_zero_records += lost;
-                }
-            }
         }
         return {};
     }
@@ -1496,12 +1455,11 @@ private:
     Device& dev_;
     const RepairOptions& opts_;
     RepairResult& out_;
-    std::set<std::u16string> no_names_;           // the names in found.000 when it is not made
-    std::set<std::pair<u64, u64>> zeros_counted_; // the (directory, record) pairs of zero records counted
-    std::map<u64, u64> dropped_entries_;          // the directory, and the entries dropped and counted
-    std::vector<std::string>* held_ = nullptr;    // the log lines of the step that attempt() runs
+    std::set<std::u16string> no_names_;        // the names in found.000 when it is not made
+    std::vector<std::string>* held_ = nullptr; // the log lines of the step that attempt() runs
     std::unique_ptr<VolumeWriter> writer_;
     std::vector<FileInfo> files_;
+    std::map<u64, u64> drops_logged_; // the directory, and the drops of same names given in the log
     std::set<u64> extra_dirs_;
 };
 
@@ -1593,10 +1551,47 @@ std::vector<std::string> repair_regressions(const RepairResult& r) {
     return out;
 }
 
+void count_lost_names_and_records(const CheckResult& before, const CheckResult& after, DataLoss& loss) {
+    // A name is lost when no entry with the same directory, name and record is left, and no
+    // other name leads to the file. A file that the repair moves to found.000 loses no data.
+    const auto& b = after.model.names;
+    std::set<u64> hashes_after;
+    std::set<u64> records_after;
+    for (const auto& [h, t] : b) {
+        hashes_after.insert(h);
+        records_after.insert(t);
+    }
+    std::set<u64> gone;
+    for (const auto& [h, t] : before.model.names) {
+        if (!hashes_after.contains(h) && !records_after.contains(t)) {
+            gone.insert(h);
+        }
+    }
+    loss.names_lost = gone.size();
+    loss.records_lost = 0;
+    const auto& fa = before.model.files;
+    const auto& fb = after.model.files;
+    for (u64 n = 0; n < fa.size(); ++n) {
+        const FileInfo& f = fa[n];
+        // A record of zeros held a file when an index entry names it. When the check cannot
+        // know all names, any record of zeros can have held one.
+        const bool zeros_held =
+            f.zeros_marked_used && (before.model.zero_records_named.contains(n) || !before.model.names_complete);
+        const bool held = (f.usable() && f.is_base()) || zeros_held || f.state == RecordState::corrupt ||
+                          f.state == RecordState::unreadable;
+        if (held && n < fb.size() && fb[n].state == RecordState::unused && !fb[n].zeros_marked_used) {
+            ++loss.records_lost;
+        }
+    }
+}
+
 std::string describe(const DataLoss& loss) {
     std::vector<std::string> parts;
-    if (loss.records_freed > 0) {
-        parts.push_back(std::format("deletes {} file record segments", loss.records_freed));
+    if (loss.names_lost > 0) {
+        parts.push_back(std::format("removes {} names of files from their directories", loss.names_lost));
+    }
+    if (loss.records_lost > 0) {
+        parts.push_back(std::format("deletes {} files whose records are corrupt or read as zeros", loss.records_lost));
     }
     if (loss.attributes_deleted > 0) {
         parts.push_back(std::format("deletes {} attributes", loss.attributes_deleted));
@@ -1608,20 +1603,12 @@ std::string describe(const DataLoss& loss) {
     if (loss.ranges_zeroed > 0) {
         parts.push_back(std::format("replaces {} runs outside the volume with zeros", loss.ranges_zeroed));
     }
-    if (loss.entries_dropped > 0) {
-        parts.push_back(std::format("leaves {} directory entries with a name that is already used out of the index",
-                                    loss.entries_dropped));
-    }
     if (loss.security_reset > 0) {
         parts.push_back(std::format("gives {} files the default security, because their security descriptor is lost",
                                     loss.security_reset));
     }
     if (loss.sizes_cut > 0) {
         parts.push_back(std::format("makes {} attributes smaller than their recorded size", loss.sizes_cut));
-    }
-    if (loss.entries_of_zero_records > 0) {
-        parts.push_back(std::format("removes {} directory entries of files in use whose records read as zeros",
-                                    loss.entries_of_zero_records));
     }
     std::string s;
     for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -1668,25 +1655,8 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
                     "$LogFile holds transactions that Windows did not apply. Mount the volume once in Windows to apply "
                     "them, or use --discard-log to throw them away");
     }
-    // The later checks must know the records that read as zeros but were in use: the repair clears
-    // their bits, and an entry to such a record that a later pass drops is still data loss.
-    CheckOptions copts = opts.check;
-    auto recheck = [&]() -> Result<CheckResult> {
-        auto r = check_volume(dev, copts);
-        if (r) {
-            for (u64 n = 0; n < r->model.files.size(); ++n) {
-                if (r->model.files[n].zeros_marked_used) {
-                    copts.zero_records.insert(n);
-                }
-            }
-        }
-        return r;
-    };
-    for (u64 n = 0; n < model.files.size(); ++n) {
-        if (model.files[n].zeros_marked_used) {
-            copts.zero_records.insert(n);
-        }
-    }
+    const CheckOptions& copts = opts.check;
+    auto recheck = [&]() { return check_volume(dev, copts); };
     Repairer r(dev, opts, out);
     CheckResult state = out.before;
     auto discard_log = [&]() -> Status {
@@ -1763,6 +1733,7 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
     }
     out.after = std::move(*final_check);
     out.clean = out.after.completed && out.after.count_at_least(Severity::minor) == 0;
+    count_lost_names_and_records(out.before, out.after, out.data_loss);
     return out;
 }
 

@@ -19,9 +19,6 @@ struct CheckOptions {
     bool surface_scan = false;
     std::size_t max_findings_per_code = 2000;
     std::function<void(Stage, u64 done, u64 total)> progress;
-    // Records that an earlier check found as zeros while the $MFT bitmap marked them in use. A
-    // repair clears their bits, so a later check of the same repair cannot see this again.
-    std::set<u64> zero_records;
 };
 
 struct NameLink {
@@ -117,9 +114,18 @@ struct VolumeModel {
     // For each directory, its index entries that point to an unreadable record. A rebuild of the
     // index keeps them.
     std::map<u64, std::vector<IndexEntry>> entries_to_keep;
-    // For each directory, the number of its index entries that point to a record of zeros that the
-    // $MFT bitmap marks in use. A rebuild of the index drops them, and the file is lost.
-    std::map<u64, std::map<u64, u64>> entries_of_zero_records; // directory -> record -> entries
+    // The names that a user can find: for each index entry that names a file, a hash of
+    // (directory, name, record) and the record, sorted. The file can also be a record that cannot be read, that is
+    // corrupt, or that reads as zeros while the $MFT bitmap marks it in use. A DOS name is not in the list: it is a
+    // second name of a Win32 name. A repair compares this list before and after it writes.
+    std::vector<std::pair<u64, u64>> names; // (hash, record)
+    // The records of zeros that the $MFT bitmap marks in use and that an index entry names, also an
+    // entry in a block that no node points to. Such a record held a file. A record of zeros that
+    // no entry names is a leak, unless names_complete is false.
+    std::set<u64> zero_records_named;
+    // False when the check cannot know all names: an index that cannot be read in full, a record
+    // that is corrupt or cannot be read, or a bad run of $MFT.
+    bool names_complete = true;
     // For a security id that $SDS holds more than once, the offset of the entry to use (the one
     // that $SII gives, or else the first). A rebuild of $SII and $SDH uses only that entry.
     std::map<u32, u64> security_entry_offsets;

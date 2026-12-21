@@ -291,14 +291,13 @@ nlohmann::json render_json(const ReportInput& in) {
                        {"changed_bytes", in.changed_bytes},
                        {"undo_file", in.undo_file},
                        {"data_loss",
-                        {{"records_freed", in.repair->data_loss.records_freed},
+                        {{"names_lost", in.repair->data_loss.names_lost},
+                         {"records_lost", in.repair->data_loss.records_lost},
                          {"attributes_deleted", in.repair->data_loss.attributes_deleted},
                          {"attribute_tails_cut", in.repair->data_loss.attribute_tails_cut},
                          {"ranges_zeroed", in.repair->data_loss.ranges_zeroed},
                          {"sizes_cut", in.repair->data_loss.sizes_cut},
-                         {"entries_dropped", in.repair->data_loss.entries_dropped},
-                         {"security_reset", in.repair->data_loss.security_reset},
-                         {"entries_of_zero_records", in.repair->data_loss.entries_of_zero_records}}},
+                         {"security_reset", in.repair->data_loss.security_reset}}},
                        {"after", check_json(in.repair->after)}};
     }
     return j;

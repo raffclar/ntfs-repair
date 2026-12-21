@@ -18,32 +18,36 @@ struct RepairOptions {
 };
 
 // The repair actions that lose user data. The CLI writes them only with --allow-data-loss.
+// names_lost and records_lost come from a comparison of the volume before and after the repair,
+// not from the actions: a name or a file that the repair loses in any way is in them.
 struct DataLoss {
-    u64 records_freed = 0;           // corrupt records, and extension records without a base record
-    u64 attributes_deleted = 0;      // attributes that the repair cannot correct
-    u64 attribute_tails_cut = 0;     // records that lost the attributes after a corrupt attribute header
-    u64 ranges_zeroed = 0;           // runs outside the volume that became sparse ranges
-    u64 sizes_cut = 0;               // attributes whose data size became smaller
-    u64 entries_dropped = 0;         // directory entries that a rebuilt index leaves out (same name)
-    u64 security_reset = 0;          // files that get the default security (their descriptor is lost)
-    u64 entries_of_zero_records = 0; // directory entries of records that read as zeros but are in use
+    u64 names_lost = 0;          // names that a user could find before the repair, and cannot find after it
+    u64 records_lost = 0;        // records that held a file, or could hold one, and are free after the repair
+    u64 attributes_deleted = 0;  // attributes that the repair cannot correct
+    u64 attribute_tails_cut = 0; // records that lost the attributes after a corrupt attribute header
+    u64 ranges_zeroed = 0;       // runs outside the volume that became sparse ranges
+    u64 sizes_cut = 0;           // attributes whose data size became smaller
+    u64 security_reset = 0;      // files that get the default security (their descriptor is lost)
     [[nodiscard]] bool any() const noexcept {
-        return records_freed + attributes_deleted + attribute_tails_cut + ranges_zeroed + sizes_cut + entries_dropped +
-                   security_reset + entries_of_zero_records >
+        return names_lost + records_lost + attributes_deleted + attribute_tails_cut + ranges_zeroed + sizes_cut +
+                   security_reset >
                0;
     }
     DataLoss& operator+=(const DataLoss& o) noexcept {
-        records_freed += o.records_freed;
+        names_lost += o.names_lost;
+        records_lost += o.records_lost;
         attributes_deleted += o.attributes_deleted;
         attribute_tails_cut += o.attribute_tails_cut;
         ranges_zeroed += o.ranges_zeroed;
         sizes_cut += o.sizes_cut;
-        entries_dropped += o.entries_dropped;
         security_reset += o.security_reset;
-        entries_of_zero_records += o.entries_of_zero_records;
         return *this;
     }
 };
+
+// Compares the check before a repair with the check after it. Gives the names that a user could
+// find before and cannot find after, and the records that held a file and are free after.
+void count_lost_names_and_records(const CheckResult& before, const CheckResult& after, DataLoss& loss);
 
 struct RepairResult {
     CheckResult before;

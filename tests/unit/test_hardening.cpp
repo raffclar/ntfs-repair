@@ -703,8 +703,8 @@ TEST_CASE("the gate finds a repair that makes the volume worse", "[hardening]") 
     CHECK_FALSE(repair_regressions(r).empty());
     DataLoss loss;
     CHECK_FALSE(loss.any());
-    loss.records_freed = 2;
-    CHECK(describe(loss) == "deletes 2 file record segments");
+    loss.names_lost = 2;
+    CHECK(describe(loss) == "removes 2 names of files from their directories");
 }
 
 TEST_CASE("the findings under the limit are the same for each thread count", "[hardening]") {
@@ -1169,7 +1169,7 @@ TEST_CASE("an MBR on a 4Kn disk image is read with 4096-byte sectors", "[hardeni
     CHECK(p->front().has_ntfs_signature);
 }
 
-TEST_CASE("a dropped directory entry is counted once", "[hardening]") {
+TEST_CASE("a file whose entry the rebuild drops for a name that is already used loses its name", "[hardening]") {
     auto dev = volume();
     auto ref = test::find_path(*dev, "/docs/notes.txt");
     REQUIRE(ref.has_value());
@@ -1191,7 +1191,9 @@ TEST_CASE("a dropped directory entry is counted once", "[hardening]") {
     auto rep = repair_volume(ov, {});
     REQUIRE(rep.has_value());
     CHECK(rep->passes >= 1);
-    CHECK(rep->data_loss.entries_dropped == 1);
+    // The rebuild keeps one entry other.bin. The file of the dropped entry stays an orphan that no
+    // directory lists, so a user cannot find it: its name is lost.
+    CHECK(rep->data_loss.names_lost == 1);
 }
 
 TEST_CASE("a hole in a split attribute counts the clusters of all pieces", "[hardening]") {
@@ -2083,8 +2085,8 @@ TEST_CASE("a record that cannot be read keeps its directory entry and its bitmap
     REQUIRE(r.has_value());
     CHECK(r->before.count(Code::record_unreadable) == 1);
     CHECK(r->before.count(Code::index_entry_target_free) >= 1);
-    CHECK(r->data_loss.records_freed == 0);
-    CHECK(r->data_loss.entries_dropped == 0);
+    CHECK(r->data_loss.records_lost == 0);
+    CHECK(r->data_loss.names_lost == 0);
     CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Rebuilt index"); }));
     auto vol = Volume::open(ov);
     REQUIRE(vol.has_value());
@@ -2630,7 +2632,9 @@ TEST_CASE("a skipped step does not give its log lines", "[hardening]") {
     // The drop is given one time, also when a later pass rebuilds the index again.
     CHECK(count(r->actions, "Directory ") == 1);
     CHECK(count(given, "Directory ") == 1);
-    CHECK(r->data_loss.entries_dropped == 1);
+    // No index listed the new files before the repair, so no name that a user could find is lost.
+    // The file whose entry the rebuild drops goes to found.000.
+    CHECK(r->data_loss.names_lost == 0);
 }
 
 TEST_CASE("a user file that still shares clusters with a system file stops the repair", "[hardening]") {
@@ -2819,8 +2823,9 @@ TEST_CASE("a kept entry does not replace the entry of a readable file and its co
     OverlayDevice ov(bad);
     auto r = repair_volume(ov, {});
     REQUIRE(r.has_value());
-    // Only the entry with the name of the readable file is dropped.
-    CHECK(r->data_loss.entries_dropped == 1);
+    // Only the entry with the name of the readable file is dropped. big.bin keeps its own entry,
+    // so a user can still find it, and no name is lost.
+    CHECK(r->data_loss.names_lost == 0);
     auto vol = Volume::open(ov);
     REQUIRE(vol.has_value());
     auto rec = (*vol)->read_record(docs->record());
@@ -3503,7 +3508,9 @@ TEST_CASE("two copies of an entry with the name of a kept entry are one drop", "
     OverlayDevice ov(bad);
     auto r = repair_volume(ov, {});
     REQUIRE(r.has_value());
-    CHECK(r->data_loss.entries_dropped == 1);
+    // The two copies are one drop in the log. big.bin keeps its own entry, so no name is lost.
+    CHECK(std::ranges::count_if(r->actions, [](const std::string& a) { return a.starts_with("Directory "); }) == 1);
+    CHECK(r->data_loss.names_lost == 0);
 }
 
 TEST_CASE("an extent whose last VCN is the largest VCN is not joined to an extent at VCN 0", "[hardening]") {
@@ -4170,7 +4177,7 @@ TEST_CASE("an entry of a record in use that reads as zeros counts as data loss",
     auto r = repair_volume(ov, {});
     INFO((r.has_value() ? std::string() : r.error().message));
     REQUIRE(r.has_value());
-    CHECK(r->data_loss.entries_of_zero_records == 1);
+    CHECK(r->data_loss.names_lost == 1);
     CHECK(r->data_loss.any());
 }
 
@@ -4677,32 +4684,6 @@ TEST_CASE("a moved $MFT run is found also when the $MFT bitmap of record 0 reads
     CHECK((*vol)->used_mft_mirror());
 }
 
-TEST_CASE("a check knows the records of zeros that an earlier check found in use", "[hardening]") {
-    auto dev = volume();
-    auto f = test::find_path(*dev, "/many/file-0003.txt");
-    REQUIRE(f.has_value());
-    {
-        // The record becomes zeros, and its $MFT bitmap bit is clear, as after the bitmap repair
-        // of a first pass.
-        auto w = VolumeWriter::open(*dev);
-        REQUIRE(w.has_value());
-        const u64 rs = (*w)->volume().record_size();
-        auto o = (*w)->volume().record_offset(f->record());
-        REQUIRE(o.has_value());
-        (*w)->set_mft_bit(f->record(), false);
-        REQUIRE((*w)->flush().has_value());
-        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(*o), rs, std::byte{0});
-    }
-    auto plain = check_volume(*dev);
-    REQUIRE(plain.has_value());
-    CHECK(plain->model.entries_of_zero_records.empty());
-    CheckOptions o;
-    o.zero_records.insert(f->record());
-    auto told = check_volume(*dev, o);
-    REQUIRE(told.has_value());
-    CHECK(told->model.entries_of_zero_records.size() == 1);
-}
-
 TEST_CASE("the runs of a first piece are not cut when the attribute list gives another start for the next piece",
           "[hardening]") {
     auto dev = volume();
@@ -4836,8 +4817,9 @@ TEST_CASE("a restore of record 0 from the mirror copy does not write the old $MF
     const u64 n = b->record();
     REQUIRE(n / 8 < bits->size());
     CHECK((static_cast<u8>((*bits)[n / 8]) & (1U << (n % 8))) != 0);
-    // The checker read the good bitmap too, so the rebuilt index keeps the entry of record b.
-    CHECK(r->data_loss.entries_dropped == 0);
+    // The checker read the good bitmap too, so the rebuilt index keeps the entry of record b. Only
+    // the name of the corrupt record a is lost.
+    CHECK(r->data_loss.names_lost == 1);
     CHECK(test::find_path(*dev, "/many/file-0005.txt").has_value());
 }
 
@@ -4901,7 +4883,7 @@ TEST_CASE("a directory counts a record of zeros that a later pass of the repair 
     auto r = repair_volume(flaky, opts);
     INFO((r.has_value() ? std::string() : r.error().message));
     REQUIRE(r.has_value());
-    CHECK(r->data_loss.entries_of_zero_records == 2);
+    CHECK(r->data_loss.names_lost == 2);
 }
 
 TEST_CASE("the $MFT bitmap of the mirror copy counts also when only the $BITMAP of record 0 is damaged",
@@ -4948,7 +4930,7 @@ TEST_CASE("the $MFT bitmap of the mirror copy counts also when only the $BITMAP 
     auto r = repair_volume(*dev, {});
     INFO((r.has_value() ? std::string() : r.error().message));
     REQUIRE(r.has_value());
-    CHECK(r->data_loss.entries_of_zero_records == 1);
+    CHECK(r->data_loss.names_lost == 1);
 }
 
 TEST_CASE("a record of zeros after the end of a short $MFT bitmap counts as in use", "[hardening]") {
@@ -5146,6 +5128,94 @@ TEST_CASE("a free record of zeros that the $MFT bitmap marks in use does not blo
     CHECK(test::find_path(*dev, "/many/file-0003.txt").has_value());
 }
 
+TEST_CASE("an old entry in a block that no node points to blocks the index rebuild when it names a record of zeros",
+          "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    auto lost = test::find_path(*dev, "/many/file-0007.txt");
+    REQUIRE(many.has_value());
+    REQUIRE(lost.has_value());
+    u64 cs = 0;
+    u64 bs = 0;
+    // The index block that holds file-0007.txt, before its entry is removed.
+    Bytes old_block;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+        bs = (*vol)->boot().index_block_size;
+        REQUIRE(bs >= cs);
+        auto rec = (*vol)->read_record(many->record());
+        REQUIRE(rec.has_value());
+        const auto* ia = rec->record.find(AttrType::index_allocation, u"$I30");
+        REQUIRE(ia != nullptr);
+        const std::u16string name = u"file-0007.txt";
+        const auto* np = reinterpret_cast<const std::byte*>(name.data());
+        const std::span<const std::byte> needle(np, name.size() * 2);
+        for (const Run& run : ia->runs) {
+            for (u64 c = 0; c + bs / cs <= run.length && old_block.empty(); c += bs / cs) {
+                const auto at = dev->data().begin() + static_cast<std::ptrdiff_t>((static_cast<u64>(run.lcn) + c) * cs);
+                const Bytes block(at, at + static_cast<std::ptrdiff_t>(bs));
+                if (!std::ranges::search(block, needle).empty()) {
+                    old_block = block;
+                }
+            }
+        }
+        REQUIRE_FALSE(old_block.empty());
+    }
+    // The directory loses the entry. The old block stays as a block that no node points to.
+    REQUIRE(test::corrupt(*dev, "orphan-file").has_value());
+    const u64 at = free_zero_clusters(*dev, bs / cs);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(many->record());
+        REQUIRE(rec.has_value());
+        auto* ia = rec->find(AttrType::index_allocation, u"$I30");
+        auto* bm = rec->find(AttrType::bitmap, u"$I30");
+        REQUIRE(ia != nullptr);
+        REQUIRE(bm != nullptr);
+        REQUIRE(bm->resident);
+        const u64 index = ia->data_size / bs;
+        REQUIRE(index < bm->value.size() * 8);
+        bm->value[index / 8] |= static_cast<std::byte>(1U << (index % 8));
+        put<u64>(old_block, 0x10, index * (bs / cs));
+        std::ranges::copy(old_block, dev->data().begin() + static_cast<std::ptrdiff_t>(at * cs));
+        (*w)->set_cluster_bits(at, bs / cs, true);
+        const Run& tail = ia->runs.back();
+        ia->runs.push_back(Run{tail.vcn + tail.length, static_cast<i64>(at), bs / cs});
+        // One more block in a run outside the volume, which no entry uses: the repair deletes the
+        // index allocation and rebuilds the index from the names of the files.
+        ia->runs.push_back(
+            Run{tail.vcn + tail.length + bs / cs, static_cast<i64>((*w)->volume().cluster_count() + 100), bs / cs});
+        ia->allocated_size += 2 * bs;
+        ia->data_size += 2 * bs;
+        ia->initialized_size += 2 * bs;
+        ia->highest_vcn += 2 * (bs / cs);
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    // file-0007.txt reads as zeros, and the $MFT bitmap still marks it in use. The old block
+    // holds its only name.
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        const u64 off = *(*vol)->record_offset(lost->record());
+        std::fill_n(dev->data().begin() + static_cast<std::ptrdiff_t>(off), (*vol)->record_size(), std::byte{0});
+        auto rec = (*vol)->read_record(many->record());
+        REQUIRE(rec.has_value());
+        const auto walk = walk_index(**vol, rec->record, u"$I30");
+        REQUIRE(walk.complete);
+        REQUIRE(std::ranges::any_of(walk.stale,
+                                    [&](const IndexEntry& e) { return e.file_ref().record() == lost->record(); }));
+    }
+    auto r = repair_volume(*dev, {});
+    INFO((r.has_value() ? std::string() : r.error().message));
+    REQUIRE(r.has_value());
+    // The rebuild leaves out the only name of the record of zeros, so the repair counts a loss.
+    CHECK(r->data_loss.any());
+}
+
 TEST_CASE("a resident $MFT bitmap is not written over record 0 when the volume uses the mirror copy and a run is bad",
           "[hardening]") {
     auto dev = volume();
@@ -5265,3 +5335,4 @@ TEST_CASE("a DOS name counts in the link count, as Windows counts it", "[hardeni
     REQUIRE(after.has_value());
     CHECK(after->record.link_count == 2);
 }
+

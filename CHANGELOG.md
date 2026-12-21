@@ -31,6 +31,12 @@ All notable changes to this project are in this file. The format follows
 
 ### Changed
 
+- The data-loss count of `repair` compares the volume before and after the repair. A name that
+  a user could find in a directory before the repair and cannot find after it is in
+  `names_lost`. A record that held a file (also a corrupt record, a record that cannot be read,
+  or a record of zeros that a name points to) and is free after the repair is in
+  `records_lost`. These replace `records_freed`, `entries_dropped` and `entries_of_zero_records`
+  in the JSON report.
 - The JSON report gives `arg0` and `arg1` for each finding (for example the cross-linked cluster
   and its first owner), so that a script does not have to read the message.
 
