@@ -202,25 +202,23 @@ function Add-WindowsData([string] $Letter, [string] $Log, [string] $Name) {
     $streams = Join-Path $links 'many streams.txt'
     Set-Content -Path $streams -Value 'streams'
     Step 'streams' { foreach ($i in 1..120) { Set-Content -Path $streams -Stream "stream number $i" -Value $i } }
-    # A file with many runs, and so an $ATTRIBUTE_LIST: two files grow at the same time in steps of
-    # 8 KiB, and each step goes to the disk before the next one. Windows gives each step the next
-    # free clusters, so the runs of the two files interleave.
+    # A file with many runs, and so an $ATTRIBUTE_LIST: a sparse file with 4 KiB of data in each
+    # 256 KiB. Each data range and each sparse range between two of them is a run, so the file has
+    # about 800 runs. They do not fit in one file record.
     $frags = New-Item -ItemType Directory -Path (Join-Path $root 'fragments')
     $fragPath = Join-Path $frags 'fragmented.bin'
-    $chunk = [byte[]]::new(8192)
+    New-Item -ItemType File -Path $fragPath | Out-Null
+    Step 'sparse flag of fragmented.bin' { fsutil sparse setflag $fragPath }
+    $chunk = [byte[]]::new(4096)
     [System.Random]::new(2).NextBytes($chunk)
-    $one = [System.IO.File]::Open($fragPath, 'CreateNew')
-    $two = [System.IO.File]::Open((Join-Path $frags 'interleaved.bin'), 'CreateNew')
+    $stream = [System.IO.File]::Open($fragPath, 'Open', 'ReadWrite')
     try {
-        foreach ($i in 1..1600) {
-            $one.Write($chunk, 0, $chunk.Length)
-            $one.Flush($true)
-            $two.Write($chunk, 0, $chunk.Length)
-            $two.Flush($true)
+        foreach ($i in 0..399) {
+            $stream.Position = [int64] $i * 256KB
+            $stream.Write($chunk, 0, $chunk.Length)
         }
     } finally {
-        $one.Dispose()
-        $two.Dispose()
+        $stream.Dispose()
     }
     Step 'fragments of fragmented.bin' {
         $extents = @(fsutil file queryextents $fragPath | Where-Object { $_ -match '^VCN' }).Count

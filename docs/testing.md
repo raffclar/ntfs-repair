@@ -77,7 +77,7 @@ They are two independent NTFS repair tools in our CI:
     `ntfs-repair check` on the mounted volume (`\\.\X:`) must all find no problem on them. Each
     fill step must work (`fill_may_fail` in `chkdsk-expected.json` lists the exceptions), and
     `ntfs-fixture attr-lists` must show an `$ATTRIBUTE_LIST` on the file with many names, the file
-    with many streams and the fragmented file (more than 100 extents).
+    with many streams and the fragmented file (a sparse file with more than 100 extents).
   - The 4 KiB volume also gets the test tree, made by Windows. The script applies each kind of
     damage to it (`ntfs-fixture corrupt`). Windows `chkdsk` must give the exit code in
     `chkdsk-expected.json`, `check` and `repair` must give the exit codes of the same damage on
