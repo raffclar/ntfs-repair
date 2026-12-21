@@ -75,6 +75,10 @@ They are two independent NTFS repair tools in our CI:
     streams, compressed and sparse files, reparse points, files with an `$ATTRIBUTE_LIST`, a USN
     journal, quotas, ACLs and EFS). Windows `chkdsk`, `ntfs-repair check` on the VHD and
     `ntfs-repair check` on the mounted volume (`\\.\X:`) must all find no problem on them.
+  - The 4 KiB volume also gets the test tree, made by Windows. The script applies each kind of
+    damage to it (`ntfs-fixture corrupt`). Windows `chkdsk` must give the exit code in
+    `chkdsk-expected.json`, `check` must find the damage, and after our repair Windows `chkdsk` must
+    find no problem when the same damage on `fmt-4k-tree` is clean after the repair.
 
 ## Mount check
 

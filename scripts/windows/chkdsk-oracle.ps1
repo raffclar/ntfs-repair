@@ -17,6 +17,9 @@ For each fixture, the script wraps the volume in a fixed VHD, mounts it read-onl
      alternate data streams, compressed and sparse files, reparse points, object IDs, files with
      an $ATTRIBUTE_LIST, a USN journal, quotas, ACLs, EFS): Windows chkdsk, "ntfs-repair check" on
      the VHD and "ntfs-repair check" on the mounted volume (\\.\X:) must all find no problem.
+  5. Each kind of damage on windows-4k (after it gets the tree of populate()): Windows chkdsk gives
+     the exit code in chkdsk-expected.json, "check" finds the damage, and Windows chkdsk finds no
+     problem after our repair when the same damage on fmt-4k-tree is clean after the repair.
 Items 3 and 4 are the important ones: they show that our repairs give volumes that Windows
 accepts, and that "check" accepts the volumes that Windows makes.
 
@@ -91,6 +94,31 @@ function Invoke-WindowsChkdsk([string] $Image, [string] $Name, [switch] $Fix) {
     }
 }
 
+# Makes the tree of populate() (tests/support/support.cpp) with Windows, so that "ntfs-fixture
+# corrupt" can damage the volume.
+function Add-TestTree([string] $Letter) {
+    $root = "$Letter\"
+    $docs = New-Item -ItemType Directory -Path (Join-Path $root 'docs')
+    Set-Content -Path (Join-Path $docs 'readme.txt') -Value 'ntfs-repair test volume'
+    $rng = [System.Random]::new(3)
+    foreach ($f in @(@{ Name = 'big.bin'; Size = 200KB }, @{ Name = 'other.bin'; Size = 40KB })) {
+        $b = [byte[]]::new($f.Size)
+        $rng.NextBytes($b)
+        [System.IO.File]::WriteAllBytes((Join-Path $docs $f.Name), $b)
+    }
+    Set-Content -Path (Join-Path $docs 'notes.txt') -Value 'notes'
+    $many = New-Item -ItemType Directory -Path (Join-Path $root 'many')
+    foreach ($i in 0..299) {
+        $b = [byte[]]::new(20 + ($i % 7) * 30)
+        [System.IO.File]::WriteAllBytes((Join-Path $many ('file-{0:D4}.txt' -f $i)), $b)
+    }
+    $deep = Join-Path $root 'deep'
+    foreach ($n in 'a', 'b', 'c', 'd', 'e', 'f', 'g') { $deep = Join-Path $deep $n }
+    New-Item -ItemType Directory -Path $deep | Out-Null
+    Set-Content -Path (Join-Path $deep 'leaf.txt') -Value 'leaf'
+    New-Item -ItemType Directory -Path (Join-Path $root 'empty-dir') | Out-Null
+}
+
 # Puts data on a volume as Windows writes it. A step that this Windows cannot do (for example
 # case-sensitive directories) is written to the log and skipped.
 function Add-WindowsData([string] $Letter, [string] $Log) {
@@ -110,7 +138,7 @@ function Add-WindowsData([string] $Letter, [string] $Log) {
                    "$([char]0x00DC)nic$([char]0x00F6)de name.txt") {
         Set-Content -Path (Join-Path $short $n) -Value $n
     }
-    $many = New-Item -ItemType Directory -Path (Join-Path $root 'many')
+    $many = New-Item -ItemType Directory -Path (Join-Path $root 'long names')
     foreach ($i in 1..400) { Set-Content -Path (Join-Path $many "file with a long name $i.txt") -Value $i }
     # Free records and holes in the index.
     foreach ($i in 1..400) { if ($i % 3 -eq 0) { Remove-Item (Join-Path $many "file with a long name $i.txt") } }
@@ -171,7 +199,7 @@ function Add-WindowsData([string] $Letter, [string] $Log) {
     $frag = [byte[]]::new(2400KB)
     [System.Random]::new(2).NextBytes($frag)
     [System.IO.File]::WriteAllBytes((Join-Path $holes 'fragmented.bin'), $frag)
-    Step 'fragments of fragmented.bin' { fsutil file queryextents (Join-Path $holes 'fragmented.bin') | Measure-Object -Line }
+    Step 'fragments of fragmented.bin' { "$((fsutil file queryextents (Join-Path $holes 'fragmented.bin')).Count) extents" }
     Step 'USN journal' { fsutil usn createjournal m=1048576 a=131072 $Letter }
     Step 'quotas' { fsutil quota track $Letter }
     Step 'ACL' { icacls $first /grant 'Users:(M)' }
@@ -201,6 +229,7 @@ function New-WindowsVolume([string] $Name, [int] $SizeMiB, [int] $ClusterSize) {
             $part | Add-PartitionAccessPath -AssignDriveLetter | Out-Null
             $part = $disk | Get-Partition | Select-Object -First 1
         }
+        Add-TestTree "$($part.DriveLetter):" | Out-Null
         Add-WindowsData "$($part.DriveLetter):" (Join-Path $Work "$Name.fill.txt") | Out-Null
     } finally {
         Dismount-DiskImage -ImagePath $vhd | Out-Null
@@ -238,7 +267,48 @@ foreach ($base in $manifest.bases) {
     Remove-Item $img
 }
 
-foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096 }, @{ Name = 'windows-1k'; Size = 64; Cluster = 1024 })) {
+# Applies each kind of damage to a volume that Windows made. Windows chkdsk must give the exit code
+# of chkdsk-expected.json, and "check" must find the damage. After our repair, Windows chkdsk must
+# find no problem when the same kind of damage on fmt-4k-tree is clean after the repair.
+function Test-WindowsDamage([string] $Vhd, [string] $Name) {
+    $img = Join-Path $Work "$Name.img"
+    & $fixture from-vhd $Vhd $img | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "from-vhd failed for $Name" }
+    $kinds = & $fixture kinds | ForEach-Object { ($_ -split '\s+', 2)[0] } | Where-Object { $_ }
+    foreach ($kind in $kinds) {
+        $case = "$Name--$kind"
+        $dimg = Join-Path $Work "$case.img"
+        & $fixture corrupt $img $dimg $kind *> (Join-Path $Work "$case.corrupt.txt")
+        if ($LASTEXITCODE -ne 0) {
+            $rows.Add("| $case | | | | | | skip (ntfs-fixture corrupt cannot apply it) |")
+            continue
+        }
+        $damaged = Invoke-WindowsChkdsk $dimg "$case.damaged"
+        & $chkdsk check --no-progress --verbose $dimg *> (Join-Path $Work "$case.check.txt")
+        $found = $LASTEXITCODE
+        $repairArgs = @('repair', '--yes', '--no-progress', '--allow-data-loss', '--undo-file', "$dimg.undo")
+        if ($kind -eq 'logfile-unclean') { $repairArgs += '--discard-log' }
+        & $chkdsk @repairArgs $dimg *> (Join-Path $Work "$case.repair.txt")
+        $ours = $LASTEXITCODE
+        $after = Invoke-WindowsChkdsk $dimg "$case.repaired"
+        $afterFix = Invoke-WindowsChkdsk $dimg "$case.repaired-fix" -Fix
+        $reference = $manifest.cases | Where-Object name -eq "fmt-4k-tree--$kind" | Select-Object -First 1
+        $mustBeClean = $reference -and [bool]$reference.expect.clean_after_repair
+        $wantDamaged = $expected.damaged_exit[$kind]
+        $damagedOk = $null -ne $wantDamaged -and $damaged -eq [int]$wantDamaged
+        $foundOk = $found -ne 0
+        $cleanOk = (-not $mustBeClean) -or ($after -eq 0 -and $afterFix -eq 0)
+        $ok = $damagedOk -and $foundOk -and $cleanOk
+        $rows.Add("| $case | $damaged | check: $found | $ours | $after | $afterFix | $(if ($ok) { 'ok' } else { 'FAIL' }) |")
+        if (-not $damagedOk) { $failures.Add("case $($case): Windows chkdsk exit $damaged on the damaged image, chkdsk-expected.json gives $wantDamaged") }
+        if (-not $foundOk) { $failures.Add("case $($case): ntfs-repair check found no damage") }
+        if (-not $cleanOk) { $failures.Add("case $($case): Windows chkdsk exit $after (read-only) and $afterFix (/f) after our repair (exit $ours)") }
+        Remove-Item $dimg, "$dimg.undo" -ErrorAction SilentlyContinue
+    }
+    Remove-Item $img
+}
+
+foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = $true }, @{ Name = 'windows-1k'; Size = 64; Cluster = 1024; Damage = $false })) {
     $name = $spec.Name
     $vhd = New-WindowsVolume $name $spec.Size $spec.Cluster
     $windows = Invoke-ChkdskOnVhd $vhd $name
@@ -259,7 +329,9 @@ foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096 }, @{ Name
     if ($ours -ne 0) { $failures.Add("$($name): ntfs-repair check exit $ours on a volume that Windows made") }
     if ($live -ne 0) { $failures.Add("$($name): ntfs-repair check exit $live on the mounted volume \\.\$letter") }
     # Keep a volume that fails for the artifact.
-    if ($ok) { Remove-Item $vhd }
+    if (-not $ok) { continue }
+    if ($spec.Damage) { Test-WindowsDamage $vhd $name }
+    Remove-Item $vhd
 }
 
 foreach ($case in $manifest.cases) {
