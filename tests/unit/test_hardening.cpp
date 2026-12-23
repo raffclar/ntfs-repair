@@ -5464,3 +5464,312 @@ TEST_CASE("an extension record that the repair deletes counts as lost", "[harden
     CHECK(r->data_loss.records_lost == 1);
     CHECK(r->data_loss.names_lost == 0);
 }
+
+// The tests below are for the findings of the 2026-12-23 review (Y1 to Y7).
+
+TEST_CASE("a new record does not go in a free record that cannot be read", "[hardening]") {
+    auto dev = volume();
+    u64 free_record = 0;
+    u64 off = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto ref = (*w)->allocate_record();
+        REQUIRE(ref.has_value());
+        free_record = ref->record();
+        auto o = (*w)->volume().record_offset(free_record);
+        REQUIRE(o.has_value());
+        off = *o;
+    }
+    BadClusterDevice bad(*dev, off, off + 1024, true);
+    auto w = VolumeWriter::open(bad);
+    REQUIRE(w.has_value());
+    auto ref = (*w)->allocate_record();
+    REQUIRE(ref.has_value());
+    CHECK(ref->record() != free_record);
+}
+
+TEST_CASE("a rewrite of a system record for its instance tags keeps a stream with a bad runlist", "[hardening]") {
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(sysfile::secure);
+        REQUIRE(rec.has_value());
+        // Two attributes with the same instance tag put the record in the rewrite set.
+        REQUIRE(rec->attrs.size() >= 2);
+        rec->attrs[1].instance = rec->attrs[0].instance;
+        auto it = std::ranges::find_if(rec->attrs, [](const Attribute& a) { return a.name == u"$SDS"; });
+        REQUIRE(it != rec->attrs.end());
+        REQUIRE_FALSE(it->resident);
+        it->runs.front().lcn = static_cast<i64>((*w)->volume().cluster_count() + 10);
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->before.count(Code::attr_instance_duplicate) == 1);
+    CHECK(r->after.count(Code::attr_instance_duplicate) == 0);
+    CHECK(r->data_loss.attributes_deleted == 0);
+    CHECK(std::ranges::none_of(r->actions,
+                               [](const std::string& a) { return a.starts_with("Deleting corrupt attribute"); }));
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto sec = (*vol)->read_record(sysfile::secure);
+    REQUIRE(sec.has_value());
+    CHECK(sec->record.find(AttrType::data, u"$SDS") != nullptr);
+}
+
+namespace {
+// Gives the file at path extra DOS names in a directory that does not exist. The repair drops them
+// and keeps the name of the file in its directory.
+void add_lost_dos_names(MemoryDevice& dev, std::string_view path, unsigned count) {
+    auto ref = test::find_path(dev, path);
+    REQUIRE(ref.has_value());
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    const auto lost = FileRef((*w)->volume().mft_record_count() - 1, 77);
+    auto rec = (*w)->load(ref->record());
+    REQUIRE(rec.has_value());
+    auto it = std::ranges::find_if(rec->attrs, [](const Attribute& a) { return a.type == AttrType::file_name; });
+    REQUIRE(it != rec->attrs.end());
+    const Attribute name = *it;
+    for (unsigned i = 0; i < count; ++i) {
+        auto fn = FileNameAttr::parse(name.value);
+        REQUIRE(fn.has_value());
+        fn->parent = lost;
+        fn->name = from_utf8(std::format("LOST{}~{}.TXT", ref->record() % 100, i + 1));
+        fn->name_space = FileNameSpace::dos;
+        Attribute dos = name;
+        dos.value = fn->serialize();
+        dos.instance = rec->next_instance++;
+        rec->attrs.push_back(std::move(dos));
+    }
+    std::ranges::stable_sort(rec->attrs, [](const Attribute& x, const Attribute& y) {
+        return x.type != y.type ? x.type < y.type : x.name < y.name;
+    });
+    rec->link_count = static_cast<u16>(rec->link_count + count);
+    REQUIRE((*w)->store(*rec).has_value());
+    REQUIRE((*w)->flush().has_value());
+}
+} // namespace
+
+TEST_CASE("a repair with a findings cap of 1 ends clean when a code is over the cap", "[hardening]") {
+    // The check keeps one finding of each code, and file_name_parent_invalid has 4. Before the
+    // link count fix in recover_orphan, a pass changed them into 3 link_count_mismatch, and the
+    // progress test that counted only the kept findings (1 before, 1 after) stopped the repair.
+    // Now the repair ends in one pass, so this test does not reach that progress test.
+    auto dev = volume();
+    add_lost_dos_names(*dev, "/many/file-0001.txt", 2);
+    add_lost_dos_names(*dev, "/many/file-0002.txt", 1);
+    add_lost_dos_names(*dev, "/many/file-0003.txt", 1);
+    RepairOptions opts;
+    opts.check.max_findings_per_code = 1;
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, opts);
+    REQUIRE(r.has_value());
+    CHECK(r->before.count(Code::file_name_parent_invalid) == 4);
+    CHECK(std::ranges::count_if(r->before.findings,
+                                [](const Finding& f) { return f.code == Code::file_name_parent_invalid; }) == 1);
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+}
+
+TEST_CASE("an orphan that loses its DOS name gets the right link count in the same pass", "[hardening]") {
+    // The DOS names are the only names with an invalid parent. The repair drops them, and the
+    // link count must go down with them. If not, each dropped name is a link_count_mismatch, and
+    // the next pass sees no progress.
+    auto dev = volume();
+    std::vector<u64> files;
+    for (const char* path : {"/many/file-0001.txt", "/many/file-0002.txt", "/many/file-0003.txt"}) {
+        add_lost_dos_names(*dev, path, 1);
+        auto ref = test::find_path(*dev, path);
+        REQUIRE(ref.has_value());
+        files.push_back(ref->record());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->before.count(Code::file_name_parent_invalid) == 3);
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK(r->passes == 1);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    for (u64 n : files) {
+        auto rec = (*vol)->read_record(n);
+        REQUIRE(rec.has_value());
+        CHECK(rec->record.link_count == 1);
+    }
+}
+
+TEST_CASE("a directory whose index blocks are dropped keeps a valid index when the rebuild is skipped", "[hardening]") {
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(many->record());
+        REQUIRE(rec.has_value());
+        auto* alloc = rec->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(alloc != nullptr);
+        REQUIRE(rec->find(AttrType::bitmap, u"$I30") != nullptr);
+        // An index cannot get a hole, so the repair drops this attribute.
+        alloc->runs.front().lcn = static_cast<i64>((*w)->volume().cluster_count() + 10);
+        REQUIRE((*w)->store(*rec).has_value());
+        // No free cluster for the new index blocks, so the rebuild in the pass is skipped.
+        for (u64 c = 0; c < (*w)->volume().cluster_count(); ++c) {
+            (*w)->set_cluster_bits(c, 1, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    RepairOptions opts;
+    opts.max_passes = 1;
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, opts);
+    REQUIRE(r.has_value());
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Did not rebuild index"); }));
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(many->record());
+    REQUIRE(rec.has_value());
+    CHECK(rec->record.find(AttrType::index_allocation, u"$I30") == nullptr);
+    CHECK(rec->record.find(AttrType::bitmap, u"$I30") == nullptr);
+    auto walk = walk_index(**vol, rec->record, u"$I30");
+    CHECK(walk.structure_ok);
+    CHECK(walk.complete);
+    CHECK(walk.findings.empty());
+}
+
+TEST_CASE("a directory cycle that the root cannot reach goes to found.000", "[hardening]") {
+    // /deep/a goes into its own child /deep/a/b. Then a is in b, and b is in a. The parents are
+    // valid directories, so no name has an invalid parent.
+    auto dev = volume();
+    auto a = test::find_path(*dev, "/deep/a");
+    auto b = test::find_path(*dev, "/deep/a/b");
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(a->record());
+        REQUIRE(rec.has_value());
+        for (auto& at : rec->attrs) {
+            if (at.type == AttrType::file_name) {
+                auto fn = FileNameAttr::parse(at.value);
+                REQUIRE(fn.has_value());
+                fn->parent = *b;
+                at.value = fn->serialize();
+            }
+        }
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    // One directory of the cycle moves, and the other is under it again. Either one can move.
+    auto moved_a = test::find_path(ov, "/found.000/a");
+    auto moved_b = test::find_path(ov, "/found.000/b");
+    CHECK(moved_a.has_value() != moved_b.has_value());
+    if (moved_a) {
+        CHECK(moved_a->record() == a->record());
+        CHECK(test::find_path(ov, "/found.000/a/b/c/d/e/f/g/leaf.txt").has_value());
+    } else if (moved_b) {
+        CHECK(moved_b->record() == b->record());
+        CHECK(test::find_path(ov, "/found.000/b/a").has_value());
+        CHECK(test::find_path(ov, "/found.000/b/c/d/e/f/g/leaf.txt").has_value());
+    }
+}
+
+TEST_CASE("a file whose own runs share clusters gets its own copy for the later run", "[hardening]") {
+    auto dev = volume();
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(big.has_value());
+    Bytes first_half;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(big->record());
+        REQUIRE(rec.has_value());
+        auto* d = rec->find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE_FALSE(d->resident);
+        const u64 total = runlist_clusters(d->runs);
+        REQUIRE(total >= 4);
+        REQUIRE(total % 2 == 0);
+        auto start = runlist_lookup(d->runs, 0);
+        REQUIRE(start.has_value());
+        // Both halves of the file point to the clusters of the first half.
+        const u64 half = total / 2;
+        d->runs = {Run{0, *start, half}, Run{half, *start, half}};
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+        auto data = dev->read_bytes(static_cast<u64>(*start) * (*w)->volume().cluster_size(),
+                                    half * (*w)->volume().cluster_size());
+        REQUIRE(data.has_value());
+        first_half = *data;
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->before.count(Code::cluster_cross_linked) > 0);
+    CHECK(r->after.count(Code::cluster_cross_linked) == 0);
+    CHECK(r->clean);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(big->record());
+    REQUIRE(rec.has_value());
+    auto data = (*vol)->read_attribute(rec->record, AttrType::data, u"");
+    REQUIRE(data.has_value());
+    REQUIRE(data->size() >= 2 * first_half.size());
+    // The later half is a copy of the first half: that is the data that it pointed to.
+    CHECK(std::equal(first_half.begin(), first_half.end(), data->begin()));
+    CHECK(std::equal(first_half.begin(), first_half.end(),
+                     data->begin() + static_cast<std::ptrdiff_t>(first_half.size())));
+}
+
+TEST_CASE("a directory under a cycle of directories stays under it when the cycle moves to found.000", "[hardening]") {
+    // /deep/a and /deep/a/b make a cycle, as above, and /docs goes into /deep/a. /docs has a lower
+    // record number than the cycle, so the repair finds it first. It must break the cycle, not
+    // move /docs.
+    auto dev = volume();
+    auto docs = test::find_path(*dev, "/docs");
+    auto a = test::find_path(*dev, "/deep/a");
+    auto b = test::find_path(*dev, "/deep/a/b");
+    REQUIRE(docs.has_value());
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    REQUIRE(docs->record() < a->record());
+    auto set_parent = [&](u64 n, FileRef parent) {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(n);
+        REQUIRE(rec.has_value());
+        for (auto& at : rec->attrs) {
+            if (at.type == AttrType::file_name) {
+                auto fn = FileNameAttr::parse(at.value);
+                REQUIRE(fn.has_value());
+                fn->parent = parent;
+                at.value = fn->serialize();
+            }
+        }
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    };
+    set_parent(a->record(), *b);
+    set_parent(docs->record(), *a);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(test::find_path(ov, "/found.000/docs").has_value());
+    auto via_a = test::find_path(ov, "/found.000/a/docs/readme.txt");
+    auto via_b = test::find_path(ov, "/found.000/b/a/docs/readme.txt");
+    CHECK(via_a.has_value() != via_b.has_value());
+}
