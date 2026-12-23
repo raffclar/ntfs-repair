@@ -163,24 +163,39 @@ Result<FileRef> VolumeWriter::allocate_record() {
     auto in_bad_run = [&](u64 n) {
         return std::ranges::any_of(bad, [&](const auto& r) { return n >= r.first && n < r.second; });
     };
-    for (u64 n = sysfile::first_normal; n < count; ++n) {
-        if (mft_bit(n) || in_bad_run(n)) {
-            continue;
-        }
-        u16 seq = 1;
-        if (auto old = vol_->read_record_raw(n); old && get<u32>(*old, 0) == magic_file) {
-            if ((get<u16>(*old, 0x16) & record_flags::in_use) != 0) {
-                continue; // the bitmap is incorrect; do not use a record that is in use
+    auto take = [&](u64 first, u64 end) -> std::optional<FileRef> {
+        for (u64 n = first; n < end; ++n) {
+            if (mft_bit(n) || in_bad_run(n)) {
+                continue;
             }
-            seq = std::max<u16>(1, get<u16>(*old, 0x10));
+            // A record that cannot be read can hold data that a later repair can recover. The
+            // bitmap can be wrong, so do not write over it.
+            auto old = vol_->read_record_raw(n);
+            if (!old) {
+                continue;
+            }
+            u16 seq = 1;
+            if (get<u32>(*old, 0) == magic_file) {
+                if ((get<u16>(*old, 0x16) & record_flags::in_use) != 0) {
+                    continue; // the bitmap is incorrect; do not use a record that is in use
+                }
+                seq = std::max<u16>(1, get<u16>(*old, 0x10));
+            }
+            set_mft_bit(n, true);
+            return FileRef(n, seq);
         }
-        set_mft_bit(n, true);
-        return FileRef(n, seq);
+        return std::nullopt;
+    };
+    if (auto ref = take(sysfile::first_normal, count)) {
+        return *ref;
     }
     if (auto s = grow_mft(64); !s) {
         return std::unexpected(s.error());
     }
-    return allocate_record();
+    if (auto ref = take(count, vol_->mft_record_count())) {
+        return *ref;
+    }
+    return fail(Errc::io, "no new $MFT record can be read after the $MFT grew");
 }
 
 Status VolumeWriter::grow_mft(u64 add_records) {

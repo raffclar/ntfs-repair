@@ -3,6 +3,7 @@
 #include "ntfs/repair.hpp"
 
 #include "ntfs/fixup.hpp"
+#include "ntfs/index.hpp"
 #include "ntfs/security.hpp"
 
 #include <algorithm>
@@ -17,8 +18,23 @@ bool needs_repair(const CheckResult& r) {
            r.model.cluster_bitmap_wrong;
 }
 
+// The pass loop compares this count before and after a pass. The check keeps only some findings
+// of each code, so count the findings over the limit too. Otherwise a pass that fixes many
+// findings of a code that is over the limit seems to make no progress. A suppressed finding counts
+// when a kept finding of its code is repairable: the kept ones are the only ones that say so.
 u64 repairable_count(const CheckResult& r) {
-    return static_cast<u64>(std::ranges::count_if(r.findings, [](const Finding& f) { return f.repairable; }));
+    std::set<Code> repairable_codes;
+    u64 n = 0;
+    for (const auto& f : r.findings) {
+        if (f.repairable) {
+            ++n;
+            repairable_codes.insert(f.code);
+        }
+    }
+    for (const auto& [code, k] : r.suppressed) {
+        n += repairable_codes.contains(code) ? k : 0;
+    }
+    return n;
 }
 
 // The records that share at least one cluster with another record. The records that the
@@ -462,6 +478,14 @@ private:
             default: break;
             }
         }
+        // The checker does not repair the attributes of a system record (records 0 to 23). It
+        // rewrites such a record only for its instance tags, its order or its record number. A
+        // system file cannot get a hole, so these steps would delete the attribute, for example
+        // $SDS of $Secure or $DATA of $MFT.
+        if (n < sysfile::first_normal) {
+            bad_offsets.clear();
+            size_offsets.clear();
+        }
         const u64 clusters = writer_->volume().cluster_count();
         const u64 cs = writer_->volume().cluster_size();
         // Count the loss here, and add it to the result only when the store succeeds.
@@ -471,6 +495,7 @@ private:
         bool made_sparse = false;
         std::vector<PieceRef> sparse_pieces;
         std::vector<Attribute> keep;
+        bool dropped_i30_blocks = false;
         for (auto& a : rec.attrs) {
             bool drop = bad_offsets.contains(a.offset_in_record);
             if (!drop && size_offsets.contains(a.offset_in_record) && !a.resident) {
@@ -499,12 +524,23 @@ private:
                 if (a.type == AttrType::index_allocation && a.name == u"$I30" &&
                     !bad_offsets.contains(a.offset_in_record)) {
                     extra_dirs_.insert(n);
+                    dropped_i30_blocks = true;
                     continue;
                 }
                 ++loss.attributes_deleted;
                 continue;
             }
             keep.push_back(std::move(a));
+        }
+        // The root of a directory whose blocks were dropped still points to them, and its $BITMAP
+        // still marks them. The rebuild later in this pass can be skipped (for example when the
+        // record has no space). So make the index valid now: an empty small index. The rebuild
+        // gives the names back from the files. A name that it cannot give back is in
+        // DataLoss::names_lost.
+        if (dropped_i30_blocks) {
+            if (auto s = empty_i30_root(n, keep); !s) {
+                return s;
+            }
         }
         if (!rec.attrs_complete) {
             ++loss.attribute_tails_cut;
@@ -652,6 +688,45 @@ private:
             return it == attrs.end() || !it->second.agrees ? nullptr : &it->second;
         }
     };
+    // Replaces the $I30 index of a directory with an empty small index: an $INDEX_ROOT with no
+    // entries, and no $INDEX_ALLOCATION or $BITMAP.
+    Status empty_i30_root(u64 n, std::vector<Attribute>& attrs) {
+        std::erase_if(attrs, [](const Attribute& a) {
+            return a.name == u"$I30" && (a.type == AttrType::index_allocation || a.type == AttrType::bitmap);
+        });
+        auto root = std::ranges::find_if(
+            attrs, [](const Attribute& a) { return a.type == AttrType::index_root && a.name == u"$I30"; });
+        if (root == attrs.end()) {
+            return {};
+        }
+        const auto& boot = writer_->volume().boot();
+        IndexBuildParams p;
+        p.header.block_size = boot.index_block_size;
+        p.header.clusters_per_block =
+            static_cast<u8>(boot.index_block_size >= boot.cluster_size ? boot.index_block_size / boot.cluster_size
+                                                                       : boot.index_block_size / 512);
+        std::vector<std::string> problems;
+        if (root->resident) {
+            // The block size comes from the boot sector: a damaged root can give 0.
+            if (auto old = parse_index_root(root->value, problems); old) {
+                p.header.indexed_type = old->header.indexed_type;
+                p.header.collation = old->header.collation;
+            }
+        }
+        p.vcn_per_block = p.header.block_size >= boot.cluster_size ? p.header.block_size / boot.cluster_size
+                                                                   : p.header.block_size / 512;
+        p.max_root_value_size = writer_->volume().record_size();
+        auto built = build_index(p, {});
+        if (!built) {
+            return std::unexpected(built.error());
+        }
+        root->resident = true;
+        root->runs.clear();
+        root->value = std::move(built->root_value);
+        log(std::format("Emptied index $I30 of file {:#x}; it is rebuilt from the names of the files.", n));
+        return {};
+    }
+
     LaterPieces later_pieces(const MftRecord& rec) {
         LaterPieces p;
         const auto* al = rec.find(AttrType::attribute_list);
@@ -928,12 +1003,39 @@ private:
         if (!rec) {
             return std::unexpected(rec.error());
         }
+        // The runs of this record can also share clusters with each other (two attributes, or two
+        // runs of one attribute). The first run that uses a cluster keeps it, and a later run that
+        // uses it too moves. Decide once, so that steps 1 and 2 use the same runs.
+        std::vector<u64> seen(others.size(), 0);
+        auto overlaps_seen = [&](const Run& r) {
+            for (u64 c = static_cast<u64>(r.lcn); c < static_cast<u64>(r.lcn) + r.length && c < clusters; ++c) {
+                if ((seen[c / 64] >> (c % 64)) & 1U) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        std::vector<std::vector<bool>> to_move(rec->attrs.size());
+        for (std::size_t ai = 0; ai < rec->attrs.size(); ++ai) {
+            const auto& a = rec->attrs[ai];
+            for (const auto& r : a.resident ? RunList{} : a.runs) {
+                const bool move = !r.sparse() && inside(r) && (shared(r) || overlaps_seen(r));
+                to_move[ai].push_back(move);
+                if (!move && !r.sparse() && inside(r)) {
+                    for (u64 c = static_cast<u64>(r.lcn); c < static_cast<u64>(r.lcn) + r.length && c < clusters; ++c) {
+                        seen[c / 64] |= u64{1} << (c % 64);
+                    }
+                }
+            }
+        }
         const u64 cs = writer_->volume().cluster_size();
         Device& dev = writer_->volume().device();
         // 1. Every shared cluster must be readable. A read error here changes nothing.
-        for (const auto& a : rec->attrs) {
-            for (const auto& r : a.resident ? RunList{} : a.runs) {
-                if (r.sparse() || !inside(r) || !shared(r)) {
+        for (std::size_t ai = 0; ai < rec->attrs.size(); ++ai) {
+            const auto& a = rec->attrs[ai];
+            for (std::size_t ri = 0; ri < to_move[ai].size(); ++ri) {
+                const auto& r = a.runs[ri];
+                if (!to_move[ai][ri]) {
                     continue;
                 }
                 for (u64 i = 0; i < r.length; ++i) {
@@ -958,13 +1060,15 @@ private:
         };
         std::vector<Copy> copies;
         u64 moved = 0;
-        for (auto& a : rec->attrs) {
+        for (std::size_t ai = 0; ai < rec->attrs.size(); ++ai) {
+            auto& a = rec->attrs[ai];
             if (a.resident) {
                 continue;
             }
             RunList out;
-            for (const auto& r : a.runs) {
-                if (r.sparse() || !inside(r) || !shared(r)) {
+            for (std::size_t ri = 0; ri < a.runs.size(); ++ri) {
+                const auto& r = a.runs[ri];
+                if (!to_move[ai][ri]) {
                     out.push_back(r);
                     continue;
                 }
@@ -1182,12 +1286,40 @@ private:
             return p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
                    files_[p].sequence == nl.parent.sequence();
         };
+        // A directory whose names all have a valid parent is an orphan because the root cannot
+        // reach it: it is in a cycle (A is in B, and B is in A), or under a directory that is in a
+        // cycle. Walk up its parents. When the walk comes back to a directory, that directory is
+        // on the cycle, and it goes to found.000. Then the cycle and the directories under it
+        // are reachable again, and they keep their names.
+        auto cycle_to_break = [&](u64 n) -> std::optional<u64> {
+            if (!files_[n].is_directory() || files_[n].names.empty() ||
+                !std::ranges::all_of(files_[n].names, parent_ok)) {
+                return std::nullopt;
+            }
+            std::set<u64> seen;
+            for (u64 cur = n; cur != sysfile::root;) {
+                if (cur >= files_.size() || !files_[cur].usable()) {
+                    return std::nullopt;
+                }
+                if (!seen.insert(cur).second) {
+                    return cur;
+                }
+                auto it = std::ranges::find_if(files_[cur].names, [&](const NameLink& nl) {
+                    return nl.name_space != FileNameSpace::dos && parent_ok(nl);
+                });
+                if (it == files_[cur].names.end()) {
+                    return std::nullopt; // a parent with no valid parent: its own orphan recovery moves it
+                }
+                cur = it->parent.record();
+            }
+            return std::nullopt;
+        };
         const bool needed = std::ranges::any_of(orphans, [&](u64 n) {
             if (n >= files_.size() || !files_[n].usable()) {
                 return false;
             }
             const auto& names = files_[n].names;
-            return names.empty() || std::ranges::any_of(names, [&](const NameLink& nl) {
+            return names.empty() || cycle_to_break(n) || std::ranges::any_of(names, [&](const NameLink& nl) {
                        return !parent_ok(nl) && nl.name_space != FileNameSpace::dos;
                    });
         });
@@ -1215,6 +1347,18 @@ private:
             }
             // A step that fails before it writes is skipped. A step that fails after a write stops
             // the repair (see attempt).
+            // Decide here, after the moves before this one: they can break the cycle.
+            if (auto x = cycle_to_break(n)) {
+                if (*x == found->record()) {
+                    continue;
+                }
+                if (auto s = attempt(std::format("move directory {} out of a cycle of directories", *x),
+                                     [&] { return recover_orphan(*x, *found, upcase, taken, true); });
+                    !s) {
+                    return s;
+                }
+                continue;
+            }
             if (auto s = attempt(std::format("recover the orphan file {}", n),
                                  [&] { return recover_orphan(n, *found, upcase, taken); });
                 !s) {
@@ -1225,13 +1369,17 @@ private:
         return {};
     }
 
-    Status recover_orphan(u64 n, const FileRef& found, const Upcase& upcase, std::set<std::u16string>& taken) {
+    // Moves the names of n whose parent is not valid to found. With move_all (a directory on a cycle
+    // of directories), it moves all its names, and the directories that held them get a new index.
+    Status recover_orphan(u64 n, const FileRef& found, const Upcase& upcase, std::set<std::u16string>& taken,
+                          bool move_all = false) {
         auto rec = writer_->load(n);
         if (!rec) {
             return std::unexpected(rec.error());
         }
         bool changed = false;
         bool any_name = false;
+        std::set<u64> old_parents;
         std::vector<Attribute> keep;
         for (auto& a : rec->attrs) {
             auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
@@ -1243,9 +1391,12 @@ private:
             const u64 p = fn->parent.record();
             const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
                                    files_[p].sequence == fn->parent.sequence();
-            if (parent_ok) {
+            if (parent_ok && !move_all) {
                 keep.push_back(std::move(a));
                 continue;
+            }
+            if (parent_ok) {
+                old_parents.insert(p); // its index still lists the name
             }
             // A DOS name in found.000 can collide with other short names. The Win32 name stays.
             if (fn->name_space == FileNameSpace::dos) {
@@ -1283,16 +1434,24 @@ private:
             std::ranges::stable_sort(rec->attrs, [](const Attribute& x, const Attribute& y) {
                 return x.type != y.type ? x.type < y.type : x.name < y.name;
             });
-            rec->link_count = 1;
             changed = true;
             log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(fn.name), n,
                             found.record()));
         }
         if (changed) {
+            // A dropped DOS name is one link less. Count the names that are left, also the names in
+            // the extension records, as rewrite_record does. Otherwise the next check finds a link
+            // count mismatch for each dropped name, and the pass seems to make no progress.
+            const auto in_extensions = static_cast<u16>(
+                std::ranges::count_if(file_info(n).names, [&](const NameLink& nl) { return nl.in_record != n; }));
+            const auto in_base = static_cast<u16>(
+                std::ranges::count_if(rec->attrs, [](const Attribute& a) { return a.type == AttrType::file_name; }));
+            rec->link_count = static_cast<u16>(in_extensions + in_base);
             if (auto s = writer_->store(*rec); !s) {
                 return s;
             }
             refresh(n, *rec);
+            extra_dirs_.insert(old_parents.begin(), old_parents.end());
         }
         return {};
     }
