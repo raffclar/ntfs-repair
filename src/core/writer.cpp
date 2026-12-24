@@ -68,6 +68,7 @@ Result<MftRecord> VolumeWriter::load(u64 number) {
 Status VolumeWriter::write_raw_record(u64 number, ByteSpan raw) {
     const u32 rs = vol_->record_size();
     ++device_writes_;
+    written_records_.insert(number);
     if (auto off = vol_->record_offset(number); off) {
         if (auto s = dev_.write(*off, raw); !s) {
             return s;

@@ -5961,3 +5961,13 @@ TEST_CASE("a directory cycle whose names are in extension records goes to found.
     CHECK(test::find_path(ov, moved_a ? "/found.000/a/b/c/d/e/f/g/leaf.txt" : "/found.000/b/c/d/e/f/g/leaf.txt")
               .has_value());
 }
+
+TEST_CASE("the repair compares its model with the disk after each step in a debug build", "[hardening]") {
+    // The tests find a model that does not match the disk (as in Z1 of the 2026-12-24 review) only
+    // when this check is on. Every repair in the test suite then runs it.
+#ifdef NDEBUG
+    SKIP("a release build does not check the model");
+#else
+    CHECK(RepairOptions{}.verify_model);
+#endif
+}

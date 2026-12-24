@@ -9,7 +9,10 @@
    image file, so make sure that no program (for example a virtual machine) uses it.
 2. It checks the volume.
 3. It repairs a copy-on-write overlay in memory, and checks the overlay again after each pass
-   (at most four passes, and it stops when a pass makes no progress).
+   (at most four passes, and it stops when a pass makes no progress). After each store of a
+   record, the repair reads its model of that file again from the disk, as the checker makes it.
+   The debug and sanitizer builds also compare that model with the disk after each step, and stop
+   the repair on a difference, so that the tests find a model that does not match the disk.
 4. It writes nothing if the repaired overlay has a problem that the volume did not have, more of
    a problem, or a worse one, or if the check of the overlay cannot complete (`--force` overrides this). It writes nothing if the repair deletes
    data (`--allow-data-loss` overrides this).

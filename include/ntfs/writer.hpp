@@ -6,6 +6,7 @@
 #include "ntfs/volume.hpp"
 
 #include <set>
+#include <utility>
 
 namespace ntfs {
 
@@ -37,6 +38,8 @@ public:
     // Counts the changes: the writes to the device, and the changes to the bitmaps that are still
     // in effect. When a step fails and this count did not change, the step changed nothing.
     [[nodiscard]] u64 changes() const noexcept { return device_writes_ + bitmap_changes_; }
+    // The records written since the last call, and clears the list.
+    [[nodiscard]] std::set<u64> take_written_records() { return std::exchange(written_records_, {}); }
     [[nodiscard]] const Upcase& upcase() const noexcept { return vol_->upcase(); }
 
     [[nodiscard]] Result<MftRecord> load(u64 number);
@@ -89,6 +92,7 @@ private:
     Device& dev_;
     std::unique_ptr<Volume> vol_;
     u64 device_writes_ = 0;
+    std::set<u64> written_records_;
     u64 bitmap_changes_ = 0;
     Bytes mft_bitmap_;
     Bytes cluster_bitmap_;

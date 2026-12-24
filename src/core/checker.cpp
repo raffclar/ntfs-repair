@@ -629,12 +629,9 @@ private:
             corrupt(Code::record_header_invalid, parsed.error().message);
             return;
         }
-        const auto& r = parsed->record;
-        fi.flags = r.flags;
-        fi.sequence = r.sequence;
-        fi.link_count = r.link_count;
-        fi.base = r.base;
-        if (!r.in_use()) {
+        const bool in_use = parsed->record.in_use();
+        if (!in_use) {
+            fi = file_info_of(*parsed, n, nullptr);
             if (bit && n >= sysfile::first_normal) {
                 out.push_back(
                     make_finding(Code::mft_bitmap_mismatch_free, n,
@@ -642,82 +639,14 @@ private:
             }
             return;
         }
-        fi.state = RecordState::in_use;
         if (!bit) {
             out.push_back(make_finding(Code::mft_bitmap_mismatch_used, n,
                                        std::format("record {} is in use but the $MFT bitmap marks it free", n)));
         }
-        for (auto& f : parsed->findings) {
-            if (f.code == Code::attr_header_invalid || f.code == Code::attr_runlist_invalid ||
-                f.code == Code::attr_runlist_out_of_volume || f.code == Code::attr_sizes_invalid ||
-                f.code == Code::attr_unknown_type) {
-                fi.has_bad_attrs = true;
-            }
-            out.push_back(std::move(f));
+        for (const auto& f : parsed->findings) {
+            out.push_back(f);
         }
-        fi.attrs_complete = r.attrs_complete;
-        for (const auto& a : r.attrs) {
-            switch (a.type) {
-            case AttrType::standard_information: {
-                auto si = a.resident ? StandardInformation::parse(a.value)
-                                     : Result<StandardInformation>(fail(Errc::corrupt, "non-resident"));
-                if (si) {
-                    fi.has_std_info = true;
-                    fi.security_id = si->extended ? si->security_id : 0;
-                    fi.file_attributes = si->file_attributes;
-                } else {
-                    fi.has_bad_attrs = true;
-                    out.push_back(
-                        make_finding(Code::attr_value_invalid, n,
-                                     std::format("$STANDARD_INFORMATION is invalid: {}", si.error().message)));
-                }
-                break;
-            }
-            case AttrType::file_name: {
-                auto fn = a.resident ? FileNameAttr::parse(a.value)
-                                     : Result<FileNameAttr>(fail(Errc::corrupt, "it is non-resident"));
-                if (fn) {
-                    fi.names.push_back({fn->parent, fn->name_space, fn->name, a.value, n});
-                } else {
-                    fi.has_bad_attrs = true;
-                    out.push_back(make_finding(Code::attr_value_invalid, n,
-                                               std::format("$FILE_NAME is invalid: {}", fn.error().message)));
-                }
-                break;
-            }
-            case AttrType::attribute_list: fi.has_attr_list = true; break;
-            case AttrType::reparse_point: fi.has_reparse = true; break;
-            case AttrType::object_id: fi.has_object_id = true; break;
-            case AttrType::index_root:
-                if (a.name == u"$I30") {
-                    fi.has_i30_root = true;
-                }
-                break;
-            case AttrType::data:
-                if (a.name.empty() && (a.resident || a.lowest_vcn == 0)) {
-                    fi.data_size = a.size();
-                }
-                break;
-            default: break;
-            }
-            if (!a.resident) {
-                ExtentKind kind = ExtentKind::data;
-                if (a.type == AttrType::index_allocation) {
-                    kind = ExtentKind::index;
-                } else if (n == sysfile::logfile) {
-                    kind = ExtentKind::logfile;
-                } else if (n == sysfile::badclus && a.name == u"$Bad") {
-                    kind = ExtentKind::bad;
-                } else if (is_system_record(n)) {
-                    kind = ExtentKind::system;
-                }
-                for (const auto& run : a.runs) {
-                    if (!run.sparse()) {
-                        fi.extents.push_back({static_cast<u64>(run.lcn), run.length, kind});
-                    }
-                }
-            }
-        }
+        fi = file_info_of(*parsed, n, &out);
     }
 
     void merge_extensions() {
@@ -745,17 +674,7 @@ private:
                 continue;
             }
             files[b].extensions.push_back(n);
-            // Windows and ntfs-3g can move these attributes to an extension record.
-            files[b].has_reparse = files[b].has_reparse || f.has_reparse;
-            files[b].has_object_id = files[b].has_object_id || f.has_object_id;
-            files[b].has_i30_root = files[b].has_i30_root || f.has_i30_root;
-            if (files[b].data_size == 0) {
-                files[b].data_size = f.data_size;
-            }
-            for (auto& nl : f.names) {
-                files[b].names.push_back(std::move(nl));
-            }
-            f.names.clear();
+            merge_extension_info(files[b], f);
         }
         // Compare each attribute list with the records that it points to.
         for (u64 n = 0; n < nrec_; ++n) {
@@ -1921,6 +1840,108 @@ bool read_unlinked_block(Volume& vol, const Volume::AttrView& alloc, u64 off, u6
     return true;
 }
 } // namespace
+
+FileInfo file_info_of(const RecordParse& parsed, u64 n, std::vector<Finding>* out) {
+    const auto& r = parsed.record;
+    FileInfo fi;
+    fi.flags = r.flags;
+    fi.sequence = r.sequence;
+    fi.link_count = r.link_count;
+    fi.base = r.base;
+    if (!r.in_use()) {
+        return fi;
+    }
+    fi.state = RecordState::in_use;
+    auto add = [&](Finding f) {
+        if (out != nullptr) {
+            out->push_back(std::move(f));
+        }
+    };
+    for (const auto& f : parsed.findings) {
+        if (f.code == Code::attr_header_invalid || f.code == Code::attr_runlist_invalid ||
+            f.code == Code::attr_runlist_out_of_volume || f.code == Code::attr_sizes_invalid ||
+            f.code == Code::attr_unknown_type) {
+            fi.has_bad_attrs = true;
+        }
+    }
+    fi.attrs_complete = r.attrs_complete;
+    for (const auto& a : r.attrs) {
+        switch (a.type) {
+        case AttrType::standard_information: {
+            auto si = a.resident ? StandardInformation::parse(a.value)
+                                 : Result<StandardInformation>(fail(Errc::corrupt, "non-resident"));
+            if (si) {
+                fi.has_std_info = true;
+                fi.security_id = si->extended ? si->security_id : 0;
+                fi.file_attributes = si->file_attributes;
+            } else {
+                fi.has_bad_attrs = true;
+                add(make_finding(Code::attr_value_invalid, n,
+                                 std::format("$STANDARD_INFORMATION is invalid: {}", si.error().message)));
+            }
+            break;
+        }
+        case AttrType::file_name: {
+            auto fn = a.resident ? FileNameAttr::parse(a.value)
+                                 : Result<FileNameAttr>(fail(Errc::corrupt, "it is non-resident"));
+            if (fn) {
+                fi.names.push_back({fn->parent, fn->name_space, fn->name, a.value, n});
+            } else {
+                fi.has_bad_attrs = true;
+                add(make_finding(Code::attr_value_invalid, n,
+                                 std::format("$FILE_NAME is invalid: {}", fn.error().message)));
+            }
+            break;
+        }
+        case AttrType::attribute_list: fi.has_attr_list = true; break;
+        case AttrType::reparse_point: fi.has_reparse = true; break;
+        case AttrType::object_id: fi.has_object_id = true; break;
+        case AttrType::index_root:
+            if (a.name == u"$I30") {
+                fi.has_i30_root = true;
+            }
+            break;
+        case AttrType::data:
+            if (a.name.empty() && (a.resident || a.lowest_vcn == 0)) {
+                fi.data_size = a.size();
+            }
+            break;
+        default: break;
+        }
+        if (!a.resident) {
+            ExtentKind kind = ExtentKind::data;
+            if (a.type == AttrType::index_allocation) {
+                kind = ExtentKind::index;
+            } else if (n == sysfile::logfile) {
+                kind = ExtentKind::logfile;
+            } else if (n == sysfile::badclus && a.name == u"$Bad") {
+                kind = ExtentKind::bad;
+            } else if (is_system_record(n)) {
+                kind = ExtentKind::system;
+            }
+            for (const auto& run : a.runs) {
+                if (!run.sparse()) {
+                    fi.extents.push_back({static_cast<u64>(run.lcn), run.length, kind});
+                }
+            }
+        }
+    }
+    return fi;
+}
+
+void merge_extension_info(FileInfo& base, FileInfo& ext) {
+    // Windows and ntfs-3g can move these attributes to an extension record.
+    base.has_reparse = base.has_reparse || ext.has_reparse;
+    base.has_object_id = base.has_object_id || ext.has_object_id;
+    base.has_i30_root = base.has_i30_root || ext.has_i30_root;
+    if (base.data_size == 0) {
+        base.data_size = ext.data_size;
+    }
+    for (auto& nl : ext.names) {
+        base.names.push_back(std::move(nl));
+    }
+    ext.names.clear();
+}
 
 IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name) {
     IndexWalk w;

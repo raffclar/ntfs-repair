@@ -159,6 +159,15 @@ struct CheckResult {
 
 [[nodiscard]] Result<CheckResult> check_volume(Device& dev, const CheckOptions& opts = {});
 
+// The FileInfo that one parsed record gives: everything except the fields that need other records
+// (extensions) or the $MFT bitmap (zeros_marked_used). The findings about the values of
+// $STANDARD_INFORMATION and $FILE_NAME go to out when it is not null. The checker and the repair
+// both use it, so that the repair's model of a record it wrote is the model the checker makes.
+[[nodiscard]] FileInfo file_info_of(const RecordParse& parsed, u64 n, std::vector<Finding>* out);
+// Adds what an extension record gives to the FileInfo of its base record: the names (moved out of
+// ext), and the reparse point, object id, $I30 root and data size.
+void merge_extension_info(FileInfo& base, FileInfo& ext);
+
 struct IndexWalk {
     bool structure_ok = true;
     bool complete = true; // false when entries can be missing (a root or a block that cannot be read)
