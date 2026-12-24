@@ -89,6 +89,7 @@ public:
             return std::unexpected(w.error());
         }
         writer_ = std::move(*w);
+        mft_grows_seen_ = 0;
         writer_->reserve_clusters(m.computed_bitmap);
         files_ = m.files;
 
@@ -190,6 +191,10 @@ public:
                 return s;
             }
         }
+        // The records that a step outside attempt wrote.
+        if (auto s = verify_model("the pass"); !s) {
+            return s;
+        }
         if (auto s = writer_->flush(); !s) {
             return s;
         }
@@ -219,6 +224,10 @@ public:
                     continue; // keep the bit of a record that cannot be read
                 } else if (n >= sysfile::first_normal || m.files[n].usable()) {
                     (*w)->set_mft_bit(n, m.files[n].usable());
+                } else if (m.files[n].state == RecordState::unused) {
+                    // A free record of the records 16 to 23, a FILE record or zeros (Windows leaves
+                    // them as zeros): Windows chkdsk wants its bit clear.
+                    (*w)->set_mft_bit(n, false);
                 }
             }
             log("Corrected the $MFT bitmap.");
@@ -659,7 +668,7 @@ private:
                              s.error().message);
             }
         }
-        refresh(n, rec);
+        reload(n);
         return {};
     }
 
@@ -918,6 +927,11 @@ private:
         auto s = step();
         held_ = outer;
         const bool skip = !s && writer_->changes() == changes;
+        if (s) {
+            if (auto v = verify_model(std::format("the step to {}", what)); !v) {
+                return v;
+            }
+        }
         if (!skip) {
             for (auto& l : lines) {
                 log(std::move(l));
@@ -938,7 +952,7 @@ private:
         if (auto s = writer_->free_record(n); !s) {
             return s;
         }
-        files_[n] = FileInfo{};
+        reload(n);
         out_.records_deleted.insert(n);
         log(std::format("Deleted corrupt file record segment {}.", n));
         return {};
@@ -952,22 +966,159 @@ private:
         return files_[n];
     }
 
-    void refresh(u64 n, const MftRecord& rec) {
-        auto& f = file_info(n);
-        // Keep the names that are in extension records. Only the names of rec change.
-        std::erase_if(f.names, [&](const NameLink& nl) { return nl.in_record == n; });
-        f.sequence = rec.sequence;
-        f.flags = rec.flags;
-        f.base = rec.base;
-        f.link_count = rec.link_count;
-        f.has_i30_root = rec.find(AttrType::index_root, u"$I30") != nullptr;
-        for (const auto& a : rec.attrs) {
-            if (a.type == AttrType::file_name) {
-                if (auto fn = FileNameAttr::parse(a.value); fn) {
-                    f.names.push_back({fn->parent, fn->name_space, fn->name, a.value, n});
+    // The model of the file that record n belongs to, made from its records on the disk as the
+    // checker makes it: the base record, and each extension record that the model lists for it.
+    // Gives each record and its new FileInfo. The fields that need the $MFT bitmap
+    // (zeros_marked_used) or the other records (extensions) come from the old model.
+    std::vector<std::pair<u64, FileInfo>> model_of_file(u64 n) {
+        std::vector<std::pair<u64, FileInfo>> out;
+        auto read = [&](u64 k) -> std::optional<FileInfo> {
+            auto parsed = writer_->volume().read_record(k);
+            if (!parsed) {
+                return std::nullopt;
+            }
+            FileInfo fresh = file_info_of(*parsed, k, nullptr);
+            const FileInfo& old = file_info(k);
+            // A record that is in use now does not read as zeros. A record used again for a new
+            // file has none of the extensions of the old file.
+            fresh.zeros_marked_used = fresh.usable() ? false : old.zeros_marked_used;
+            if (fresh.usable() && old.usable() && fresh.sequence == old.sequence && fresh.is_base()) {
+                fresh.extensions = old.extensions;
+            }
+            return fresh;
+        };
+        auto fresh = read(n);
+        if (!fresh) {
+            return out;
+        }
+        u64 b = n;
+        if (fresh->usable() && !fresh->is_base()) {
+            // An extension record: its names are in the model of its base record.
+            b = fresh->base.record();
+            const bool listed = b < files_.size() && std::ranges::contains(files_[b].extensions, n);
+            if (!listed) {
+                out.emplace_back(n, std::move(*fresh));
+                return out;
+            }
+            fresh = read(b);
+            if (!fresh) {
+                return out;
+            }
+        }
+        std::vector<u64> still;
+        for (u64 t : fresh->extensions) {
+            auto ext = read(t);
+            if (!ext) {
+                still.push_back(t); // not known: keep it, as the checker keeps an unreadable one
+                continue;
+            }
+            // A record that the repair freed, or that is now part of another file, is no longer
+            // an extension of this file.
+            // The record number and the sequence number, as the checker compares them.
+            if (ext->usable() && ext->base.record() == b && ext->base.sequence() == fresh->sequence) {
+                merge_extension_info(*fresh, *ext);
+                still.push_back(t);
+            }
+            out.emplace_back(t, std::move(*ext));
+        }
+        fresh->extensions = std::move(still);
+        out.emplace_back(b, std::move(*fresh));
+        return out;
+    }
+
+    // Makes the model of the file that record n belongs to again from the disk. Call it after each
+    // store, and do not change the fields of files_ one at a time.
+    void reload(u64 n) {
+        const FileInfo old = file_info(n);
+        for (auto& [k, f] : model_of_file(n)) {
+            file_info(k) = std::move(f);
+        }
+        // A record that was an extension record and is not one now (for example, it was freed)
+        // no longer gives its names to its old base record.
+        if (old.usable() && !old.is_base() && old.base.record() != n) {
+            const auto& now = file_info(n);
+            if (!now.usable() || now.base.raw != old.base.raw) {
+                for (auto& [k, f] : model_of_file(old.base.record())) {
+                    file_info(k) = std::move(f);
                 }
             }
         }
+    }
+
+    // With RepairOptions::verify_model, compares the model of each record written since the last
+    // call with the model from the disk, and fails on a difference.
+    Status verify_model(std::string_view after) {
+        // A step that makes a record can need a larger $MFT, and grow_mft stores record 0. Make
+        // the model of $MFT again here, after each step, so that no step needs to know.
+        if (writer_->mft_grows() != mft_grows_seen_) {
+            mft_grows_seen_ = writer_->mft_grows();
+            reload(sysfile::mft);
+        }
+        auto written = writer_->take_written_records();
+        if (!opts_.verify_model) {
+            return {};
+        }
+        if (auto d = model_difference(written)) {
+            return failf(Errc::verification_failed, "after {}, {}", after, *d);
+        }
+        return {};
+    }
+
+    // Compares the model of each record that the step wrote with the model from the disk. Gives
+    // the first difference, or nothing.
+    std::optional<std::string> model_difference(const std::set<u64>& written) {
+        auto names = [](const FileInfo& f) {
+            std::vector<std::tuple<u64, FileNameSpace, std::u16string, u64>> v;
+            for (const auto& nl : f.names) {
+                v.emplace_back(nl.parent.raw, nl.name_space, nl.name, nl.in_record);
+            }
+            std::ranges::sort(v);
+            return v;
+        };
+        auto extents = [](const FileInfo& f) {
+            std::vector<std::tuple<u64, u64, ExtentKind>> v;
+            for (const auto& e : f.extents) {
+                v.emplace_back(e.lcn, e.length, e.kind);
+            }
+            std::ranges::sort(v);
+            return v;
+        };
+        for (u64 w : written) {
+            for (const auto& [k, d] : model_of_file(w)) {
+                const FileInfo& m = file_info(k);
+                const char* field = nullptr;
+                if (m.state != d.state) {
+                    field = "state";
+                } else if (m.flags != d.flags) {
+                    field = "flags";
+                } else if (m.sequence != d.sequence) {
+                    field = "sequence";
+                } else if (m.link_count != d.link_count) {
+                    field = "link_count";
+                } else if (m.base.raw != d.base.raw) {
+                    field = "base";
+                } else if (!d.usable()) {
+                    continue; // the other fields of a free record are not used
+                } else if (m.has_std_info != d.has_std_info || m.has_i30_root != d.has_i30_root ||
+                           m.has_attr_list != d.has_attr_list || m.attrs_complete != d.attrs_complete ||
+                           m.has_reparse != d.has_reparse || m.has_object_id != d.has_object_id ||
+                           m.has_bad_attrs != d.has_bad_attrs) {
+                    field = "attribute flags";
+                } else if (m.security_id != d.security_id || m.file_attributes != d.file_attributes) {
+                    field = "$STANDARD_INFORMATION";
+                } else if (m.data_size != d.data_size) {
+                    field = "data_size";
+                } else if (names(m) != names(d)) {
+                    field = "names";
+                } else if (extents(m) != extents(d)) {
+                    field = "extents";
+                }
+                if (field != nullptr) {
+                    return std::format("the model of record {} has other {} than the disk", k, field);
+                }
+            }
+        }
+        return std::nullopt;
     }
 
     // Gives record n its own copy of every run that shares a cluster with another record. The
@@ -1107,15 +1258,7 @@ private:
         if (auto s = writer_->store(*rec); !s) {
             return give_back(s.error());
         }
-        auto& f = file_info(n);
-        f.extents.clear();
-        for (const auto& a : rec->attrs) {
-            for (const auto& r : a.runs) {
-                if (!a.resident && !r.sparse()) {
-                    f.extents.push_back({static_cast<u64>(r.lcn), r.length, ExtentKind::data});
-                }
-            }
-        }
+        reload(n);
         log(std::format("Cross-linked file {}: copied {} clusters to a new place.", n, moved));
         return {};
     }
@@ -1140,7 +1283,11 @@ private:
         // The file loses its own permissions, and the default can give more access. Count it, so
         // that the repair needs --allow-data-loss.
         ++out_.data_loss.security_reset;
-        return writer_->store(*rec);
+        if (auto s = writer_->store(*rec); !s) {
+            return s;
+        }
+        reload(n);
+        return {};
     }
 
     // Gives each name of file n a namespace that Windows accepts. A Win32 and DOS name that is not a
@@ -1169,19 +1316,14 @@ private:
                     continue;
                 }
                 fn->name_space = ns;
-                Bytes value = fn->serialize();
-                for (auto& nl : file_info(n).names) {
-                    if (nl.in_record == r && nl.value == a.value) {
-                        nl.name_space = ns;
-                        nl.value = value;
-                    }
-                }
-                a.value = std::move(value);
+                a.value = fn->serialize();
                 log(std::format("Correcting the namespace of the file name {} of file {:X}.", to_utf8(fn->name), n));
             }
             if (auto s = writer_->store(*rec); !s) {
                 return s;
             }
+            // The next record of the file uses the new names to choose its namespaces.
+            reload(n);
         }
         return {};
     }
@@ -1266,15 +1408,9 @@ private:
                 return std::unexpected(rec.error());
             }
             // The new record can be a free record that the checker read with old values, for
-            // example the base reference of a deleted extension record. Start from nothing.
-            auto& fi = file_info(created->ref.record());
-            fi = FileInfo{};
-            fi.state = RecordState::in_use;
-            fi.has_std_info = true;
-            fi.link_count = rec->link_count;
-            fi.security_id = spec.security_id;
-            fi.file_attributes = spec.file_attributes;
-            refresh(created->ref.record(), *rec);
+            // example the base reference of a deleted extension record. reload makes its model
+            // from the disk only.
+            reload(created->ref.record());
             extra_dirs_.insert(sysfile::root);
             log(std::format("Created the folder {} in the root directory for lost files.", to_utf8(name)));
             return created->ref;
@@ -1457,6 +1593,7 @@ private:
                 }
                 fn->parent = found;
                 const auto name = unique_name(upcase, fn->name, n, taken);
+                const bool was_dos = fn->name_space == FileNameSpace::dos;
                 fn->name_space =
                     fn->name_space == FileNameSpace::win32_and_dos ? namespace_for(name) : FileNameSpace::posix;
                 fn->name = name;
@@ -1464,6 +1601,13 @@ private:
                 ext_changed = true;
                 log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
                                 found.record()));
+                if (was_dos) {
+                    // Windows chkdsk drops such a name. The attribute list names it, so it stays,
+                    // and the file has one more name in found.000.
+                    log(std::format("Kept the DOS name {} of file {:X} as a second name, because it is in an "
+                                    "extension record.",
+                                    to_utf8(name), n));
+                }
             }
             if (ext_changed) {
                 // Check that the record fits before anything is stored.
@@ -1472,20 +1616,6 @@ private:
                 }
                 exts.push_back(std::move(*ext));
                 changed = true;
-            }
-        }
-        for (auto& ext : exts) {
-            if (auto s = writer_->store(ext); !s) {
-                return s;
-            }
-            auto& names = file_info(n).names;
-            std::erase_if(names, [&](const NameLink& nl) { return nl.in_record == ext.number; });
-            for (const auto& a : ext.attrs) {
-                if (a.type == AttrType::file_name) {
-                    if (auto fn = FileNameAttr::parse(a.value); fn) {
-                        names.push_back({fn->parent, fn->name_space, fn->name, a.value, ext.number});
-                    }
-                }
             }
         }
         if (!any_name) {
@@ -1516,10 +1646,20 @@ private:
             const auto in_base = static_cast<u16>(
                 std::ranges::count_if(rec->attrs, [](const Attribute& a) { return a.type == AttrType::file_name; }));
             rec->link_count = static_cast<u16>(in_extensions + in_base);
+            // Check that the base record fits too, before the first store: a store that fails
+            // after another store stops the repair.
+            if (auto trial = serialize_record(*rec, writer_->volume().record_size()); !trial) {
+                return std::unexpected(trial.error());
+            }
+            for (auto& ext : exts) {
+                if (auto s = writer_->store(ext); !s) {
+                    return s;
+                }
+            }
             if (auto s = writer_->store(*rec); !s) {
                 return s;
             }
-            refresh(n, *rec);
+            reload(n);
             extra_dirs_.insert(old_parents.begin(), old_parents.end());
         }
         return {};
@@ -1588,6 +1728,7 @@ private:
                                      if (auto r = writer_->rebuild_index(d, u"$I30", h, unique); !r) {
                                          return r;
                                      }
+                                     reload(d);
                                      rebuilt = true;
                                      return {};
                                  });
@@ -1682,6 +1823,7 @@ private:
         if (auto s = writer_->rebuild_index(sysfile::secure, u"$SDH", h, sdh); !s) {
             return s;
         }
+        reload(sysfile::secure);
         log(std::format("Rebuilt the $SII and $SDH indexes of $Secure ({} descriptors).", good.size()));
         return {};
     }
@@ -1695,6 +1837,7 @@ private:
     std::vector<FileInfo> files_;
     std::map<u64, u64> drops_logged_; // the directory, and the drops of same names given in the log
     std::set<u64> extra_dirs_;
+    u64 mft_grows_seen_ = 0; // writer_->mft_grows() at the last verify_model
 };
 
 } // namespace

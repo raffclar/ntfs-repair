@@ -5961,3 +5961,179 @@ TEST_CASE("a directory cycle whose names are in extension records goes to found.
     CHECK(test::find_path(ov, moved_a ? "/found.000/a/b/c/d/e/f/g/leaf.txt" : "/found.000/b/c/d/e/f/g/leaf.txt")
               .has_value());
 }
+
+TEST_CASE("the repair compares its model with the disk after each step in a debug build", "[hardening]") {
+    // The tests find a model that does not match the disk (as in Z1 of the 2026-12-24 review) only
+    // when this check is on. Every repair in the test suite then runs it.
+#ifdef NDEBUG
+    SKIP("a release build does not check the model");
+#else
+    CHECK(RepairOptions{}.verify_model);
+#endif
+}
+
+// The tests below are for the findings of the third 2026-12-24 review (AA1 and AA2).
+
+TEST_CASE("an orphan whose DOS name is in an extension record keeps that name in found.000", "[hardening]") {
+    auto dev = volume();
+    auto file = test::find_path(*dev, "/docs/LongFileName.txt");
+    REQUIRE(file.has_value());
+    const u64 ext = move_to_extension(*dev, file->record(), AttrType::file_name);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(file->record());
+        auto er = (*w)->load(ext);
+        REQUIRE(base.has_value());
+        REQUIRE(er.has_value());
+        auto* bn = base->find(AttrType::file_name);
+        auto* en = er->find(AttrType::file_name);
+        REQUIRE(bn != nullptr);
+        REQUIRE(en != nullptr);
+        // Put the DOS name in the extension record: swap the values, not the attributes.
+        if (FileNameAttr::parse(en->value)->name_space != FileNameSpace::dos) {
+            std::swap(bn->value, en->value);
+        }
+        REQUIRE(FileNameAttr::parse(en->value)->name_space == FileNameSpace::dos);
+        // Both names point to a directory that does not exist.
+        const auto lost = FileRef((*w)->volume().mft_record_count() - 1, 77);
+        for (auto* a : {bn, en}) {
+            auto fn = FileNameAttr::parse(a->value);
+            REQUIRE(fn.has_value());
+            fn->parent = lost;
+            a->value = fn->serialize();
+        }
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->store(*er).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Kept the DOS name"); }));
+    auto moved = test::find_path(ov, "/found.000/LongFileName.txt");
+    REQUIRE(moved.has_value());
+    CHECK(moved->record() == file->record());
+    CHECK(test::find_path(ov, "/found.000/LONGFI~1.TXT").has_value());
+}
+
+TEST_CASE("a bit that marks a free reserved record (16 to 23) in use is found and cleared", "[hardening]") {
+    // Windows chkdsk reports such a bit as "The master file table's (MFT) BITMAP attribute is
+    // incorrect" (the Windows oracle on pull request #7, after parent-gone-mft-full).
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(20);
+        REQUIRE(rec.has_value());
+        REQUIRE_FALSE(rec->in_use());
+        REQUIRE_FALSE((*w)->mft_bit(20));
+        (*w)->set_mft_bit(20, true);
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::mft_bitmap_mismatch_free) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto w = VolumeWriter::open(ov);
+    REQUIRE(w.has_value());
+    CHECK_FALSE((*w)->mft_bit(20));
+    for (u64 n = 0; n < 16; ++n) {
+        CHECK((*w)->mft_bit(n));
+    }
+}
+
+TEST_CASE("a bit that marks a reserved record (16 to 23) of zeros in use is found and cleared", "[hardening]") {
+    // A volume that Windows made has zeros in the records 16 to 23, not free FILE records. The
+    // Windows oracle on pull request #7 still reported "The master file table's (MFT) BITMAP
+    // attribute is incorrect" after parent-gone-mft-full, because these bits stayed set.
+    auto dev = volume();
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        for (u64 n = 16; n < 24; ++n) {
+            auto off = (*vol)->record_offset(n);
+            REQUIRE(off.has_value());
+            REQUIRE(dev->write(*off, Bytes((*vol)->record_size(), std::byte{0})).has_value());
+        }
+    }
+    REQUIRE(check_volume(*dev)->findings.empty());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        for (u64 n = 16; n < 24; ++n) {
+            (*w)->set_mft_bit(n, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::mft_bitmap_mismatch_free) == 8);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto w = VolumeWriter::open(ov);
+    REQUIRE(w.has_value());
+    for (u64 n = 0; n < 24; ++n) {
+        CAPTURE(n);
+        CHECK((*w)->mft_bit(n) == (n < 16));
+    }
+}
+
+TEST_CASE("a repair that grows $MFT does not shrink a $MFT bitmap that is longer than the records need",
+          "[hardening]") {
+    // Windows makes the $MFT bitmap longer than the records need (4104 bytes for 768 records).
+    // grow_mft cut it to the length that the records need, and Windows chkdsk then reported that
+    // the $MFT bitmap is incorrect.
+    auto dev = volume();
+    u64 len = 0;
+    u64 records = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto mft = (*w)->load(sysfile::mft);
+        REQUIRE(mft.has_value());
+        auto* bitmap = mft->find(AttrType::bitmap);
+        REQUIRE(bitmap != nullptr);
+        REQUIRE_FALSE(bitmap->resident);
+        REQUIRE(bitmap->allocated_size > bitmap->data_size + 64);
+        // Zero the bytes that the longer bitmap adds, as Windows does.
+        const u64 cs = (*w)->volume().cluster_size();
+        for (const auto& r : bitmap->runs) {
+            REQUIRE(dev->write(static_cast<u64>(r.lcn) * cs + (r.vcn == 0 ? bitmap->data_size : 0),
+                               Bytes(r.length * cs - (r.vcn == 0 ? bitmap->data_size : 0), std::byte{0}))
+                        .has_value());
+        }
+        records = mft->find(AttrType::data)->data_size / (*w)->volume().record_size();
+        len = bitmap->allocated_size;
+        bitmap->data_size = bitmap->initialized_size = len;
+        REQUIRE((*w)->store(*mft).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    REQUIRE(check_volume(*dev)->findings.empty());
+    REQUIRE(test::corrupt(*dev, "parent-gone-mft-full").has_value());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto mft = (*vol)->read_record(sysfile::mft);
+    REQUIRE(mft.has_value());
+    const auto* data = mft->record.find(AttrType::data);
+    const auto* bitmap = mft->record.find(AttrType::bitmap);
+    REQUIRE(data != nullptr);
+    REQUIRE(bitmap != nullptr);
+    // The repair grew $MFT, and the bitmap kept its length.
+    CHECK(data->data_size / (*vol)->record_size() > records);
+    CHECK(bitmap->data_size == len);
+    CHECK(check_volume(ov)->findings.empty());
+}

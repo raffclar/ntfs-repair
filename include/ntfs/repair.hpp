@@ -17,6 +17,17 @@ struct RepairOptions {
     bool assume_not_hibernated = false;
     unsigned max_passes = 4;
     std::function<void(const std::string&)> on_action;
+    // After each repair step, compare the repair's model of each record that the step wrote with
+    // the model that the checker makes from the disk, and stop the repair on a difference. On in
+    // the debug and sanitizer builds, so that the tests find a model that does not match the disk.
+    // The repair makes its model with the same function after each store, so this finds a write
+    // that is not followed by a reload. It does not check the decisions of the repair: the check
+    // after each pass does that.
+#ifdef NDEBUG
+    bool verify_model = false;
+#else
+    bool verify_model = true;
+#endif
 };
 
 // The repair actions that lose user data. The CLI writes them only with --allow-data-loss.

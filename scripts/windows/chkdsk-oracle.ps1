@@ -378,7 +378,11 @@ foreach ($spec in @(@{ Name = 'windows-4k'; Size = 96; Cluster = 4096; Damage = 
     if ($live -ne 0) { $failures.Add("$($name): ntfs-repair check exit $live on the mounted volume \\.\$letter") }
     # Keep a volume that fails for the artifact.
     if (-not $ok) { continue }
+    # Keep the volume also when a damage case on it fails, so that the case can be run again
+    # from the artifact on another machine.
+    $before = $failures.Count
     if ($spec.Damage) { Test-WindowsDamage $vhd $name }
+    if ($failures.Count -gt $before) { continue }
     Remove-Item $vhd
 }
 

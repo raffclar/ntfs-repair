@@ -68,6 +68,7 @@ Result<MftRecord> VolumeWriter::load(u64 number) {
 Status VolumeWriter::write_raw_record(u64 number, ByteSpan raw) {
     const u32 rs = vol_->record_size();
     ++device_writes_;
+    written_records_.insert(number);
     if (auto off = vol_->record_offset(number); off) {
         if (auto s = dev_.write(*off, raw); !s) {
             return s;
@@ -291,9 +292,11 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     data->initialized_size = data->allocated_size;
     data->highest_vcn = data->allocated_size / cs - 1;
 
-    // NTFS keeps the $MFT bitmap a multiple of 8 bytes long.
+    // NTFS keeps the $MFT bitmap a multiple of 8 bytes long. Windows can make it longer than the
+    // records need (4104 bytes for 768 records). Do not shrink it: Windows chkdsk then reports
+    // that the $MFT bitmap is incorrect.
     const u64 records = data->data_size / rs;
-    mft_bitmap_.resize(align_up(div_ceil(records, 8), 8), std::byte{0});
+    mft_bitmap_.resize(std::max<u64>(mft_bitmap_.size(), align_up(div_ceil(records, 8), 8)), std::byte{0});
     if (bitmap->resident) {
         bitmap->value = mft_bitmap_;
     } else {
@@ -319,6 +322,7 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     if (auto s = store(*mft); !s) {
         return s;
     }
+    ++mft_grows_;
     mft_bitmap_dirty_ = true;
     return flush();
 }

@@ -281,6 +281,8 @@ constexpr std::array kinds = {
     CorruptionKind{"parent-gone-reused-record",
                    "parent-gone, and the first free record (where the repair makes found.000) is a deleted "
                    "extension record that still names its base record."},
+    CorruptionKind{"parent-gone-mft-full", "parent-gone, and the $MFT bitmap marks every record in use, so that "
+                                           "the repair must grow $MFT to make found.000."},
     CorruptionKind{"directory-cycle", "Move /deep/a into its own child /deep/a/b, so that the root cannot reach "
                                       "either."},
     CorruptionKind{"self-overlap", "Point both halves of the $DATA runs of /docs/big.bin to the clusters of the "
@@ -421,6 +423,15 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         fn->parent = FileRef(vol.mft_record_count() - 1, 77);
         a->value = fn->serialize();
         return store(rec);
+    }
+    if (kind == "parent-gone-mft-full") {
+        w.reset();
+        TRY(corrupt_one(dev, "parent-gone"));
+        TRY_ASSIGN(w2, VolumeWriter::open(dev));
+        for (u64 n = 0; n < w2->volume().mft_record_count(); ++n) {
+            w2->set_mft_bit(n, true);
+        }
+        return w2->flush();
     }
     if (kind == "parent-gone-reused-record") {
         w.reset();

@@ -369,6 +369,24 @@
     },
     {
       "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--parent-gone-mft-full.xor.zst",
+      "description": "parent-gone, and the $MFT bitmap marks every record in use, so that the repair must grow $MFT to make found.000.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "file_name_parent_invalid",
+          "mft_bitmap_mismatch_free"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "parent-gone-mft-full",
+      "name": "fmt-4k-tree--parent-gone-mft-full",
+      "sha256": "fe60194e14d9bd740ea74e2c569be7062e7c69281ed5937f31417d09878c02e8"
+    },
+    {
+      "base": "fmt-4k-tree",
       "delta": "cases/fmt-4k-tree--directory-cycle.xor.zst",
       "description": "Move /deep/a into its own child /deep/a/b, so that the root cannot reach either.",
       "expect": {
@@ -922,6 +940,24 @@
       "kind": "parent-gone-reused-record",
       "name": "mkntfs-4k-tree--parent-gone-reused-record",
       "sha256": "b8fd26db73606e41d2b15b3bc362418c6f8b3bb38396f51e5b045e2d3a875f55"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--parent-gone-mft-full.xor.zst",
+      "description": "parent-gone, and the $MFT bitmap marks every record in use, so that the repair must grow $MFT to make found.000.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "file_name_parent_invalid",
+          "mft_bitmap_mismatch_free"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "parent-gone-mft-full",
+      "name": "mkntfs-4k-tree--parent-gone-mft-full",
+      "sha256": "8a8a99597ed700855ca61a6a7cd6b0f70c1b9967ed8aa7405814786add9c9ab5"
     },
     {
       "base": "mkntfs-4k-tree",
