@@ -600,7 +600,9 @@ private:
             // A record after the end of both bitmaps has no bit. It can be in use, as in mft_run_bad.
             const bool no_bit = n / 8 >= mft_bitmap_.size() && n / 8 >= vol_->mft_bitmap_any().size();
             fi.zeros_marked_used = bit || no_bit || test_bit(vol_->mft_bitmap_any(), n);
-            if (bit && n >= sysfile::first_normal) {
+            // Also the records 16 to 23: Windows leaves them as zeros, and reports a bit that marks
+            // one in use (see below).
+            if (bit && n >= sysfile::first_user) {
                 out.push_back(
                     make_finding(Code::mft_bitmap_mismatch_free, n,
                                  std::format("record {} is not in use but the $MFT bitmap marks it used", n)));

@@ -6049,6 +6049,45 @@ TEST_CASE("a bit that marks a free reserved record (16 to 23) in use is found an
     }
 }
 
+TEST_CASE("a bit that marks a reserved record (16 to 23) of zeros in use is found and cleared", "[hardening]") {
+    // A volume that Windows made has zeros in the records 16 to 23, not free FILE records. The
+    // Windows oracle on pull request #7 still reported "The master file table's (MFT) BITMAP
+    // attribute is incorrect" after parent-gone-mft-full, because these bits stayed set.
+    auto dev = volume();
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        for (u64 n = 16; n < 24; ++n) {
+            auto off = (*vol)->record_offset(n);
+            REQUIRE(off.has_value());
+            REQUIRE(dev->write(*off, Bytes((*vol)->record_size(), std::byte{0})).has_value());
+        }
+    }
+    REQUIRE(check_volume(*dev)->findings.empty());
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        for (u64 n = 16; n < 24; ++n) {
+            (*w)->set_mft_bit(n, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::mft_bitmap_mismatch_free) == 8);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto w = VolumeWriter::open(ov);
+    REQUIRE(w.has_value());
+    for (u64 n = 0; n < 24; ++n) {
+        CAPTURE(n);
+        CHECK((*w)->mft_bit(n) == (n < 16));
+    }
+}
+
 TEST_CASE("a repair that grows $MFT does not shrink a $MFT bitmap that is longer than the records need",
           "[hardening]") {
     // Windows makes the $MFT bitmap longer than the records need (4104 bytes for 768 records).

@@ -224,8 +224,9 @@ public:
                     continue; // keep the bit of a record that cannot be read
                 } else if (n >= sysfile::first_normal || m.files[n].usable()) {
                     (*w)->set_mft_bit(n, m.files[n].usable());
-                } else if (m.files[n].state == RecordState::unused && !m.files[n].zeros_marked_used) {
-                    // A free FILE record of the records 16 to 23: Windows chkdsk wants its bit clear.
+                } else if (m.files[n].state == RecordState::unused) {
+                    // A free record of the records 16 to 23, a FILE record or zeros (Windows leaves
+                    // them as zeros): Windows chkdsk wants its bit clear.
                     (*w)->set_mft_bit(n, false);
                 }
             }

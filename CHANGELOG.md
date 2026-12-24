@@ -81,7 +81,7 @@ All notable changes to this project are in this file. The format follows
 - A repair that must grow `$MFT` stopped in the debug and sanitizer builds, because the repair
   did not make its model of `$MFT` again.
 - `check` reports, and `repair` clears, a `$MFT` bitmap bit that marks one of the free reserved
-  records 16 to 23 in use. Windows chkdsk reports it as "The master file table's (MFT) BITMAP
+  records 16 to 23 in use, also when the record is zeros, as Windows leaves them. Windows chkdsk reports it as "The master file table's (MFT) BITMAP
   attribute is incorrect".
 - A repair that grew `$MFT` cut the `$MFT` bitmap to the length that the records need. Windows
   makes it longer (4104 bytes for 768 records), and Windows chkdsk then reported the bitmap as
