@@ -75,6 +75,11 @@ struct RepairResult {
 // The findings (cleanup or worse) in after whose code and record are not in before.
 [[nodiscard]] std::vector<std::string> new_problems(const CheckResult& before, const CheckResult& after);
 
+// The count of repairable findings that the pass loop compares to see progress. It counts the
+// findings over the cap of each code too (CheckResult::suppressed), when a kept finding of that
+// code is repairable.
+[[nodiscard]] u64 repairable_count(const CheckResult& r);
+
 // Describes the data loss of a repair in one sentence, for example "deletes 2 file records".
 [[nodiscard]] std::string describe(const DataLoss& loss);
 

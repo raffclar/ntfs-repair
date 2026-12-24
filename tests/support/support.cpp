@@ -278,6 +278,13 @@ constexpr std::array kinds = {
     CorruptionKind{"bad-security-id", "Give /docs/big.bin a security id that $Secure does not have."},
     CorruptionKind{"sii-empty", "Empty the $SII index of $Secure."},
     CorruptionKind{"parent-gone", "Point the $FILE_NAME of /deep/a/b/c to a directory that does not exist."},
+    CorruptionKind{"parent-gone-reused-record",
+                   "parent-gone, and the first free record (where the repair makes found.000) is a deleted "
+                   "extension record that still names its base record."},
+    CorruptionKind{"directory-cycle", "Move /deep/a into its own child /deep/a/b, so that the root cannot reach "
+                                      "either."},
+    CorruptionKind{"self-overlap", "Point both halves of the $DATA runs of /docs/big.bin to the clusters of the "
+                                   "first half."},
     CorruptionKind{"cross-link", "Make /docs/other.bin use the first clusters of /docs/big.bin."},
     CorruptionKind{"logfile-unclean", "Write a $LogFile restart page that says the log is not clean."},
     CorruptionKind{"torn-index-block", "Break the update sequence of the first index block of /many."},
@@ -413,6 +420,50 @@ Status corrupt_one(Device& dev, std::string_view kind) {
         auto fn = FileNameAttr::parse(a->value);
         fn->parent = FileRef(vol.mft_record_count() - 1, 77);
         a->value = fn->serialize();
+        return store(rec);
+    }
+    if (kind == "parent-gone-reused-record") {
+        w.reset();
+        TRY(corrupt_one(dev, "parent-gone"));
+        TRY_ASSIGN(w2, VolumeWriter::open(dev));
+        TRY_ASSIGN(owner, load_path(*w2, dev, "/docs/notes.txt"));
+        // allocate_record gives the record that the repair later uses for found.000.
+        TRY_ASSIGN(ref, w2->allocate_record());
+        MftRecord ext;
+        ext.number = ref.record();
+        ext.sequence = ref.sequence();
+        // A deleted extension record, as Windows leaves it: the in-use flag is clear, and the
+        // base reference stays.
+        ext.flags = 0;
+        ext.base = owner.ref();
+        TRY(w2->store(ext));
+        w2->set_mft_bit(ext.number, false);
+        return w2->flush();
+    }
+    if (kind == "directory-cycle") {
+        TRY_ASSIGN(b, find_path(dev, "/deep/a/b"));
+        TRY_ASSIGN(rec, load_path(*w, dev, "/deep/a"));
+        for (auto& a : rec.attrs) {
+            if (a.type == AttrType::file_name) {
+                auto fn = FileNameAttr::parse(a.value);
+                if (!fn) {
+                    return std::unexpected(fn.error());
+                }
+                fn->parent = b;
+                a.value = fn->serialize();
+            }
+        }
+        return store(rec);
+    }
+    if (kind == "self-overlap") {
+        TRY_ASSIGN(rec, load_path(*w, dev, "/docs/big.bin"));
+        auto* d = rec.find(AttrType::data);
+        const u64 half = runlist_clusters(d->runs) / 2;
+        auto start = runlist_lookup(d->runs, 0);
+        if (!start || half == 0) {
+            return failf(Errc::invalid_argument, "/docs/big.bin has no runs to overlap");
+        }
+        d->runs = {Run{0, *start, half}, Run{half, *start, runlist_clusters(d->runs) - half}};
         return store(rec);
     }
     if (kind == "cross-link") {

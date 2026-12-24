@@ -70,6 +70,12 @@ All notable changes to this project are in this file. The format follows
   attribute list, attributes in extension records, `$MFTMirr` restores, the choice of the boot
   sector and the `$LogFile` restart page, runs that are not in the volume, GPT tables, the mount
   check of partitions, `found.000` names, and index and attribute list updates.
+- `found.000` was left out of the root index when the repair made it in a record that was a
+  deleted extension record. The repair then refused to write.
+- A rewrite of a system file record (records 0 to 23) for its instance tags no longer drops,
+  cuts or changes its attributes. A system record with a corrupt attribute header is not
+  rewritten.
+- A directory on a cycle whose names are in extension records now moves to `found.000`.
 
 ## [0.1.0] - 2026-12-19
 

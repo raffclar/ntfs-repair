@@ -18,25 +18,6 @@ bool needs_repair(const CheckResult& r) {
            r.model.cluster_bitmap_wrong;
 }
 
-// The pass loop compares this count before and after a pass. The check keeps only some findings
-// of each code, so count the findings over the limit too. Otherwise a pass that fixes many
-// findings of a code that is over the limit seems to make no progress. A suppressed finding counts
-// when a kept finding of its code is repairable: the kept ones are the only ones that say so.
-u64 repairable_count(const CheckResult& r) {
-    std::set<Code> repairable_codes;
-    u64 n = 0;
-    for (const auto& f : r.findings) {
-        if (f.repairable) {
-            ++n;
-            repairable_codes.insert(f.code);
-        }
-    }
-    for (const auto& [code, k] : r.suppressed) {
-        n += repairable_codes.contains(code) ? k : 0;
-    }
-    return n;
-}
-
 // The records that share at least one cluster with another record. The records that the
 // repair deleted have no extents, so they do not count.
 std::set<u64> records_sharing_clusters(const std::vector<FileInfo>& files, u64 clusters) {
@@ -479,12 +460,22 @@ private:
             }
         }
         // The checker does not repair the attributes of a system record (records 0 to 23). It
-        // rewrites such a record only for its instance tags, its order or its record number. A
-        // system file cannot get a hole, so these steps would delete the attribute, for example
-        // $SDS of $Secure or $DATA of $MFT.
-        if (n < sysfile::first_normal) {
+        // rewrites such a record only for its instance tags, its order or its record number. So
+        // for a system record do only that: no attribute is dropped, cut or changed. A system
+        // file cannot get a hole, so a dropped attribute would be, for example, $SDS of $Secure
+        // or $DATA of $MFT.
+        const bool system = n < sysfile::first_normal;
+        if (system) {
             bad_offsets.clear();
             size_offsets.clear();
+            // The parse stopped at a bad attribute header. A store would cut the attributes
+            // after it, so leave the record as it is.
+            if (!rec.attrs_complete) {
+                note(std::format("System file record segment {} has a corrupt attribute header, so it was not "
+                                 "rewritten. Use Windows chkdsk to repair it.",
+                                 n));
+                return {};
+            }
         }
         const u64 clusters = writer_->volume().cluster_count();
         const u64 cs = writer_->volume().cluster_size();
@@ -501,18 +492,18 @@ private:
             if (!drop && size_offsets.contains(a.offset_in_record) && !a.resident) {
                 drop = !fix_attribute_header(pieces, a, n, clusters, cs, loss, made_sparse, sparse_pieces);
             }
-            if (!drop && a.type == AttrType::standard_information) {
+            if (!drop && !system && a.type == AttrType::standard_information) {
                 drop = !a.resident || !StandardInformation::parse(a.value);
             }
             // The check accepts a compression unit of 0 or 4 (16 clusters), and 4 for a compressed
             // attribute. Write 4 for a compressed attribute and 0 for any other.
-            if (!drop && !a.resident) {
+            if (!drop && !system && !a.resident) {
                 const bool compressed = (a.flags & attr_flags::compression_mask) != 0;
                 if ((a.compression_unit != 0 && a.compression_unit != 4) || (compressed && a.compression_unit == 0)) {
                     a.compression_unit = compressed ? 4 : 0;
                 }
             }
-            if (!drop && a.type == AttrType::file_name) {
+            if (!drop && !system && a.type == AttrType::file_name) {
                 drop = !a.resident || !FileNameAttr::parse(a.value);
             }
             if (drop) {
@@ -523,7 +514,8 @@ private:
                 // example of a record that reads as zeros) is in DataLoss::names_lost.
                 if (a.type == AttrType::index_allocation && a.name == u"$I30" &&
                     !bad_offsets.contains(a.offset_in_record)) {
-                    extra_dirs_.insert(n);
+                    // The blocks can be in an extension record. The index is in the base record.
+                    extra_dirs_.insert(rec.is_base() ? n : rec.base.record());
                     dropped_i30_blocks = true;
                     continue;
                 }
@@ -583,7 +575,7 @@ private:
 
         if (std::ranges::none_of(rec.attrs,
                                  [](const Attribute& a) { return a.type == AttrType::standard_information; }) &&
-            rec.is_base()) {
+            rec.is_base() && !system) {
             // $FILE_NAME holds a copy of the times and the file attributes. Use it, and the flags of
             // $DATA, so that the file keeps its hidden, system, sparse and compressed state.
             StandardInformation si;
@@ -617,7 +609,9 @@ private:
             log(std::format("Inserted a new $STANDARD_INFORMATION attribute in file {:#x}.", n));
         }
         const bool has_root = rec.find(AttrType::index_root, u"$I30") != nullptr;
-        if (has_root && !rec.is_directory()) {
+        if (system) {
+            // The directory flag and the link count of a system file are not changed.
+        } else if (has_root && !rec.is_directory()) {
             rec.flags |= record_flags::directory;
             log(std::format("Marked file {:#x} as a directory (it has a $I30 index).", n));
         } else if (!has_root && rec.is_directory()) {
@@ -627,7 +621,7 @@ private:
         // Count the names in the extension records too. The checker merged them into files_. A DOS
         // name counts, as Windows counts it.
         const auto links = static_cast<u16>(file_info(n).names.size());
-        if (rec.is_base() && links > 0 && rec.link_count != links) {
+        if (!system && rec.is_base() && links > 0 && rec.link_count != links) {
             log(std::format("Corrected the link count of file {:#x} from {} to {}.", n, rec.link_count, links));
             rec.link_count = links;
         }
@@ -964,6 +958,8 @@ private:
         std::erase_if(f.names, [&](const NameLink& nl) { return nl.in_record == n; });
         f.sequence = rec.sequence;
         f.flags = rec.flags;
+        f.base = rec.base;
+        f.link_count = rec.link_count;
         f.has_i30_root = rec.find(AttrType::index_root, u"$I30") != nullptr;
         for (const auto& a : rec.attrs) {
             if (a.type == AttrType::file_name) {
@@ -1269,7 +1265,15 @@ private:
             if (!rec) {
                 return std::unexpected(rec.error());
             }
-            file_info(created->ref.record()).state = RecordState::in_use;
+            // The new record can be a free record that the checker read with old values, for
+            // example the base reference of a deleted extension record. Start from nothing.
+            auto& fi = file_info(created->ref.record());
+            fi = FileInfo{};
+            fi.state = RecordState::in_use;
+            fi.has_std_info = true;
+            fi.link_count = rec->link_count;
+            fi.security_id = spec.security_id;
+            fi.file_attributes = spec.file_attributes;
             refresh(created->ref.record(), *rec);
             extra_dirs_.insert(sysfile::root);
             log(std::format("Created the folder {} in the root directory for lost files.", to_utf8(name)));
@@ -1419,6 +1423,71 @@ private:
                             found.record()));
         }
         rec->attrs = std::move(keep);
+        // The names in the extension records move too. Only the value of each $FILE_NAME
+        // changes, so the attribute list stays correct. A DOS name cannot be dropped there (the
+        // list names it), so it moves too, as a POSIX name. With no found.000 (only DOS names
+        // must go), the names there stay.
+        std::vector<MftRecord> exts;
+        std::set<u64> ext_numbers;
+        for (const auto& nl : file_info(n).names) {
+            if (nl.in_record != n && found.raw != 0) {
+                ext_numbers.insert(nl.in_record);
+            }
+        }
+        for (u64 e : ext_numbers) {
+            auto ext = writer_->load(e);
+            if (!ext) {
+                return std::unexpected(ext.error());
+            }
+            bool ext_changed = false;
+            for (auto& a : ext->attrs) {
+                auto fn = a.type == AttrType::file_name ? FileNameAttr::parse(a.value) : Result<FileNameAttr>();
+                if (a.type != AttrType::file_name || !fn) {
+                    continue;
+                }
+                any_name = true;
+                const u64 p = fn->parent.record();
+                const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
+                                       files_[p].sequence == fn->parent.sequence();
+                if (parent_ok && !move_all) {
+                    continue;
+                }
+                if (parent_ok) {
+                    old_parents.insert(p);
+                }
+                fn->parent = found;
+                const auto name = unique_name(upcase, fn->name, n, taken);
+                fn->name_space =
+                    fn->name_space == FileNameSpace::win32_and_dos ? namespace_for(name) : FileNameSpace::posix;
+                fn->name = name;
+                a.value = fn->serialize();
+                ext_changed = true;
+                log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
+                                found.record()));
+            }
+            if (ext_changed) {
+                // Check that the record fits before anything is stored.
+                if (auto trial = serialize_record(*ext, writer_->volume().record_size()); !trial) {
+                    return std::unexpected(trial.error());
+                }
+                exts.push_back(std::move(*ext));
+                changed = true;
+            }
+        }
+        for (auto& ext : exts) {
+            if (auto s = writer_->store(ext); !s) {
+                return s;
+            }
+            auto& names = file_info(n).names;
+            std::erase_if(names, [&](const NameLink& nl) { return nl.in_record == ext.number; });
+            for (const auto& a : ext.attrs) {
+                if (a.type == AttrType::file_name) {
+                    if (auto fn = FileNameAttr::parse(a.value); fn) {
+                        names.push_back({fn->parent, fn->name_space, fn->name, a.value, ext.number});
+                    }
+                }
+            }
+        }
         if (!any_name) {
             FileNameAttr fn;
             fn.parent = found;
@@ -1545,6 +1614,11 @@ private:
         if (!rec) {
             return std::unexpected(rec.error());
         }
+        // The store of the new indexes would delete the attributes after a bad header. The
+        // writer refuses it, so stop here, before the hashes in $SDS change.
+        if (!rec->attrs_complete) {
+            return fail(Errc::unsupported, "$Secure has a corrupt attribute header");
+        }
         auto view = vol.attribute(*rec, AttrType::data, u"$SDS");
         if (!view) {
             return std::unexpected(view.error());
@@ -1624,6 +1698,25 @@ private:
 };
 
 } // namespace
+
+// The pass loop compares this count before and after a pass. The check keeps only some findings
+// of each code, so count the findings over the limit too. Otherwise a pass that fixes many
+// findings of a code that is over the limit seems to make no progress. A suppressed finding counts
+// when a kept finding of its code is repairable: the kept ones are the only ones that say so.
+u64 repairable_count(const CheckResult& r) {
+    std::set<Code> repairable_codes;
+    u64 n = 0;
+    for (const auto& f : r.findings) {
+        if (f.repairable) {
+            ++n;
+            repairable_codes.insert(f.code);
+        }
+    }
+    for (const auto& [code, k] : r.suppressed) {
+        n += repairable_codes.contains(code) ? k : 0;
+    }
+    return n;
+}
 
 std::vector<std::string> new_problems(const CheckResult& before, const CheckResult& after) {
     // A problem is its code and its record. A repair that fixes a problem in one place and makes

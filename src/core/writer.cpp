@@ -89,6 +89,15 @@ Status VolumeWriter::check_attribute_set(const MftRecord& rec) {
     if (!old || !old->in_use()) {
         return {};
     }
+    // The parse of a record stops at a bad attribute header, so a store deletes the attributes
+    // after it. The repair counts that loss for a file. A system file (records 0 to 23) must keep
+    // every attribute, so refuse it there.
+    if (rec.number < sysfile::first_normal && !old->attrs_complete) {
+        return failf(Errc::unsupported,
+                     "system file record segment {} has a corrupt attribute header, and a store would delete the "
+                     "attributes after it",
+                     rec.number);
+    }
     if (old->is_base() && old->find(AttrType::attribute_list) == nullptr) {
         return {};
     }
