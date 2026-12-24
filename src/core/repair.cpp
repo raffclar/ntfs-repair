@@ -250,6 +250,86 @@ public:
         return (*w)->flush();
     }
 
+    // One flipped bit in the header of a record that is good otherwise. When the record parses
+    // with the field put right and nothing else is wrong, write the field back. Returns the number
+    // of records that it corrected.
+    // - The allocated size is not the record size: the record is corrupt. For a system record the
+    //   repair then takes the file as missing (for $Extend: it moved $Quota, $ObjId and $Reparse
+    //   to found.000).
+    // - The base reference names a record that does not list this one, and the record holds
+    //   $STANDARD_INFORMATION, which an extension record never holds: the repair deleted it as a
+    //   stray extension record (for $Secure: the whole security index).
+    Result<u64> fix_record_headers(const CheckResult& state) {
+        enum class Field { size, base };
+        std::vector<std::pair<u64, Field>> todo;
+        const auto& files = state.model.files;
+        for (u64 n = 0; n < files.size(); ++n) {
+            if (files[n].state == RecordState::corrupt) {
+                todo.emplace_back(n, Field::size);
+            }
+        }
+        for (const auto& f : state.findings) {
+            if (f.code == Code::extension_record_orphan && f.record && *f.record < files.size() &&
+                files[*f.record].has_std_info) {
+                todo.emplace_back(*f.record, Field::base);
+            }
+        }
+        if (todo.empty()) {
+            return 0;
+        }
+        auto w = VolumeWriter::open(dev_);
+        if (!w) {
+            return std::unexpected(w.error());
+        }
+        auto& vol = (*w)->volume();
+        const u32 rs = vol.record_size();
+        const u64 clusters = vol.cluster_count();
+        u64 fixed = 0;
+        for (const auto& [n, field] : todo) {
+            auto raw = vol.read_record_raw(n);
+            if (!raw || raw->size() != rs || get<u32>(*raw, 0) != magic_file) {
+                continue;
+            }
+            Bytes candidate = *raw;
+            std::string what;
+            if (field == Field::size) {
+                if (get<u32>(*raw, 0x1C) == rs) {
+                    continue;
+                }
+                put<u32>(candidate, 0x1C, rs);
+                what = std::format("the allocated size in the header of file record segment {} ({} to {})", n,
+                                   get<u32>(*raw, 0x1C), rs);
+            } else {
+                put<u64>(candidate, 0x20, 0);
+                what = std::format("the base record reference of file record segment {} ({:X} to 0): it is a base "
+                                   "record",
+                                   n, FileRef(get<u64>(*raw, 0x20)).record());
+            }
+            Bytes copy = candidate;
+            if (!apply_fixups(copy)) {
+                continue;
+            }
+            auto p = parse_record(copy, n, clusters);
+            if (!p || !p->record.in_use() || !p->record.attrs_complete || !p->findings.empty()) {
+                continue;
+            }
+            std::vector<Finding> found;
+            const FileInfo fi = file_info_of(*p, n, &found);
+            if (fi.has_bad_attrs || !found.empty() || (field == Field::base && !fi.has_std_info)) {
+                continue;
+            }
+            if (auto s = (*w)->write_raw_record(n, candidate); !s) {
+                return std::unexpected(s.error());
+            }
+            ++fixed;
+            log(std::format("Corrected {}.", what));
+        }
+        if (auto s = (*w)->flush(); !s) {
+            return std::unexpected(s.error());
+        }
+        return fixed;
+    }
+
     Status set_dirty(bool dirty) {
         auto w = VolumeWriter::open(dev_);
         if (!w) {
@@ -1622,7 +1702,7 @@ private:
         return fail(Errc::no_space, "the names found.000 to found.999 are all in use");
     }
 
-    Status recover_orphans(const std::set<u64>& orphans) {
+    Status recover_orphans(const std::set<u64>& all) {
         // An orphan whose names all have a valid parent goes back to that parent. Make found.000
         // only when an orphan must go there.
         auto parent_ok = [&](const NameLink& nl) {
@@ -1630,6 +1710,24 @@ private:
             return p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
                    files_[p].sequence == nl.parent.sequence();
         };
+        // The files in $Extend ($Quota, $ObjId, $Reparse, $UsnJrnl) are system files. When the
+        // repair cannot use $Extend, keep them where they are: in found.000 Windows cannot find them.
+        std::set<u64> orphans;
+        for (u64 n : all) {
+            if (n < files_.size() &&
+                std::ranges::any_of(
+                    files_[n].names,
+                    [&](const NameLink& nl) { return nl.parent.record() == sysfile::extend && !parent_ok(nl); })) {
+                note(std::format("File {:X} is in $Extend, which the repair cannot use, so it was not moved to "
+                                 "found.000.",
+                                 n));
+                continue;
+            }
+            orphans.insert(n);
+        }
+        if (orphans.empty()) {
+            return {};
+        }
         // A directory whose names all have a valid parent is an orphan because the root cannot
         // reach it: it is in a cycle (A is in B, and B is in A), or under a directory that is in a
         // cycle. Walk up its parents. When the walk comes back to a directory, that directory is
@@ -2303,6 +2401,16 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
                 return std::unexpected(s.error());
             }
         }
+    }
+    // A header fix makes a record usable again, so the passes must plan from a new check.
+    if (auto fixed = r.fix_record_headers(state); !fixed) {
+        return std::unexpected(fixed.error());
+    } else if (*fixed > 0) {
+        auto fresh = recheck();
+        if (!fresh) {
+            return std::unexpected(fresh.error());
+        }
+        state = std::move(*fresh);
     }
     u64 last = ~0ULL;
     for (unsigned pass = 0; pass < opts.max_passes && needs_repair(state); ++pass) {

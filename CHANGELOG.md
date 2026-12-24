@@ -108,6 +108,14 @@ All notable changes to this project are in this file. The format follows
 - `check` reports, and `repair` clears, a `$MFT` bitmap bit that marks one of the free reserved
   records 16 to 23 in use, also when the record is zeros, as Windows leaves them. Windows chkdsk reports it as "The master file table's (MFT) BITMAP
   attribute is incorrect".
+- A record whose header gives the wrong allocated size (one flipped bit) and is good otherwise
+  gets the right size back. Before, the record counted as corrupt: for `$Extend` the repair moved
+  `$Quota`, `$ObjId` and `$Reparse` to `found.000`.
+- A record whose base record reference is flipped, so that it looks like an extension record that
+  its base does not list, is no longer deleted when it holds `$STANDARD_INFORMATION` (only a base
+  record holds it). The repair clears the reference. Before, a flip in `$Secure` deleted it.
+- The files in `$Extend` no longer move to `found.000` when the repair cannot use `$Extend`.
+  Windows looks for them in `$Extend`. The repair log says so.
 - The `$MFTMirr` repair copied a `$MFT` record of the records 1 to 3 over its clean mirror copy
   when the `$MFT` copy parsed but had a bad attribute value (a bit flip in the name of
   `$LogFile`). The root index then lost the name. When only the mirror copy is clean, the repair
