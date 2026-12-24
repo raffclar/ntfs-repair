@@ -292,9 +292,11 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     data->initialized_size = data->allocated_size;
     data->highest_vcn = data->allocated_size / cs - 1;
 
-    // NTFS keeps the $MFT bitmap a multiple of 8 bytes long.
+    // NTFS keeps the $MFT bitmap a multiple of 8 bytes long. Windows can make it longer than the
+    // records need (4104 bytes for 768 records). Do not shrink it: Windows chkdsk then reports
+    // that the $MFT bitmap is incorrect.
     const u64 records = data->data_size / rs;
-    mft_bitmap_.resize(align_up(div_ceil(records, 8), 8), std::byte{0});
+    mft_bitmap_.resize(std::max<u64>(mft_bitmap_.size(), align_up(div_ceil(records, 8), 8)), std::byte{0});
     if (bitmap->resident) {
         bitmap->value = mft_bitmap_;
     } else {

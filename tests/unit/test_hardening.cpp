@@ -6048,3 +6048,53 @@ TEST_CASE("a bit that marks a free reserved record (16 to 23) in use is found an
         CHECK((*w)->mft_bit(n));
     }
 }
+
+TEST_CASE("a repair that grows $MFT does not shrink a $MFT bitmap that is longer than the records need",
+          "[hardening]") {
+    // Windows makes the $MFT bitmap longer than the records need (4104 bytes for 768 records).
+    // grow_mft cut it to the length that the records need, and Windows chkdsk then reported that
+    // the $MFT bitmap is incorrect.
+    auto dev = volume();
+    u64 len = 0;
+    u64 records = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto mft = (*w)->load(sysfile::mft);
+        REQUIRE(mft.has_value());
+        auto* bitmap = mft->find(AttrType::bitmap);
+        REQUIRE(bitmap != nullptr);
+        REQUIRE_FALSE(bitmap->resident);
+        REQUIRE(bitmap->allocated_size > bitmap->data_size + 64);
+        // Zero the bytes that the longer bitmap adds, as Windows does.
+        const u64 cs = (*w)->volume().cluster_size();
+        for (const auto& r : bitmap->runs) {
+            REQUIRE(dev->write(static_cast<u64>(r.lcn) * cs + (r.vcn == 0 ? bitmap->data_size : 0),
+                               Bytes(r.length * cs - (r.vcn == 0 ? bitmap->data_size : 0), std::byte{0}))
+                        .has_value());
+        }
+        records = mft->find(AttrType::data)->data_size / (*w)->volume().record_size();
+        len = bitmap->allocated_size;
+        bitmap->data_size = bitmap->initialized_size = len;
+        REQUIRE((*w)->store(*mft).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    REQUIRE(check_volume(*dev)->findings.empty());
+    REQUIRE(test::corrupt(*dev, "parent-gone-mft-full").has_value());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto mft = (*vol)->read_record(sysfile::mft);
+    REQUIRE(mft.has_value());
+    const auto* data = mft->record.find(AttrType::data);
+    const auto* bitmap = mft->record.find(AttrType::bitmap);
+    REQUIRE(data != nullptr);
+    REQUIRE(bitmap != nullptr);
+    // The repair grew $MFT, and the bitmap kept its length.
+    CHECK(data->data_size / (*vol)->record_size() > records);
+    CHECK(bitmap->data_size == len);
+    CHECK(check_volume(ov)->findings.empty());
+}
