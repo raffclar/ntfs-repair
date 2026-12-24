@@ -5773,3 +5773,191 @@ TEST_CASE("a directory under a cycle of directories stays under it when the cycl
     auto via_b = test::find_path(ov, "/found.000/b/a/docs/readme.txt");
     CHECK(via_a.has_value() != via_b.has_value());
 }
+
+// The tests below are for the findings of the 2026-12-24 review (Z1 to Z4).
+
+TEST_CASE("a directory whose index blocks in an extension record are bad is not made worse", "[hardening]") {
+    // The writer cannot update an $ATTRIBUTE_LIST, so the repair cannot drop the blocks from the
+    // extension record. It must then leave both records as they are: a root that points to
+    // dropped blocks is worse than blocks with a bad runlist.
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    const u64 ext = move_to_extension(*dev, many->record(), AttrType::index_allocation, u"$I30");
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ext);
+        REQUIRE(rec.has_value());
+        auto* alloc = rec->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(alloc != nullptr);
+        alloc->runs.front().lcn = static_cast<i64>((*w)->volume().cluster_count() + 10);
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto raw_record = [](Device& d, u64 n) {
+        auto vol = Volume::open(d);
+        REQUIRE(vol.has_value());
+        auto raw = (*vol)->read_record_raw(n);
+        REQUIRE(raw.has_value());
+        return *raw;
+    };
+    const Bytes base_before = raw_record(*dev, many->record());
+    const Bytes ext_before = raw_record(*dev, ext);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->before.count(Code::attr_runlist_out_of_volume) == 1);
+    CHECK(repair_regressions(*r).empty());
+    CHECK(std::ranges::any_of(r->actions, [&](const std::string& a) {
+        return a.starts_with(std::format("Did not rewrite file record segment {}", ext));
+    }));
+    CHECK(raw_record(ov, many->record()) == base_before);
+    CHECK(raw_record(ov, ext) == ext_before);
+}
+
+TEST_CASE("a rewrite of a system record for its instance tags does not cut the attributes after a bad header",
+          "[hardening]") {
+    auto dev = volume();
+    std::size_t sds_index = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(sysfile::secure);
+        REQUIRE(rec.has_value());
+        REQUIRE(rec->attrs.size() >= 4);
+        // Two attributes with the same instance tag put the record in the rewrite set.
+        rec->attrs[1].instance = rec->attrs[0].instance;
+        auto raw = serialize_record(*rec, static_cast<u32>((*w)->volume().record_size()));
+        REQUIRE(raw.has_value());
+        // Give $DATA $SDS a length that is not a multiple of 8: a bad attribute header. The
+        // indexes $SDH and $SII are after it.
+        const auto sds = std::ranges::find_if(rec->attrs, [](const Attribute& a) { return a.name == u"$SDS"; });
+        REQUIRE(sds != rec->attrs.end());
+        sds_index = static_cast<std::size_t>(sds - rec->attrs.begin());
+        REQUIRE(sds_index + 1 < rec->attrs.size());
+        std::size_t pos = get<u16>(*raw, 0x14);
+        for (std::size_t i = 0; i < sds_index; ++i) {
+            pos += get<u32>(*raw, pos + 4);
+        }
+        put<u32>(*raw, pos + 4, get<u32>(*raw, pos + 4) + 1);
+        REQUIRE((*w)->write_raw_record(sysfile::secure, *raw).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE(before->count(Code::attr_instance_duplicate) == 1);
+    REQUIRE(before->count(Code::attr_header_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->data_loss.attribute_tails_cut == 0);
+    CHECK(std::ranges::none_of(r->actions,
+                               [](const std::string& a) { return a.starts_with("Deleted the corrupt end"); }));
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto raw = (*vol)->read_record_raw(sysfile::secure);
+    REQUIRE(raw.has_value());
+    REQUIRE(apply_fixups(*raw).has_value());
+    auto p = parse_record(*raw, sysfile::secure, (*vol)->cluster_count());
+    REQUIRE(p.has_value());
+    // The attributes before the bad header are still there, and so is the bad one with the
+    // indexes after it.
+    CHECK(p->record.attrs.size() == sds_index);
+    CHECK(std::ranges::any_of(p->findings, [](const Finding& f) { return f.code == Code::attr_header_invalid; }));
+}
+
+TEST_CASE("a rewrite of a system record for its instance tags keeps its $STANDARD_INFORMATION", "[hardening]") {
+    auto dev = volume();
+    Bytes si_before;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(sysfile::secure);
+        REQUIRE(rec.has_value());
+        REQUIRE(rec->attrs.size() >= 2);
+        rec->attrs[1].instance = rec->attrs[0].instance;
+        auto* si = rec->find(AttrType::standard_information);
+        REQUIRE(si != nullptr);
+        // Too short to parse: a file would get a new one.
+        si->value.resize(16);
+        si_before = si->value;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->before.count(Code::attr_instance_duplicate) == 1);
+    CHECK(r->after.count(Code::attr_instance_duplicate) == 0);
+    CHECK(r->data_loss.attributes_deleted == 0);
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto sec = (*vol)->read_record(sysfile::secure);
+    REQUIRE(sec.has_value());
+    const auto* si = sec->record.find(AttrType::standard_information);
+    REQUIRE(si != nullptr);
+    CHECK(si->value == si_before);
+}
+
+TEST_CASE("the progress count of a repair includes the findings over the cap of a repairable code", "[hardening]") {
+    // The pass loop stops when this count does not go down. With a cap of 1, a pass that repairs
+    // 3 of 4 findings of a code keeps one finding of it both before and after. Only the
+    // suppressed count shows the progress.
+    auto finding = [](Code c, bool repairable) {
+        Finding f;
+        f.code = c;
+        f.repairable = repairable;
+        return f;
+    };
+    CheckResult before;
+    before.findings = {finding(Code::file_name_parent_invalid, true), finding(Code::volume_dirty, false)};
+    before.suppressed[Code::file_name_parent_invalid] = 3;
+    // A code with no repairable kept finding does not count, also when it has suppressed ones.
+    before.suppressed[Code::volume_dirty] = 5;
+    CHECK(repairable_count(before) == 4);
+    CheckResult after;
+    after.findings = {finding(Code::file_name_parent_invalid, true)};
+    CHECK(repairable_count(after) == 1);
+    CHECK(repairable_count(after) < repairable_count(before));
+}
+
+TEST_CASE("a directory cycle whose names are in extension records goes to found.000", "[hardening]") {
+    // As in the test above, but the names of /deep/a and /deep/a/b are in extension records. The
+    // repair must move the name where it is: a base record with no name to move breaks nothing,
+    // and the next pass finds the same cycle.
+    auto dev = volume();
+    auto a = test::find_path(*dev, "/deep/a");
+    auto b = test::find_path(*dev, "/deep/a/b");
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    const u64 a_ext = move_to_extension(*dev, a->record(), AttrType::file_name);
+    move_to_extension(*dev, b->record(), AttrType::file_name);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(a_ext);
+        REQUIRE(rec.has_value());
+        auto* at = rec->find(AttrType::file_name);
+        REQUIRE(at != nullptr);
+        auto fn = FileNameAttr::parse(at->value);
+        REQUIRE(fn.has_value());
+        fn->parent = *b;
+        at->value = fn->serialize();
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    REQUIRE_FALSE(before->findings.empty());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto moved_a = test::find_path(ov, "/found.000/a");
+    auto moved_b = test::find_path(ov, "/found.000/b");
+    CHECK(moved_a.has_value() != moved_b.has_value());
+    CHECK(test::find_path(ov, moved_a ? "/found.000/a/b/c/d/e/f/g/leaf.txt" : "/found.000/b/c/d/e/f/g/leaf.txt")
+              .has_value());
+}

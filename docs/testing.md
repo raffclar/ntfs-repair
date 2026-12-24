@@ -13,7 +13,7 @@
 | Devices, overlay | `test_device.cpp` |
 | Undo journal | `test_journal.cpp`: undo restores every byte|
 | Whole volumes | `test_volume.cpp`: seven geometries check clean, empty and filled. `$MFT` growth |
-| Damage and repair | `test_corruption.cpp`: supports 23 kinds of damage, can repair, and is checked by a second checker run |
+| Damage and repair | `test_corruption.cpp`: every kind of damage that `ntfs-fixture kinds` lists, can repair, and is checked by a second checker run |
 | Image fixtures | `test_fixtures.cpp`: every base and case in `tests/fixtures/manifest.json` |
 | Robustness | `test_robustness.cpp`: A check to make sure random damage never crashes and a repair does not cause damage |
 | Fuzz regressions | `fuzz/regressions/*`, Checks for input issues with various volume types and situations |

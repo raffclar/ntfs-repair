@@ -351,6 +351,59 @@
     },
     {
       "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--parent-gone-reused-record.xor.zst",
+      "description": "parent-gone, and the first free record (where the repair makes found.000) is a deleted extension record that still names its base record.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "file_name_parent_invalid",
+          "index_entry_name_missing"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "parent-gone-reused-record",
+      "name": "fmt-4k-tree--parent-gone-reused-record",
+      "sha256": "e42ae022d9926ac383726ebc25e9ca08d5a8a779f00fb0e89179c66fc53aebf1"
+    },
+    {
+      "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--directory-cycle.xor.zst",
+      "description": "Move /deep/a into its own child /deep/a/b, so that the root cannot reach either.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "directory_unreachable",
+          "file_name_not_indexed"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "directory-cycle",
+      "name": "fmt-4k-tree--directory-cycle",
+      "sha256": "877bcf5845b2bd00fd86b5ba9c3bdcf7bbfa7177fb8dcd0892fc8205da7037ad"
+    },
+    {
+      "base": "fmt-4k-tree",
+      "delta": "cases/fmt-4k-tree--self-overlap.xor.zst",
+      "description": "Point both halves of the $DATA runs of /docs/big.bin to the clusters of the first half.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "cluster_cross_linked"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "self-overlap",
+      "name": "fmt-4k-tree--self-overlap",
+      "sha256": "cc7c15639389715193c84b47a9e1c38eb9f2766a23f6954893674dedd2fe9abb"
+    },
+    {
+      "base": "fmt-4k-tree",
       "delta": "cases/fmt-4k-tree--cross-link.xor.zst",
       "description": "Make /docs/other.bin use the first clusters of /docs/big.bin.",
       "expect": {
@@ -851,6 +904,59 @@
       "kind": "parent-gone",
       "name": "mkntfs-4k-tree--parent-gone",
       "sha256": "8ed249e15786f9d4597a450589fe40244573a853c121024804dbc570ae89aa62"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--parent-gone-reused-record.xor.zst",
+      "description": "parent-gone, and the first free record (where the repair makes found.000) is a deleted extension record that still names its base record.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "file_name_parent_invalid",
+          "index_entry_name_missing"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "parent-gone-reused-record",
+      "name": "mkntfs-4k-tree--parent-gone-reused-record",
+      "sha256": "b8fd26db73606e41d2b15b3bc362418c6f8b3bb38396f51e5b045e2d3a875f55"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--directory-cycle.xor.zst",
+      "description": "Move /deep/a into its own child /deep/a/b, so that the root cannot reach either.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "directory_unreachable",
+          "file_name_not_indexed"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "directory-cycle",
+      "name": "mkntfs-4k-tree--directory-cycle",
+      "sha256": "75e543629a258770ed966140492945f154c193a221c550551a4c60bf23633122"
+    },
+    {
+      "base": "mkntfs-4k-tree",
+      "delta": "cases/mkntfs-4k-tree--self-overlap.xor.zst",
+      "description": "Point both halves of the $DATA runs of /docs/big.bin to the clusters of the first half.",
+      "expect": {
+        "check_exit": 3,
+        "clean_after_repair": true,
+        "codes": [
+          "cluster_cross_linked"
+        ],
+        "needs_discard_log": false,
+        "repair_exit": 1
+      },
+      "kind": "self-overlap",
+      "name": "mkntfs-4k-tree--self-overlap",
+      "sha256": "fcd42521694b95a70579c38ca42920c01a8e8a6ed618393052c271821b9b1f3e"
     },
     {
       "base": "mkntfs-4k-tree",
