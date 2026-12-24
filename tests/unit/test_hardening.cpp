@@ -5791,13 +5791,21 @@ TEST_CASE("a directory under a cycle of directories stays under it when the cycl
 
 // The tests below are for the findings of the 2026-12-24 review (Z1 to Z4).
 
-TEST_CASE("a directory whose index blocks in an extension record are bad is not made worse", "[hardening]") {
-    // The writer cannot update an $ATTRIBUTE_LIST, so the repair cannot drop the blocks from the
-    // extension record. It must then leave both records as they are: a root that points to
-    // dropped blocks is worse than blocks with a bad runlist.
+TEST_CASE("a directory whose index blocks in an extension record are bad gets a valid index", "[hardening]") {
+    // Z3 of the 2026-12-24 review. store_file updates the $ATTRIBUTE_LIST, so the repair can drop
+    // the blocks from the extension record. The root in the base record must then not point to
+    // them, and the rebuild gives back every name.
     auto dev = volume();
     auto many = test::find_path(*dev, "/many");
     REQUIRE(many.has_value());
+    const auto names_before = [&] {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(many->record());
+        REQUIRE(rec.has_value());
+        return walk_index(**vol, rec->record, u"$I30").entries.size();
+    }();
+    REQUIRE(names_before >= 40);
     const u64 ext = move_to_extension(*dev, many->record(), AttrType::index_allocation, u"$I30");
     {
         auto w = VolumeWriter::open(*dev);
@@ -5810,25 +5818,24 @@ TEST_CASE("a directory whose index blocks in an extension record are bad is not 
         REQUIRE((*w)->store(*rec).has_value());
         REQUIRE((*w)->flush().has_value());
     }
-    auto raw_record = [](Device& d, u64 n) {
-        auto vol = Volume::open(d);
-        REQUIRE(vol.has_value());
-        auto raw = (*vol)->read_record_raw(n);
-        REQUIRE(raw.has_value());
-        return *raw;
-    };
-    const Bytes base_before = raw_record(*dev, many->record());
-    const Bytes ext_before = raw_record(*dev, ext);
     OverlayDevice ov(*dev);
     auto r = repair_volume(ov, {});
     REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
     CHECK(r->before.count(Code::attr_runlist_out_of_volume) == 1);
-    CHECK(repair_regressions(*r).empty());
-    CHECK(std::ranges::any_of(r->actions, [&](const std::string& a) {
-        return a.starts_with(std::format("Did not rewrite file record segment {}", ext));
-    }));
-    CHECK(raw_record(ov, many->record()) == base_before);
-    CHECK(raw_record(ov, ext) == ext_before);
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(many->record());
+    REQUIRE(rec.has_value());
+    auto walk = walk_index(**vol, rec->record, u"$I30");
+    CHECK(walk.structure_ok);
+    CHECK(walk.complete);
+    CHECK(walk.findings.empty());
+    CHECK(walk.entries.size() == names_before);
 }
 
 TEST_CASE("a rewrite of a system record for its instance tags does not cut the attributes after a bad header",
@@ -5989,7 +5996,7 @@ TEST_CASE("the repair compares its model with the disk after each step in a debu
 
 // The tests below are for the findings of the third 2026-12-24 review (AA1 and AA2).
 
-TEST_CASE("an orphan whose DOS name is in an extension record keeps that name in found.000", "[hardening]") {
+TEST_CASE("an orphan whose DOS name is in an extension record loses that name in found.000", "[hardening]") {
     auto dev = volume();
     auto file = test::find_path(*dev, "/docs/LongFileName.txt");
     REQUIRE(file.has_value());
@@ -6027,11 +6034,17 @@ TEST_CASE("an orphan whose DOS name is in an extension record keeps that name in
     REQUIRE(r.has_value());
     CHECK(r->clean);
     CHECK(r->after.findings.empty());
-    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Kept the DOS name"); }));
+    // store_file makes the attribute list again, so the DOS name can go, as Windows chkdsk drops
+    // it. The Win32 name becomes a POSIX name, and the link count is 1.
     auto moved = test::find_path(ov, "/found.000/LongFileName.txt");
     REQUIRE(moved.has_value());
     CHECK(moved->record() == file->record());
-    CHECK(test::find_path(ov, "/found.000/LONGFI~1.TXT").has_value());
+    CHECK_FALSE(test::find_path(ov, "/found.000/LONGFI~1.TXT").has_value());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(file->record());
+    REQUIRE(rec.has_value());
+    CHECK(rec->record.link_count == 1);
 }
 
 TEST_CASE("a bit that marks a free reserved record (16 to 23) in use is found and cleared", "[hardening]") {
@@ -6656,6 +6669,50 @@ TEST_CASE("an $R index larger than its record is rebuilt in index blocks", "[har
     CHECK(walk.structure_ok);
     CHECK(walk.blocks > 0);
     CHECK(walk.entries.size() == 300);
+}
+
+TEST_CASE("a directory whose index blocks in an extension record are dropped keeps a valid index when the "
+          "rebuild is skipped",
+          "[hardening]") {
+    // As the Y4 test, with the blocks in an extension record: the root in the base record must
+    // not point to the dropped blocks.
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    const u64 ext = move_to_extension(*dev, many->record(), AttrType::index_allocation, u"$I30");
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ext);
+        REQUIRE(rec.has_value());
+        auto* alloc = rec->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(alloc != nullptr);
+        alloc->runs.front().lcn = static_cast<i64>((*w)->volume().cluster_count() + 10);
+        REQUIRE((*w)->store(*rec).has_value());
+        // No free cluster for the new index blocks, so the rebuild in the pass is skipped.
+        for (u64 c = 0; c < (*w)->volume().cluster_count(); ++c) {
+            (*w)->set_cluster_bits(c, 1, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    RepairOptions opts;
+    opts.max_passes = 1;
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, opts);
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Emptied index $I30"); }));
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(many->record());
+    REQUIRE(rec.has_value());
+    CHECK((*vol)->attribute(rec->record, AttrType::index_allocation, u"$I30").has_value() == false);
+    auto walk = walk_index(**vol, rec->record, u"$I30");
+    CHECK(walk.structure_ok);
+    CHECK(walk.complete);
+    CHECK(walk.findings.empty());
 }
 
 TEST_CASE("a repair that grows $MFT does not shrink a $MFT bitmap that is longer than the records need",

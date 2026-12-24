@@ -460,8 +460,9 @@ private:
     }
 
     // Stores rec. When rec is part of a file with an $ATTRIBUTE_LIST, write all the records of the
-    // file with store_file, so that the list follows a change to the attributes of rec.
-    Status store_record(const MftRecord& rec) {
+    // file with store_file, so that the list follows a change to the attributes of rec. edit can
+    // change the other records of the file in the same store.
+    Status store_record(const MftRecord& rec, const std::function<Status(FileRecords&)>& edit = {}) {
         if (rec.is_base() && rec.find(AttrType::attribute_list) == nullptr) {
             return writer_->store(rec);
         }
@@ -480,6 +481,11 @@ private:
             *it = rec;
         } else {
             file->extensions.push_back(rec);
+        }
+        if (edit) {
+            if (auto s = edit(*file); !s) {
+                return s;
+            }
         }
         if (auto s = writer_->store_file(*file); !s) {
             return s;
@@ -730,7 +736,19 @@ private:
         // Count the loss before the first store, so that the gate sees it also when a later
         // store fails. A failed store stops the repair (see pass()).
         out_.data_loss += loss;
-        if (auto s = store_record(rec); !s) {
+        // Blocks of $I30 that were in an extension record: the root is in the base record. Empty it
+        // in the same store, and drop the $I30 $BITMAP wherever it is (see empty_i30_root).
+        std::function<Status(FileRecords&)> edit;
+        if (dropped_i30_blocks && !rec.is_base()) {
+            edit = [&](FileRecords& file) -> Status {
+                for (auto& e : file.extensions) {
+                    std::erase_if(e.attrs,
+                                  [](const Attribute& a) { return a.name == u"$I30" && a.type == AttrType::bitmap; });
+                }
+                return empty_i30_root(file.base.number, file.base.attrs);
+            };
+        }
+        if (auto s = store_record(rec, edit); !s) {
             return s;
         }
         for (auto& ext : later) {
@@ -1152,6 +1170,24 @@ private:
             fresh = read(b);
             if (!fresh) {
                 return out;
+            }
+        }
+        // store_file can move an attribute to a new extension record. The list of the base record
+        // names each record that holds a piece of the file.
+        if (fresh->usable() && fresh->has_attr_list) {
+            if (auto base = writer_->volume().read_record(b); base) {
+                if (auto bytes =
+                        writer_->volume().read_attribute(base->record, AttrType::attribute_list, {}, 16ULL << 20);
+                    bytes) {
+                    if (auto list = parse_attribute_list(*bytes); list) {
+                        for (const auto& e : *list) {
+                            const u64 t = e.ref.record();
+                            if (t != b && !std::ranges::contains(fresh->extensions, t)) {
+                                fresh->extensions.push_back(t);
+                            }
+                        }
+                    }
+                }
             }
         }
         std::vector<u64> still;

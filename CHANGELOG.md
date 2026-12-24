@@ -100,8 +100,9 @@ All notable changes to this project are in this file. The format follows
   cuts or changes its attributes. A system record with a corrupt attribute header is not
   rewritten.
 - A directory on a cycle whose names are in extension records now moves to `found.000`. A DOS
-  name in an extension record cannot be dropped, so the file keeps it in `found.000` as a second
-  name (Windows chkdsk drops it). The repair log says so.
+  name in an extension record is dropped there, as Windows chkdsk drops it.
+- A directory whose `$I30` index blocks are in an extension record and must be dropped gets an
+  empty index root in its base record, in the same write, and then a rebuilt index.
 - A repair that must grow `$MFT` stopped in the debug and sanitizer builds, because the repair
   did not make its model of `$MFT` again.
 - `check` reports, and `repair` clears, a `$MFT` bitmap bit that marks one of the free reserved
