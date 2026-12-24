@@ -114,6 +114,9 @@ All notable changes to this project are in this file. The format follows
 - A record whose base record reference is flipped, so that it looks like an extension record that
   its base does not list, is no longer deleted when it holds `$STANDARD_INFORMATION` (only a base
   record holds it). The repair clears the reference. Before, a flip in `$Secure` deleted it.
+- When two files in a directory have the same name (a flipped bit in one name), the index rebuild
+  keeps one entry, and the next pass now moves the other file to `found.000`. Before, the pass put
+  it back in the directory, the rebuild dropped it again, and the repair left an orphan.
 - The files in `$Extend` no longer move to `found.000` when the repair cannot use `$Extend`.
   Windows looks for them in `$Extend`. The repair log says so.
 - The `$MFTMirr` repair copied a `$MFT` record of the records 1 to 3 over its clean mirror copy

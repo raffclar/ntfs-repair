@@ -1169,7 +1169,7 @@ TEST_CASE("an MBR on a 4Kn disk image is read with 4096-byte sectors", "[hardeni
     CHECK(p->front().has_ntfs_signature);
 }
 
-TEST_CASE("a file whose entry the rebuild drops for a name that is already used loses its name", "[hardening]") {
+TEST_CASE("a file whose entry the rebuild drops for a name that is already used goes to found.000", "[hardening]") {
     auto dev = volume();
     auto ref = test::find_path(*dev, "/docs/notes.txt");
     REQUIRE(ref.has_value());
@@ -1191,9 +1191,16 @@ TEST_CASE("a file whose entry the rebuild drops for a name that is already used 
     auto rep = repair_volume(ov, {});
     REQUIRE(rep.has_value());
     CHECK(rep->passes >= 1);
-    // The rebuild keeps one entry other.bin. The file of the dropped entry stays an orphan that no
-    // directory lists, so a user cannot find it: its name is lost.
-    CHECK(rep->data_loss.names_lost == 1);
+    // The rebuild keeps one entry other.bin. The next pass moves the file of the dropped entry to
+    // found.000, so a user can still find it. Before, it stayed an orphan and lost its name.
+    CHECK(rep->clean);
+    CHECK(rep->data_loss.names_lost == 0);
+    auto moved = test::find_path(ov, "/found.000/other.bin");
+    auto kept = test::find_path(ov, "/docs/other.bin");
+    REQUIRE(moved.has_value());
+    REQUIRE(kept.has_value());
+    CHECK(moved->record() != kept->record());
+    CHECK((moved->record() == ref->record() || kept->record() == ref->record()));
 }
 
 TEST_CASE("a hole in a split attribute counts the clusters of all pieces", "[hardening]") {
@@ -1733,6 +1740,62 @@ TEST_CASE("a flipped base reference in $Secure is cleared and $Secure is not del
     auto secure = test::find_path(ov, "/$Secure");
     REQUIRE(secure.has_value());
     CHECK(secure->record() == sysfile::secure);
+}
+
+TEST_CASE("a file whose name a flip makes the same as another name in its directory goes to found.000", "[hardening]") {
+    // Bit-flip seed 89: the name file-0030.txt in the record of that file became file-0034.txt,
+    // the name of another file in the directory. The index rebuild kept one entry for the name,
+    // and the next pass put the other file back, where the rebuild dropped it again. The repair
+    // then left an orphan.
+    auto dev = volume();
+    auto a = test::find_path(*dev, "/many/file-0030.txt");
+    auto b = test::find_path(*dev, "/many/file-0034.txt");
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    u32 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+    }
+    Bytes raw(rs);
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto off = (*vol)->record_offset(a->record());
+        REQUIRE(off.has_value());
+        REQUIRE(dev->read(*off, raw).has_value());
+    }
+    // The last digit of the name: character 8 of the name, after the 0x42 bytes of the header of
+    // the $FILE_NAME value.
+    u64 at = get<u16>(raw, 0x14);
+    u64 digit = 0;
+    while (at + 8 <= rs && get<u32>(raw, at) != 0xFFFF'FFFF) {
+        if (get<u32>(raw, at) == static_cast<u32>(AttrType::file_name)) {
+            digit = at + get<u16>(raw, at + 0x14) + 0x42 + 2 * 8;
+            break;
+        }
+        at += get<u32>(raw, at + 4);
+    }
+    REQUIRE(digit != 0);
+    REQUIRE(get<u16>(raw, digit) == u'0');
+    Bytes four(2);
+    put<u16>(four, 0, u'4');
+    poke_record(*dev, a->record(), digit, four);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& act : r->actions) {
+        UNSCOPED_INFO(act);
+    }
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    // Both files can be reached: one in /many, the other in found.000.
+    auto kept = test::find_path(ov, "/many/file-0034.txt");
+    auto moved = test::find_path(ov, "/found.000/file-0034.txt");
+    REQUIRE(kept.has_value());
+    REQUIRE(moved.has_value());
+    CHECK(std::set<u64>{kept->record(), moved->record()} == std::set<u64>{a->record(), b->record()});
 }
 
 TEST_CASE("the files in $Extend do not move to found.000 when $Extend cannot be used", "[hardening]") {
