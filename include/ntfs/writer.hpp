@@ -47,8 +47,11 @@ public:
     Status write_raw_record(u64 number, ByteSpan raw);
     Status free_record(u64 number);
     [[nodiscard]] Result<FileRef> allocate_record();
-    // Adds at least add_records free records to the end of the $MFT.
+    // Adds at least add_records free records to the end of the $MFT. It stores record 0.
     Status grow_mft(u64 add_records);
+    // How many times grow_mft added records. A caller that keeps a model of record 0 makes it
+    // again when this changes.
+    [[nodiscard]] u64 mft_grows() const noexcept { return mft_grows_; }
 
     [[nodiscard]] bool mft_bit(u64 number) const noexcept;
     void set_mft_bit(u64 number, bool used);
@@ -92,6 +95,7 @@ private:
     Device& dev_;
     std::unique_ptr<Volume> vol_;
     u64 device_writes_ = 0;
+    u64 mft_grows_ = 0;
     std::set<u64> written_records_;
     u64 bitmap_changes_ = 0;
     Bytes mft_bitmap_;

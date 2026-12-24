@@ -75,7 +75,11 @@ All notable changes to this project are in this file. The format follows
 - A rewrite of a system file record (records 0 to 23) for its instance tags no longer drops,
   cuts or changes its attributes. A system record with a corrupt attribute header is not
   rewritten.
-- A directory on a cycle whose names are in extension records now moves to `found.000`.
+- A directory on a cycle whose names are in extension records now moves to `found.000`. A DOS
+  name in an extension record cannot be dropped, so the file keeps it in `found.000` as a second
+  name (Windows chkdsk drops it). The repair log says so.
+- A repair that must grow `$MFT` stopped in the debug and sanitizer builds, because the repair
+  did not make its model of `$MFT` again.
 
 ## [0.1.0] - 2026-12-19
 

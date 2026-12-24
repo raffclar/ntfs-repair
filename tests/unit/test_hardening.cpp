@@ -5971,3 +5971,50 @@ TEST_CASE("the repair compares its model with the disk after each step in a debu
     CHECK(RepairOptions{}.verify_model);
 #endif
 }
+
+// The tests below are for the findings of the third 2026-12-24 review (AA1 and AA2).
+
+TEST_CASE("an orphan whose DOS name is in an extension record keeps that name in found.000", "[hardening]") {
+    auto dev = volume();
+    auto file = test::find_path(*dev, "/docs/LongFileName.txt");
+    REQUIRE(file.has_value());
+    const u64 ext = move_to_extension(*dev, file->record(), AttrType::file_name);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto base = (*w)->load(file->record());
+        auto er = (*w)->load(ext);
+        REQUIRE(base.has_value());
+        REQUIRE(er.has_value());
+        auto* bn = base->find(AttrType::file_name);
+        auto* en = er->find(AttrType::file_name);
+        REQUIRE(bn != nullptr);
+        REQUIRE(en != nullptr);
+        // Put the DOS name in the extension record: swap the values, not the attributes.
+        if (FileNameAttr::parse(en->value)->name_space != FileNameSpace::dos) {
+            std::swap(bn->value, en->value);
+        }
+        REQUIRE(FileNameAttr::parse(en->value)->name_space == FileNameSpace::dos);
+        // Both names point to a directory that does not exist.
+        const auto lost = FileRef((*w)->volume().mft_record_count() - 1, 77);
+        for (auto* a : {bn, en}) {
+            auto fn = FileNameAttr::parse(a->value);
+            REQUIRE(fn.has_value());
+            fn->parent = lost;
+            a->value = fn->serialize();
+        }
+        REQUIRE((*w)->store(*base).has_value());
+        REQUIRE((*w)->store(*er).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Kept the DOS name"); }));
+    auto moved = test::find_path(ov, "/found.000/LongFileName.txt");
+    REQUIRE(moved.has_value());
+    CHECK(moved->record() == file->record());
+    CHECK(test::find_path(ov, "/found.000/LONGFI~1.TXT").has_value());
+}

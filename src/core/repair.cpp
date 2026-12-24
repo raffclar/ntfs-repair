@@ -1000,16 +1000,22 @@ private:
                 return out;
             }
         }
+        std::vector<u64> still;
         for (u64 t : fresh->extensions) {
             auto ext = read(t);
             if (!ext) {
+                still.push_back(t); // not known: keep it, as the checker keeps an unreadable one
                 continue;
             }
-            if (ext->usable()) {
+            // A record that the repair freed, or that is now part of another file, is no longer
+            // an extension of this file.
+            if (ext->usable() && ext->base.record() == b) {
                 merge_extension_info(*fresh, *ext);
+                still.push_back(t);
             }
             out.emplace_back(t, std::move(*ext));
         }
+        fresh->extensions = std::move(still);
         out.emplace_back(b, std::move(*fresh));
         return out;
     }
@@ -1381,9 +1387,14 @@ private:
             spec.directory = true;
             spec.file_attributes = file_attr::directory | file_attr::hidden | file_attr::system;
             spec.security_id = files_[sysfile::root].security_id;
+            const u64 grows = writer_->mft_grows();
             auto created = writer_->create_file(spec);
             if (!created) {
                 return std::unexpected(created.error());
+            }
+            // The new record can need a larger $MFT, and grow_mft stores record 0.
+            if (writer_->mft_grows() != grows) {
+                reload(sysfile::mft);
             }
             auto rec = writer_->load(created->ref.record());
             if (!rec) {
@@ -1575,6 +1586,7 @@ private:
                 }
                 fn->parent = found;
                 const auto name = unique_name(upcase, fn->name, n, taken);
+                const bool was_dos = fn->name_space == FileNameSpace::dos;
                 fn->name_space =
                     fn->name_space == FileNameSpace::win32_and_dos ? namespace_for(name) : FileNameSpace::posix;
                 fn->name = name;
@@ -1582,6 +1594,13 @@ private:
                 ext_changed = true;
                 log(std::format("Recovering orphaned file {} ({:X}) into directory file {:X}.", to_utf8(name), n,
                                 found.record()));
+                if (was_dos) {
+                    // Windows chkdsk drops such a name. The attribute list names it, so it stays,
+                    // and the file has one more name in found.000.
+                    log(std::format("Kept the DOS name {} of file {:X} as a second name, because it is in an "
+                                    "extension record.",
+                                    to_utf8(name), n));
+                }
             }
             if (ext_changed) {
                 // Check that the record fits before anything is stored.
@@ -1590,11 +1609,6 @@ private:
                 }
                 exts.push_back(std::move(*ext));
                 changed = true;
-            }
-        }
-        for (auto& ext : exts) {
-            if (auto s = writer_->store(ext); !s) {
-                return s;
             }
         }
         if (!any_name) {
@@ -1625,6 +1639,16 @@ private:
             const auto in_base = static_cast<u16>(
                 std::ranges::count_if(rec->attrs, [](const Attribute& a) { return a.type == AttrType::file_name; }));
             rec->link_count = static_cast<u16>(in_extensions + in_base);
+            // Check that the base record fits too, before the first store: a store that fails
+            // after another store stops the repair.
+            if (auto trial = serialize_record(*rec, writer_->volume().record_size()); !trial) {
+                return std::unexpected(trial.error());
+            }
+            for (auto& ext : exts) {
+                if (auto s = writer_->store(ext); !s) {
+                    return s;
+                }
+            }
             if (auto s = writer_->store(*rec); !s) {
                 return s;
             }

@@ -28,6 +28,7 @@
     "sii-empty": 3,
     "parent-gone": 3,
     "parent-gone-reused-record": 3,
+    "parent-gone-mft-full": 3,
     "directory-cycle": 3,
     "self-overlap": 3,
     "cross-link": 3,

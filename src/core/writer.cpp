@@ -320,6 +320,7 @@ Status VolumeWriter::grow_mft(u64 add_records) {
     if (auto s = store(*mft); !s) {
         return s;
     }
+    ++mft_grows_;
     mft_bitmap_dirty_ = true;
     return flush();
 }
