@@ -108,6 +108,10 @@ All notable changes to this project are in this file. The format follows
 - `check` reports, and `repair` clears, a `$MFT` bitmap bit that marks one of the free reserved
   records 16 to 23 in use, also when the record is zeros, as Windows leaves them. Windows chkdsk reports it as "The master file table's (MFT) BITMAP
   attribute is incorrect".
+- The `$MFTMirr` repair copied a `$MFT` record of the records 1 to 3 over its clean mirror copy
+  when the `$MFT` copy parsed but had a bad attribute value (a bit flip in the name of
+  `$LogFile`). The root index then lost the name. When only the mirror copy is clean, the repair
+  now restores the record from it.
 - A repair that grew `$MFT` cut the `$MFT` bitmap to the length that the records need. Windows
   makes it longer (4104 bytes for 768 records), and Windows chkdsk then reported the bitmap as
   incorrect. The bitmap now keeps its length.

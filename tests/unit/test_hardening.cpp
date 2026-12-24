@@ -1657,6 +1657,54 @@ TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     CHECK(record_bytes(*dev, sysfile::root) == root);
 }
 
+TEST_CASE("a $MFT record of the mirror range with a bad name is restored from its clean $MFTMirr copy", "[hardening]") {
+    // A bit flip in the name length of the $FILE_NAME of $LogFile (record 2) in $MFT: the record
+    // still parses, so the mirror repair took it as the good copy and copied it over the clean
+    // mirror copy. The root index then lost $LogFile.
+    auto dev = volume();
+    u64 off = 0;
+    u32 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        auto at = (*vol)->record_offset(sysfile::logfile);
+        REQUIRE(at.has_value());
+        off = *at;
+    }
+    Bytes raw(rs);
+    REQUIRE(dev->read(off, raw).has_value());
+    // Walk the attributes of the record to the $FILE_NAME value.
+    u64 a = get<u16>(raw, 0x14);
+    u64 name_length = 0;
+    while (a + 8 <= rs && get<u32>(raw, a) != 0xFFFF'FFFF) {
+        if (get<u32>(raw, a) == static_cast<u32>(AttrType::file_name)) {
+            name_length = a + get<u16>(raw, a + 0x14) + 0x40;
+            break;
+        }
+        a += get<u32>(raw, a + 4);
+    }
+    REQUIRE(name_length != 0);
+    REQUIRE(name_length % 512 < 510); // not a byte that the fixups replace
+    REQUIRE(dev->write(off + name_length, Bytes{std::byte{0xFF}}).has_value());
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_value_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& act : r->actions) {
+        UNSCOPED_INFO(act);
+    }
+    CHECK(std::ranges::contains(r->actions, std::string("Restored $MFT record 2 from $MFTMirr.")));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(r->data_loss.any());
+    auto log = test::find_path(ov, "/$LogFile");
+    REQUIRE(log.has_value());
+    CHECK(log->record() == sysfile::logfile);
+}
+
 TEST_CASE("growing the $MFT writes the records after its data size", "[hardening]") {
     auto dev = volume();
     u64 rs = 0;

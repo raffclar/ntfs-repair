@@ -401,7 +401,9 @@ public:
 
 private:
     // Windows keeps only records 0 to 3 of the mirror current. For each record, keep the copy
-    // that passes the fixups and parses, and prefer the $MFT copy when both are good.
+    // that passes the fixups and parses, and prefer the $MFT copy when both are good. A copy can
+    // parse and still have a bad attribute value (a bit flip in a name). When only the mirror copy
+    // is clean, restore the record from it. Not record 0: its mirror copy can hold old runs.
     Status fix_mirror() {
         auto& vol = writer_->volume();
         auto rec = vol.read_record(sysfile::mftmirr);
@@ -424,6 +426,20 @@ private:
             auto p = parse_record(copy, i, clusters);
             return p && p->record.in_use() && p->record.attrs_complete;
         };
+        // A good copy with no bad attribute and no finding of the parse.
+        auto clean = [&](const Bytes& raw, u64 i) {
+            Bytes copy = raw;
+            if (!apply_fixups(copy)) {
+                return false;
+            }
+            auto p = parse_record(copy, i, clusters);
+            if (!p || !p->record.in_use() || !p->record.attrs_complete || !p->findings.empty()) {
+                return false;
+            }
+            std::vector<Finding> found;
+            const FileInfo fi = file_info_of(*p, i, &found);
+            return !fi.has_bad_attrs && found.empty();
+        };
         for (u64 i = 0; i < count; ++i) {
             auto primary = vol.read_record_raw(i);
             auto mirror = vol.read_runs(d->runs, i * rs, rs);
@@ -442,7 +458,8 @@ private:
                 continue;
             }
             const bool m_ok = mirror && good(*mirror, i);
-            if (p_ok) {
+            const bool use_mirror = p_ok && m_ok && i != sysfile::mft && !clean(*primary, i) && clean(*mirror, i);
+            if (p_ok && !use_mirror) {
                 if (auto s = writer_->write_stream(d->runs, i * rs, *primary); !s) {
                     return s;
                 }
@@ -452,6 +469,8 @@ private:
                     return s;
                 }
                 log(std::format("Restored $MFT record {} from $MFTMirr.", i));
+                // The later steps (an index rebuild) must see the restored record.
+                reload(i);
             } else {
                 log(std::format("Both copies of $MFT record {} are corrupt; neither copy was written.", i));
             }
