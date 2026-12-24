@@ -4979,7 +4979,7 @@ TEST_CASE("a first piece is not made sparse when the attribute list gives anothe
     auto dev = volume();
     auto big = test::find_path(*dev, "/docs/big.bin");
     REQUIRE(big.has_value());
-    split_data(*dev, big->record(), 0, 0, 2);
+    const u64 half = split_data(*dev, big->record(), 0, 0, 2) / 2;
     {
         // The run of the first piece is outside the volume. A hole needs the sizes of all pieces,
         // and the list does not agree with the next piece.
@@ -4997,7 +4997,22 @@ TEST_CASE("a first piece is not made sparse when the attribute list gives anothe
     auto r = repair_volume(*dev, {});
     INFO((r.has_value() ? std::string() : r.error().message));
     REQUIRE(r.has_value());
-    CHECK(r->data_loss.ranges_zeroed == 0);
+    for (const auto& x : r->actions) {
+        UNSCOPED_INFO("action: " << x);
+    }
+    // The list is made again first. Only then the run outside the volume becomes a hole, which
+    // ends where the second piece starts: the second piece keeps its data.
+    CHECK(r->before.count(Code::attr_list_entry_dangling) == 1);
+    CHECK(r->clean);
+    CHECK(r->data_loss.ranges_zeroed == 1);
+    CHECK(r->data_loss.attributes_deleted == 0);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto base = (*vol)->read_record(big->record());
+    REQUIRE(base.has_value());
+    auto view = (*vol)->attribute(base->record, AttrType::data);
+    REQUIRE(view.has_value());
+    CHECK(view->first.highest_vcn + 1 == half);
 }
 
 TEST_CASE("a damaged $BITMAP of the mirror copy does not make a run of free zero records bad", "[hardening]") {
@@ -5776,13 +5791,21 @@ TEST_CASE("a directory under a cycle of directories stays under it when the cycl
 
 // The tests below are for the findings of the 2026-12-24 review (Z1 to Z4).
 
-TEST_CASE("a directory whose index blocks in an extension record are bad is not made worse", "[hardening]") {
-    // The writer cannot update an $ATTRIBUTE_LIST, so the repair cannot drop the blocks from the
-    // extension record. It must then leave both records as they are: a root that points to
-    // dropped blocks is worse than blocks with a bad runlist.
+TEST_CASE("a directory whose index blocks in an extension record are bad gets a valid index", "[hardening]") {
+    // Z3 of the 2026-12-24 review. store_file updates the $ATTRIBUTE_LIST, so the repair can drop
+    // the blocks from the extension record. The root in the base record must then not point to
+    // them, and the rebuild gives back every name.
     auto dev = volume();
     auto many = test::find_path(*dev, "/many");
     REQUIRE(many.has_value());
+    const auto names_before = [&] {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(many->record());
+        REQUIRE(rec.has_value());
+        return walk_index(**vol, rec->record, u"$I30").entries.size();
+    }();
+    REQUIRE(names_before >= 40);
     const u64 ext = move_to_extension(*dev, many->record(), AttrType::index_allocation, u"$I30");
     {
         auto w = VolumeWriter::open(*dev);
@@ -5795,25 +5818,24 @@ TEST_CASE("a directory whose index blocks in an extension record are bad is not 
         REQUIRE((*w)->store(*rec).has_value());
         REQUIRE((*w)->flush().has_value());
     }
-    auto raw_record = [](Device& d, u64 n) {
-        auto vol = Volume::open(d);
-        REQUIRE(vol.has_value());
-        auto raw = (*vol)->read_record_raw(n);
-        REQUIRE(raw.has_value());
-        return *raw;
-    };
-    const Bytes base_before = raw_record(*dev, many->record());
-    const Bytes ext_before = raw_record(*dev, ext);
     OverlayDevice ov(*dev);
     auto r = repair_volume(ov, {});
     REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
     CHECK(r->before.count(Code::attr_runlist_out_of_volume) == 1);
-    CHECK(repair_regressions(*r).empty());
-    CHECK(std::ranges::any_of(r->actions, [&](const std::string& a) {
-        return a.starts_with(std::format("Did not rewrite file record segment {}", ext));
-    }));
-    CHECK(raw_record(ov, many->record()) == base_before);
-    CHECK(raw_record(ov, ext) == ext_before);
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(many->record());
+    REQUIRE(rec.has_value());
+    auto walk = walk_index(**vol, rec->record, u"$I30");
+    CHECK(walk.structure_ok);
+    CHECK(walk.complete);
+    CHECK(walk.findings.empty());
+    CHECK(walk.entries.size() == names_before);
 }
 
 TEST_CASE("a rewrite of a system record for its instance tags does not cut the attributes after a bad header",
@@ -5974,7 +5996,7 @@ TEST_CASE("the repair compares its model with the disk after each step in a debu
 
 // The tests below are for the findings of the third 2026-12-24 review (AA1 and AA2).
 
-TEST_CASE("an orphan whose DOS name is in an extension record keeps that name in found.000", "[hardening]") {
+TEST_CASE("an orphan whose DOS name is in an extension record loses that name in found.000", "[hardening]") {
     auto dev = volume();
     auto file = test::find_path(*dev, "/docs/LongFileName.txt");
     REQUIRE(file.has_value());
@@ -6012,11 +6034,17 @@ TEST_CASE("an orphan whose DOS name is in an extension record keeps that name in
     REQUIRE(r.has_value());
     CHECK(r->clean);
     CHECK(r->after.findings.empty());
-    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Kept the DOS name"); }));
+    // store_file makes the attribute list again, so the DOS name can go, as Windows chkdsk drops
+    // it. The Win32 name becomes a POSIX name, and the link count is 1.
     auto moved = test::find_path(ov, "/found.000/LongFileName.txt");
     REQUIRE(moved.has_value());
     CHECK(moved->record() == file->record());
-    CHECK(test::find_path(ov, "/found.000/LONGFI~1.TXT").has_value());
+    CHECK_FALSE(test::find_path(ov, "/found.000/LONGFI~1.TXT").has_value());
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(file->record());
+    REQUIRE(rec.has_value());
+    CHECK(rec->record.link_count == 1);
 }
 
 TEST_CASE("a bit that marks a free reserved record (16 to 23) in use is found and cleared", "[hardening]") {
@@ -6086,6 +6114,605 @@ TEST_CASE("a bit that marks a reserved record (16 to 23) of zeros in use is foun
         CAPTURE(n);
         CHECK((*w)->mft_bit(n) == (n < 16));
     }
+}
+
+namespace {
+// Writes rec as it is, also when the writer would refuse the change (for example a change to the
+// attributes of a file with an $ATTRIBUTE_LIST). Tests use it to make the damage.
+void write_as_is(MemoryDevice& dev, const MftRecord& rec) {
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    auto raw = serialize_record(rec, (*w)->volume().record_size());
+    REQUIRE(raw.has_value());
+    REQUIRE((*w)->write_raw_record(rec.number, *raw).has_value());
+    REQUIRE((*w)->flush().has_value());
+}
+
+MftRecord load_record(MemoryDevice& dev, u64 n) {
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    auto rec = (*w)->load(n);
+    REQUIRE(rec.has_value());
+    return std::move(*rec);
+}
+} // namespace
+
+TEST_CASE("an attribute that the attribute list does not name becomes listed", "[hardening]") {
+    auto dev = volume();
+    const u64 ext = move_to_extension(*dev, "/docs/notes.txt", AttrType::data);
+    // ntfs-3g left such an attribute when it could not make the list larger.
+    auto rec = load_record(*dev, ext);
+    add_attribute(rec, resident(AttrType::data, Bytes(100, std::byte{0x5A}), u"extra"));
+    write_as_is(*dev, rec);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_not_listed) == 1);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    REQUIRE(ref.has_value());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto base = (*vol)->read_record(ref->record());
+    REQUIRE(base.has_value());
+    auto extra = (*vol)->read_attribute(base->record, AttrType::data, u"extra");
+    REQUIRE(extra.has_value());
+    CHECK(*extra == Bytes(100, std::byte{0x5A}));
+}
+
+TEST_CASE("a list entry for an attribute that no record holds goes away", "[hardening]") {
+    auto dev = volume();
+    const u64 ext = move_to_extension(*dev, "/docs/notes.txt", AttrType::data);
+    // Move the attribute back to the base record, and keep the list as it is.
+    auto rec = load_record(*dev, ext);
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    REQUIRE(ref.has_value());
+    auto base = load_record(*dev, ref->record());
+    Attribute data = rec.attrs.front();
+    data.instance = base.next_instance++;
+    add_attribute(base, data);
+    write_as_is(*dev, base);
+    rec.attrs.clear();
+    rec.flags = 0;
+    write_as_is(*dev, rec);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_list_entry_dangling) > 0);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+}
+
+TEST_CASE("an orphan whose record is full gets its new name in an extension record", "[hardening]") {
+    auto dev = volume();
+    std::vector<u64> recs;
+    for (const char* p : {"/many/file-0001.txt", "/many/file-0002.txt"}) {
+        auto ref = test::find_path(*dev, p);
+        REQUIRE(ref.has_value());
+        recs.push_back(ref->record());
+    }
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        const u32 rs = (*w)->volume().record_size();
+        const auto lost = FileRef((*w)->volume().mft_record_count() - 1, 77);
+        for (u64 n : recs) {
+            auto rec = (*w)->load(n);
+            REQUIRE(rec.has_value());
+            for (auto& a : rec->attrs) {
+                if (a.type == AttrType::file_name) {
+                    auto fn = FileNameAttr::parse(a.value);
+                    fn->parent = lost;
+                    fn->name = u"dup";
+                    fn->name_space = FileNameSpace::posix;
+                    a.value = fn->serialize();
+                }
+            }
+            // Fill the record, so that a longer name cannot fit.
+            add_attribute(*rec, resident(AttrType::data, {}, u"pad"));
+            auto raw = serialize_record(*rec, rs);
+            REQUIRE(raw.has_value());
+            const u32 free = rs - get<u32>(*raw, 0x18);
+            rec->attrs.back().value.resize(free - 8);
+            REQUIRE((*w)->store(*rec).has_value());
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    CHECK(test::find_path(*dev, "/found.000/dup").has_value());
+    CHECK((test::find_path(*dev, std::format("/found.000/dup.{}", recs[0])).has_value() ||
+           test::find_path(*dev, std::format("/found.000/dup.{}", recs[1])).has_value()));
+}
+
+TEST_CASE("a directory whose index root is in an extension record is rebuilt", "[hardening]") {
+    auto dev = volume();
+    move_to_extension(*dev, "/many", AttrType::index_root, u"$I30");
+    REQUIRE(test::corrupt(*dev, "torn-index-block").has_value());
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::index_block_invalid) > 0);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    for (int i : {0, 7, 39}) {
+        CHECK(test::find_path(*dev, std::format("/many/file-{:04}.txt", i)).has_value());
+    }
+}
+
+TEST_CASE("the $R index is rebuilt from the files that have a reparse point", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/readme.txt");
+    REQUIRE(ref.has_value());
+    auto rec = load_record(*dev, ref->record());
+    Bytes reparse(8);
+    put<u32>(reparse, 0, 0x8000'0017);
+    add_attribute(rec, resident(AttrType::reparse_point, reparse));
+    write_as_is(*dev, rec);
+    {
+        // A stale entry: a file that has no reparse point.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto other = test::find_path(*dev, "/docs/notes.txt");
+        REQUIRE(other.has_value());
+        IndexEntry e;
+        e.key = Bytes(12);
+        put<u32>(e.key, 0, 0x8000'0017);
+        put<u64>(e.key, 4, other->raw);
+        IndexRootHeader h;
+        h.collation = Collation::ntofs_ulongs;
+        h.block_size = 4096;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(26, u"$R", h, std::vector{e}).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::index_entry_target_free) == 1);
+    CHECK(before->count(Code::extend_index_entry_missing) == 1);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+}
+
+TEST_CASE("a later piece with stray compression flags gets the flags of the first piece", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    const u64 ext = move_to_extension(*dev, ref->record(), AttrType::data);
+    {
+        // Split $DATA in the extension record into two pieces: the base record gets the tail.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load_file(ref->record());
+        REQUIRE(file.has_value());
+        REQUIRE(file->extensions.size() == 1);
+        auto& e = file->extensions.front();
+        auto* d = e.find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        const u64 k = 4;
+        REQUIRE(all.length > k);
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        d->runs = {Run{0, all.lcn, k}};
+        d->highest_vcn = k - 1;
+        tail.instance = file->base.next_instance++;
+        file->base.attrs.push_back(tail);
+        REQUIRE((*w)->store_file(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto base = load_record(*dev, ref->record());
+    auto* tail = base.find(AttrType::data);
+    REQUIRE(tail != nullptr);
+    REQUIRE(tail->lowest_vcn > 0);
+    tail->flags = 0x20; // the flags that ntfs-3g left on a volume
+    write_as_is(*dev, base);
+    (void)ext;
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_header_invalid) == 1);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO("action: " << a);
+    }
+    for (const auto& f : r->after.findings) {
+        UNSCOPED_INFO("after: " << code_name(f.code) << " " << f.message);
+    }
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    auto after = load_record(*dev, ref->record());
+    REQUIRE(after.find(AttrType::data) != nullptr);
+    CHECK(after.find(AttrType::data)->flags == 0);
+    CHECK(after.find(AttrType::data)->compression_unit == 0);
+    CHECK(std::ranges::any_of(r->actions,
+                              [](const std::string& a) { return a.starts_with("Corrected the compression"); }));
+}
+
+TEST_CASE("the serial number is known when $Volume is damaged", "[hardening]") {
+    auto dev = volume();
+    u64 serial = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        serial = (*w)->volume().boot().serial;
+        REQUIRE(serial != 0);
+        REQUIRE((*w)->write_raw_record(sysfile::volume, Bytes((*w)->volume().record_size())).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK(r->count(Code::volume_info_missing) == 1);
+    // The undo file of a repair holds this number, and undo compares it with the boot sector.
+    CHECK(r->volume.serial == serial);
+}
+
+TEST_CASE("an index allocation with a very large data size is checked in a short time", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/many");
+    REQUIRE(ref.has_value());
+    auto rec = load_record(*dev, ref->record());
+    auto* ia = rec.find(AttrType::index_allocation, u"$I30");
+    REQUIRE(ia != nullptr);
+    ia->data_size |= u64{1} << 60; // one flipped bit
+    write_as_is(*dev, rec);
+    const auto start = std::chrono::steady_clock::now();
+    auto r = check_volume(*dev);
+    REQUIRE(r.has_value());
+    CHECK_FALSE(r->findings.empty());
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+}
+
+namespace {
+// Splits the non-resident attribute (type, name) of file number in two pieces: the base record
+// keeps the first half of its clusters, and a new extension record holds the rest. The file must
+// not have an attribute list yet. Gives the number of the extension record.
+u64 split_attribute(MemoryDevice& dev, u64 number, AttrType type, std::u16string_view name) {
+    auto w = VolumeWriter::open(dev);
+    REQUIRE(w.has_value());
+    auto base = (*w)->load(number);
+    REQUIRE(base.has_value());
+    REQUIRE(base->find(AttrType::attribute_list) == nullptr);
+    auto* a = base->find(type, name);
+    REQUIRE(a != nullptr);
+    REQUIRE_FALSE(a->resident);
+    const u64 total = runlist_clusters(a->runs);
+    REQUIRE(total >= 2);
+    const u64 k = total / 2;
+    RunList head;
+    RunList tail;
+    for (const auto& r : a->runs) {
+        if (r.vcn + r.length <= k) {
+            head.push_back(r);
+        } else if (r.vcn >= k) {
+            tail.push_back(r);
+        } else {
+            const u64 cut = k - r.vcn;
+            head.push_back(Run{r.vcn, r.lcn, cut});
+            tail.push_back(Run{k, r.sparse() ? -1 : r.lcn + static_cast<i64>(cut), r.length - cut});
+        }
+    }
+    auto er = (*w)->allocate_record();
+    REQUIRE(er.has_value());
+    MftRecord ext;
+    ext.number = er->record();
+    ext.sequence = er->sequence();
+    ext.flags = record_flags::in_use;
+    ext.base = base->ref();
+    Attribute piece = *a;
+    piece.lowest_vcn = k;
+    piece.highest_vcn = total - 1;
+    piece.runs = tail;
+    piece.allocated_size = piece.data_size = piece.initialized_size = piece.compressed_size = 0;
+    piece.instance = ext.next_instance++;
+    ext.attrs.push_back(piece);
+    a->runs = head;
+    a->highest_vcn = k - 1;
+    std::vector<AttrListEntry> list;
+    for (const auto& b : base->attrs) {
+        list.push_back({b.type, 0, b.resident ? 0 : b.lowest_vcn, base->ref(), b.instance, b.name});
+    }
+    list.push_back({piece.type, 0, k, ext.ref(), piece.instance, piece.name});
+    std::ranges::stable_sort(list, [](const AttrListEntry& x, const AttrListEntry& y) {
+        return std::tie(x.type, x.name, x.lowest_vcn) < std::tie(y.type, y.name, y.lowest_vcn);
+    });
+    Attribute al;
+    al.type = AttrType::attribute_list;
+    al.resident = true;
+    al.value = serialize_attribute_list(list);
+    al.instance = base->next_instance++;
+    base->attrs.push_back(al);
+    std::ranges::stable_sort(base->attrs, [](const Attribute& x, const Attribute& y) {
+        return x.type != y.type ? x.type < y.type : x.name < y.name;
+    });
+    REQUIRE((*w)->store(ext).has_value());
+    auto raw = serialize_record(*base, (*w)->volume().record_size());
+    REQUIRE(raw.has_value());
+    REQUIRE((*w)->write_raw_record(number, *raw).has_value());
+    REQUIRE((*w)->flush().has_value());
+    return ext.number;
+}
+
+u64 problems(const CheckResult& r) {
+    return r.count_at_least(Severity::minor);
+}
+
+Bytes stream_value(int i) {
+    return Bytes(150, static_cast<std::byte>(i));
+}
+
+std::u16string stream_name(int i) {
+    const auto s = std::format("stream-{:03}", i);
+    return {s.begin(), s.end()};
+}
+} // namespace
+
+TEST_CASE("an attribute list that does not fit in its record is kept outside the record", "[hardening]") {
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    REQUIRE(ref.has_value());
+    constexpr int streams = 60; // 60 list entries of 48 bytes: more than a record holds
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load_file(ref->record());
+        REQUIRE(file.has_value());
+        for (int i = 0; i < streams; ++i) {
+            add_attribute(file->base, resident(AttrType::data, stream_value(i), stream_name(i)));
+        }
+        REQUIRE((*w)->store_file(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto read_all = [&](int count) {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto base = (*vol)->read_record(ref->record());
+        REQUIRE(base.has_value());
+        const auto* al = base->record.find(AttrType::attribute_list);
+        REQUIRE(al != nullptr);
+        CHECK_FALSE(al->resident);
+        for (int i = 0; i < count; ++i) {
+            auto v = (*vol)->read_attribute(base->record, AttrType::data, stream_name(i));
+            REQUIRE(v.has_value());
+            CHECK(*v == stream_value(i));
+        }
+    };
+    read_all(streams);
+    auto first = check_volume(*dev);
+    REQUIRE(first.has_value());
+    CHECK(problems(*first) == 0);
+
+    // The damage: one more stream in an extension record, which the list does not name.
+    u64 ext = 0;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load_file(ref->record());
+        REQUIRE(file.has_value());
+        REQUIRE_FALSE(file->extensions.empty());
+        ext = file->extensions.back().number;
+    }
+    auto rec = load_record(*dev, ext);
+    auto extra = resident(AttrType::data, stream_value(streams), stream_name(streams));
+    extra.value.resize(16);
+    add_attribute(rec, extra);
+    write_as_is(*dev, rec);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_not_listed) == 1);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    read_all(streams);
+    auto after = check_volume(*dev);
+    REQUIRE(after.has_value());
+    CHECK(problems(*after) == 0);
+}
+
+TEST_CASE("an index whose allocation is in two records is rebuilt", "[hardening]") {
+    auto dev = volume(4096, 16ULL << 20, 300);
+    auto ref = test::find_path(*dev, "/many");
+    REQUIRE(ref.has_value());
+    auto count_entries = [&] {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto dir = (*vol)->read_record(ref->record());
+        REQUIRE(dir.has_value());
+        const auto walk = walk_index(**vol, dir->record, u"$I30");
+        CHECK(walk.structure_ok);
+        return walk.entries.size();
+    };
+    const auto entries = count_entries();
+    REQUIRE(entries >= 300);
+    split_attribute(*dev, ref->record(), AttrType::index_allocation, u"$I30");
+    auto split = check_volume(*dev);
+    REQUIRE(split.has_value());
+    CHECK(problems(*split) == 0);
+    REQUIRE(test::corrupt(*dev, "torn-index-block").has_value());
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::index_block_invalid) > 0);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    for (int i : {0, 1, 150, 299}) {
+        CHECK(test::find_path(*dev, std::format("/many/file-{:04}.txt", i)).has_value());
+    }
+    CHECK(count_entries() == entries);
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Rebuilt index $I30"); }));
+}
+
+TEST_CASE("an index rebuild takes new clusters when the old runs do not fit in a record", "[hardening]") {
+    auto dev = volume();
+    constexpr u64 reparse = 26;
+    IndexRootHeader h;
+    h.collation = Collation::ntofs_ulongs;
+    h.block_size = 4096;
+    h.clusters_per_block = 1;
+    // 12000 entries of 32 bytes need about 100 index blocks.
+    std::vector<IndexEntry> entries;
+    for (u64 i = 0; i < 12000; ++i) {
+        IndexEntry e;
+        e.key = Bytes(12);
+        put<u32>(e.key, 0, 0x8000'0017);
+        put<u64>(e.key, 4, FileRef(100'000 + i, 1).raw);
+        entries.push_back(std::move(e));
+    }
+    auto runs_of_r = [&] {
+        auto rec = load_record(*dev, reparse);
+        const auto* ia = rec.find(AttrType::index_allocation, u"$R");
+        REQUIRE(ia != nullptr);
+        return ia->runs;
+    };
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        REQUIRE((*w)->rebuild_index(reparse, u"$R", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    const u64 blocks = runlist_clusters(runs_of_r());
+    REQUIRE(blocks >= 90);
+    {
+        // Give the index one run for each block: the runs take more than a quarter of a record.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto spare = (*w)->allocate_clusters(2 * blocks);
+        REQUIRE(spare.has_value());
+        std::vector<i64> clusters;
+        for (const auto& r : *spare) {
+            for (u64 c = 0; c < r.length; ++c) {
+                clusters.push_back(r.lcn + static_cast<i64>(c));
+            }
+        }
+        auto rec = (*w)->load(reparse);
+        REQUIRE(rec.has_value());
+        auto* ia = rec->find(AttrType::index_allocation, u"$R");
+        RunList one_each;
+        for (u64 b = 0; b < blocks; ++b) {
+            one_each.push_back(Run{b, clusters[2 * b], 1});
+        }
+        ia->runs = one_each;
+        REQUIRE((*w)->store(*rec).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    REQUIRE(runs_of_r().size() == blocks);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        REQUIRE((*w)->rebuild_index(reparse, u"$R", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    // New clusters: a few runs, not one for each block.
+    CHECK(runs_of_r().size() < 8);
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(reparse);
+    REQUIRE(rec.has_value());
+    const auto walk = walk_index(**vol, rec->record, u"$R");
+    CHECK(walk.structure_ok);
+    CHECK(walk.complete);
+    CHECK(walk.entries.size() == entries.size());
+}
+
+TEST_CASE("an $R index larger than its record is rebuilt in index blocks", "[hardening]") {
+    auto dev = volume(4096, 16ULL << 20, 300);
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        for (int i = 0; i < 300; ++i) {
+            auto ref = test::find_path(*dev, std::format("/many/file-{:04}.txt", i));
+            REQUIRE(ref.has_value());
+            auto rec = (*w)->load(ref->record());
+            REQUIRE(rec.has_value());
+            Bytes value(8);
+            put<u32>(value, 0, 0x8000'0017);
+            add_attribute(*rec, resident(AttrType::reparse_point, value));
+            REQUIRE((*w)->store(*rec).has_value());
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::extend_index_entry_missing) == 300);
+
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(26);
+    REQUIRE(rec.has_value());
+    CHECK(rec->record.find(AttrType::index_allocation, u"$R") != nullptr);
+    const auto walk = walk_index(**vol, rec->record, u"$R");
+    CHECK(walk.structure_ok);
+    CHECK(walk.blocks > 0);
+    CHECK(walk.entries.size() == 300);
+}
+
+TEST_CASE("a directory whose index blocks in an extension record are dropped keeps a valid index when the "
+          "rebuild is skipped",
+          "[hardening]") {
+    // As the Y4 test, with the blocks in an extension record: the root in the base record must
+    // not point to the dropped blocks.
+    auto dev = volume();
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    const u64 ext = move_to_extension(*dev, many->record(), AttrType::index_allocation, u"$I30");
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(ext);
+        REQUIRE(rec.has_value());
+        auto* alloc = rec->find(AttrType::index_allocation, u"$I30");
+        REQUIRE(alloc != nullptr);
+        alloc->runs.front().lcn = static_cast<i64>((*w)->volume().cluster_count() + 10);
+        REQUIRE((*w)->store(*rec).has_value());
+        // No free cluster for the new index blocks, so the rebuild in the pass is skipped.
+        for (u64 c = 0; c < (*w)->volume().cluster_count(); ++c) {
+            (*w)->set_cluster_bits(c, 1, true);
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    RepairOptions opts;
+    opts.max_passes = 1;
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, opts);
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) { return a.starts_with("Emptied index $I30"); }));
+    auto vol = Volume::open(ov);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(many->record());
+    REQUIRE(rec.has_value());
+    CHECK((*vol)->attribute(rec->record, AttrType::index_allocation, u"$I30").has_value() == false);
+    auto walk = walk_index(**vol, rec->record, u"$I30");
+    CHECK(walk.structure_ok);
+    CHECK(walk.complete);
+    CHECK(walk.findings.empty());
 }
 
 TEST_CASE("a repair that grows $MFT does not shrink a $MFT bitmap that is longer than the records need",

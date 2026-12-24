@@ -395,6 +395,9 @@ private:
     }
 
     void check_volume_file() {
+        // The serial number is in the boot sector. The undo file uses it to know the volume, also
+        // when $Volume is damaged.
+        res_.volume.serial = vol_->boot().serial;
         auto rec = vol_->read_record(sysfile::volume);
         if (!rec || !rec->record.in_use()) {
             add(Code::volume_info_missing, sysfile::volume, "cannot read the $Volume file record");
@@ -413,7 +416,6 @@ private:
         res_.volume.major = info->major;
         res_.volume.minor = info->minor;
         res_.volume.flags = info->flags;
-        res_.volume.serial = vol_->boot().serial;
         if (info->major != 3 || info->minor > 1) {
             add(Code::volume_version_unsupported, sysfile::volume,
                 std::format("NTFS version {}.{} is not supported (only 3.0 and 3.1)", info->major, info->minor));
@@ -695,7 +697,9 @@ private:
             auto entries =
                 list ? parse_attribute_list(*list) : Result<std::vector<AttrListEntry>>(std::unexpected(list.error()));
             if (!entries) {
-                add(Code::attr_list_invalid, n, std::format("$ATTRIBUTE_LIST is invalid: {}", entries.error().message));
+                add(Code::attr_list_invalid, n, std::format("$ATTRIBUTE_LIST is invalid: {}", entries.error().message),
+                    true);
+                res_.model.attr_lists_to_rebuild.insert(n);
                 continue;
             }
             for (const auto& e : *entries) {
@@ -705,14 +709,23 @@ private:
                     if (!f.attrs_complete) {
                         continue;
                     }
-                    const bool present = std::ranges::any_of(rec->record.attrs, [&](const Attribute& a) {
-                        return a.type == e.type && a.name == e.name && a.instance == e.instance;
-                    });
+                    const auto* held = find_listed(rec->record, e);
+                    const bool present = held != nullptr;
+                    if (held != nullptr && wrong_start(*held, e)) {
+                        add(Code::attr_list_entry_dangling, n,
+                            std::format("$ATTRIBUTE_LIST of record {} gives VCN {} as the start of a {} attribute that "
+                                        "starts at VCN {}",
+                                        n, e.lowest_vcn, attr_type_name(e.type), held->lowest_vcn),
+                            true);
+                        res_.model.attr_lists_to_rebuild.insert(n);
+                    }
                     if (!present) {
                         add(Code::attr_list_entry_dangling, n,
                             std::format("$ATTRIBUTE_LIST of record {} lists a {} attribute that the record does not "
                                         "have",
-                                        n, attr_type_name(e.type)));
+                                        n, attr_type_name(e.type)),
+                            true);
+                        res_.model.attr_lists_to_rebuild.insert(n);
                     }
                     continue;
                 }
@@ -722,14 +735,16 @@ private:
                     add(Code::attr_list_entry_dangling, n,
                         std::format("$ATTRIBUTE_LIST of record {} points to record {} for a {} attribute, but that "
                                     "record is not a valid extension of it",
-                                    n, t, attr_type_name(e.type)));
+                                    n, t, attr_type_name(e.type)),
+                        true);
+                    res_.model.attr_lists_to_rebuild.insert(n);
                 }
             }
             // Each attribute in an extension record must have an entry. NTFS finds an attribute in an
             // extension record only through the list.
-            std::set<std::tuple<u64, AttrType, std::u16string_view, u16>> listed_attrs;
+            std::map<std::tuple<u64, AttrType, std::u16string_view, u16>, const AttrListEntry*> listed_attrs;
             for (const auto& e : *entries) {
-                listed_attrs.emplace(e.ref.record(), e.type, e.name, e.instance);
+                listed_attrs.emplace(std::tuple{e.ref.record(), e.type, std::u16string_view(e.name), e.instance}, &e);
             }
             for (u64 t : f.extensions) {
                 if (!files[t].attrs_complete) {
@@ -740,16 +755,39 @@ private:
                     continue;
                 }
                 for (const auto& a : ext->record.attrs) {
-                    if (!listed_attrs.contains({t, a.type, a.name, a.instance})) {
+                    const auto it = listed_attrs.find({t, a.type, a.name, a.instance});
+                    if (it != listed_attrs.end() && wrong_start(a, *it->second)) {
+                        add(Code::attr_list_entry_dangling, n,
+                            std::format("$ATTRIBUTE_LIST of record {} gives VCN {} as the start of a {} attribute in "
+                                        "record {} that starts at VCN {}",
+                                        n, it->second->lowest_vcn, attr_type_name(a.type), t, a.lowest_vcn),
+                            true, t);
+                        res_.model.attr_lists_to_rebuild.insert(n);
+                    }
+                    if (it == listed_attrs.end()) {
                         add(Code::attr_not_listed, n,
                             std::format("extension record {} has a {} attribute (instance {}) that the "
                                         "$ATTRIBUTE_LIST of record {} does not list",
                                         t, attr_type_name(a.type), a.instance, n),
-                            false, t);
+                            true, t);
+                        res_.model.attr_lists_to_rebuild.insert(n);
                     }
                 }
             }
         }
+    }
+
+    static const Attribute* find_listed(const MftRecord& rec, const AttrListEntry& e) {
+        const auto it = std::ranges::find_if(rec.attrs, [&](const Attribute& a) {
+            return a.type == e.type && a.name == e.name && a.instance == e.instance;
+        });
+        return it == rec.attrs.end() ? nullptr : &*it;
+    }
+
+    // The list gives the first VCN of each piece. A reader that follows the list to find a VCN
+    // goes to the wrong piece when the start is wrong.
+    static bool wrong_start(const Attribute& a, const AttrListEntry& e) {
+        return !a.resident && a.lowest_vcn != e.lowest_vcn;
     }
 
     void check_base_records() {
@@ -1470,12 +1508,15 @@ private:
             const u64 t = ref.record();
             if (t >= nrec_ || !files[t].usable() || !files[t].is_base() || !(files[t].*has)) {
                 add(Code::index_entry_target_free, c,
-                    std::format("{} index entry points to file {}, which has no {}", index, t, what), false, t);
+                    std::format("{} index entry points to file {}, which has no {}", index, t, what),
+                    index == "$Reparse", t);
+                res_.model.reparse_index_wrong = res_.model.reparse_index_wrong || index == "$Reparse";
             } else if (files[t].sequence != ref.sequence()) {
                 add(Code::index_entry_sequence_mismatch, c,
                     std::format("{} index entry points to file {} with sequence {}, but the file has sequence {}",
                                 index, t, ref.sequence(), files[t].sequence),
-                    false, t);
+                    index == "$Reparse", t);
+                res_.model.reparse_index_wrong = res_.model.reparse_index_wrong || index == "$Reparse";
             } else {
                 listed[t] = true;
             }
@@ -1492,8 +1533,15 @@ private:
                     continue;
                 }
                 auto walk = walk_index(*vol_, rec->record, a.name);
-                sink_.add_all(walk.findings);
                 const bool complete = walk.structure_ok && walk.findings.empty();
+                if (file == "$Reparse" && a.name == u"$R") {
+                    // The $R index holds only what the files hold, so the repair can build it again.
+                    for (auto& f : walk.findings) {
+                        f.repairable = true;
+                    }
+                    res_.model.reparse_index_wrong = res_.model.reparse_index_wrong || !complete;
+                }
+                sink_.add_all(walk.findings);
                 if (file == "$Reparse" && a.name == u"$R") {
                     saw_r = saw_r || complete;
                     for (const auto& e : walk.entries) {
@@ -1522,7 +1570,8 @@ private:
             }
             if (saw_r && f.has_reparse && !in_r[n]) {
                 add(Code::extend_index_entry_missing, n,
-                    std::format("file {} has a reparse point, but the $R index of $Reparse does not list it", n));
+                    std::format("file {} has a reparse point, but the $R index of $Reparse does not list it", n), true);
+                res_.model.reparse_index_wrong = true;
             }
             if (saw_o && f.has_object_id && !in_o[n]) {
                 add(Code::extend_index_entry_missing, n,
@@ -2110,7 +2159,9 @@ IndexWalk walk_index(Volume& vol, const MftRecord& rec, std::u16string_view name
             make_finding(Code::index_entry_invalid, d, std::format("index {} of file {}: {}", iname, d, p)));
     }
     if (alloc) {
-        const u64 blocks = alloc->first.data_size / bs;
+        // A damaged data size can be very large. A block after the end of the bitmap is never
+        // marked used, so stop there.
+        const u64 blocks = std::min<u64>(alloc->first.data_size / bs, u64{bitmap.size()} * 8);
         for (u64 b = 0; b < blocks; ++b) {
             if (test_bit(bitmap, b) && !visited.contains(b * (bs / vcn_unit))) {
                 // A block in use that no node points to can hold entries that the walk did not find.

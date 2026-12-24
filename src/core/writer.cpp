@@ -9,6 +9,38 @@
 
 namespace ntfs {
 
+namespace {
+void sort_attributes(std::vector<Attribute>& attrs) {
+    std::ranges::stable_sort(attrs, [](const Attribute& a, const Attribute& b) {
+        if (a.type != b.type) {
+            return a.type < b.type;
+        }
+        return a.name < b.name;
+    });
+}
+
+u16 take_instance(MftRecord& rec) {
+    return rec.next_instance++;
+}
+} // namespace
+
+namespace {
+// The first runs of runs that map need clusters.
+RunList trim_runs(const RunList& runs, u64 need) {
+    RunList out;
+    u64 have = 0;
+    for (auto r : runs) {
+        if (have >= need) {
+            break;
+        }
+        r.length = std::min(r.length, need - have);
+        have += r.length;
+        out.push_back(r);
+    }
+    return out;
+}
+} // namespace
+
 Result<std::unique_ptr<VolumeWriter>> VolumeWriter::open(Device& dev) {
     if (!dev.writable()) {
         return fail(Errc::permission, "the device is not writable");
@@ -118,6 +150,253 @@ Status VolumeWriter::check_attribute_set(const MftRecord& rec) {
         return failf(Errc::unsupported,
                      "record {} is part of a file with an attribute list, and the writer cannot update the list",
                      rec.number);
+    }
+    return {};
+}
+
+Result<FileRecords> VolumeWriter::load_file(u64 base, std::span<const u64> extra) {
+    auto b = load(base);
+    if (!b) {
+        return std::unexpected(b.error());
+    }
+    FileRecords f;
+    f.base = std::move(*b);
+    if (!f.base.attrs_complete) {
+        return failf(Errc::unsupported, "record {} has a corrupt attribute, so its attributes are not all known", base);
+    }
+    std::set<u64> numbers(extra.begin(), extra.end());
+    if (f.base.find(AttrType::attribute_list) != nullptr) {
+        if (auto bytes = vol_->read_attribute(f.base, AttrType::attribute_list, {}, 1ULL << 20); bytes) {
+            if (auto list = parse_attribute_list(*bytes); list) {
+                for (const auto& e : *list) {
+                    numbers.insert(e.ref.record());
+                }
+            }
+        }
+    }
+    for (u64 n : numbers) {
+        if (n == base) {
+            continue;
+        }
+        auto r = load(n);
+        if (!r || !r->in_use() || r->base.record() != base ||
+            (r->base.sequence() != 0 && r->base.sequence() != f.base.sequence)) {
+            continue;
+        }
+        if (!r->attrs_complete) {
+            return failf(Errc::unsupported, "extension record {} has a corrupt attribute", n);
+        }
+        f.extensions.push_back(std::move(*r));
+    }
+    return f;
+}
+
+Status VolumeWriter::store_file(FileRecords& f) {
+    const u32 rs = vol_->record_size();
+    const u32 cs = vol_->cluster_size();
+    const u32 attrs_off = static_cast<u32>(align_up(0x30 + 2U * (rs / fixup_stride + 1), 8));
+    auto used = [&](const MftRecord& r) {
+        u32 u = attrs_off + 8;
+        for (const auto& a : r.attrs) {
+            u += attribute_record_length(a);
+        }
+        return u;
+    };
+    auto movable = [](const Attribute& a) {
+        return a.type != AttrType::standard_information && a.type != AttrType::attribute_list;
+    };
+    // The largest attribute that can move out of r, or none.
+    auto largest = [&](const MftRecord& r) -> std::optional<std::size_t> {
+        std::optional<std::size_t> best;
+        for (std::size_t i = 0; i < r.attrs.size(); ++i) {
+            if (movable(r.attrs[i]) &&
+                (!best || attribute_record_length(r.attrs[i]) > attribute_record_length(r.attrs[*best]))) {
+                best = i;
+            }
+        }
+        return best;
+    };
+    std::optional<Attribute> old_list;
+    if (auto it = std::ranges::find(f.base.attrs, AttrType::attribute_list, &Attribute::type);
+        it != f.base.attrs.end()) {
+        old_list = std::move(*it);
+        f.base.attrs.erase(it);
+    }
+    // Puts a in an extension record that has space, or in a new extension record. skip is the
+    // record that a comes from.
+    auto place = [&](Attribute a, std::optional<std::size_t> skip) -> Status {
+        const u32 len = attribute_record_length(a);
+        if (attrs_off + 8 + len > rs) {
+            return failf(Errc::no_space, "an attribute of {} bytes does not fit in a file record", len);
+        }
+        for (std::size_t i = 0; i < f.extensions.size(); ++i) {
+            auto& e = f.extensions[i];
+            if (skip != i && used(e) + len <= rs) {
+                a.instance = e.next_instance++;
+                e.attrs.push_back(std::move(a));
+                sort_attributes(e.attrs);
+                return {};
+            }
+        }
+        auto ref = allocate_record();
+        if (!ref) {
+            return std::unexpected(ref.error());
+        }
+        MftRecord e;
+        e.number = ref->record();
+        e.sequence = ref->sequence();
+        e.flags = record_flags::in_use;
+        e.base = f.base.ref();
+        a.instance = e.next_instance++;
+        e.attrs.push_back(std::move(a));
+        f.extensions.push_back(std::move(e));
+        return {};
+    };
+    for (std::size_t i = 0; i < f.extensions.size(); ++i) {
+        while (used(f.extensions[i]) > rs) {
+            auto k = largest(f.extensions[i]);
+            if (!k) {
+                return failf(Errc::no_space, "the attributes of extension record {} do not fit",
+                             f.extensions[i].number);
+            }
+            Attribute a = std::move(f.extensions[i].attrs[*k]);
+            f.extensions[i].attrs.erase(f.extensions[i].attrs.begin() + static_cast<std::ptrdiff_t>(*k));
+            if (auto s = place(std::move(a), i); !s) {
+                return s;
+            }
+        }
+    }
+    // The base record holds the list. Make the list resident when it fits, else non-resident.
+    auto entries = [&] {
+        std::vector<AttrListEntry> list;
+        auto add = [&](const MftRecord& r) {
+            for (const auto& a : r.attrs) {
+                list.push_back({a.type, 0, a.resident ? 0 : a.lowest_vcn, r.ref(), a.instance, a.name});
+            }
+        };
+        add(f.base);
+        for (const auto& e : f.extensions) {
+            add(e);
+        }
+        std::ranges::stable_sort(list, [](const AttrListEntry& a, const AttrListEntry& b) {
+            return std::tie(a.type, a.name, a.lowest_vcn) < std::tie(b.type, b.name, b.lowest_vcn);
+        });
+        return list;
+    };
+    auto list_attr = [&](bool resident, const Bytes& bytes, const RunList& runs) {
+        Attribute al;
+        al.type = AttrType::attribute_list;
+        al.instance = old_list ? old_list->instance : f.base.next_instance;
+        al.resident = resident;
+        if (resident) {
+            al.value = bytes;
+        } else {
+            const u64 clusters = runlist_clusters(runs);
+            al.runs = runs;
+            al.highest_vcn = clusters - 1;
+            al.allocated_size = clusters * cs;
+            al.data_size = bytes.size();
+            al.initialized_size = bytes.size();
+        }
+        return al;
+    };
+    const RunList old_runs = old_list && !old_list->resident ? old_list->runs : RunList{};
+    std::optional<Attribute> new_list;
+    Bytes list_bytes;
+    for (;;) {
+        std::erase_if(f.extensions, [&](const MftRecord& e) {
+            if (!e.attrs.empty()) {
+                return false;
+            }
+            (void)free_record(e.number);
+            return true;
+        });
+        if (!old_list && f.extensions.empty() && used(f.base) <= rs) {
+            break;
+        }
+        list_bytes = serialize_attribute_list(entries());
+        if (list_bytes.size() > (256U << 10)) {
+            return failf(Errc::unsupported, "the attribute list of record {} would be larger than 256 KiB",
+                         f.base.number);
+        }
+        if (f.extensions.empty() && used(f.base) <= rs) {
+            break; // all attributes are in the base record again: no list
+        }
+        const auto resident = list_attr(true, list_bytes, {});
+        if (used(f.base) + attribute_record_length(resident) <= rs) {
+            new_list = resident;
+            break;
+        }
+        // The size of a non-resident list: its runs are not known yet, so count one run with the
+        // largest LCN.
+        const u64 need = div_ceil(list_bytes.size(), cs);
+        RunList guess =
+            runlist_clusters(old_runs) >= need ? old_runs : RunList{{0, static_cast<i64>(vol_->cluster_count()), need}};
+        const auto nonresident = list_attr(false, list_bytes, guess);
+        if (used(f.base) + attribute_record_length(nonresident) <= rs) {
+            new_list = nonresident;
+            break;
+        }
+        auto k = largest(f.base);
+        if (!k) {
+            return failf(Errc::no_space, "the attributes of record {} do not fit", f.base.number);
+        }
+        Attribute a = std::move(f.base.attrs[*k]);
+        f.base.attrs.erase(f.base.attrs.begin() + static_cast<std::ptrdiff_t>(*k));
+        if (auto s = place(std::move(a), std::nullopt); !s) {
+            return s;
+        }
+    }
+    if (new_list && !new_list->resident) {
+        const u64 need = div_ceil(list_bytes.size(), cs);
+        RunList runs = old_runs;
+        if (runlist_clusters(old_runs) < need) {
+            auto fresh = allocate_clusters(need);
+            if (!fresh) {
+                return std::unexpected(fresh.error());
+            }
+            runs = std::move(*fresh);
+        }
+        *new_list = list_attr(false, list_bytes, runs);
+        Bytes padded = list_bytes;
+        padded.resize(new_list->allocated_size, std::byte{0});
+        if (auto s = write_stream(runs, 0, padded); !s) {
+            return s;
+        }
+    }
+    // Free the old clusters of the list when the new list does not use them.
+    if (!old_runs.empty() && !(new_list && !new_list->resident && new_list->runs == old_runs)) {
+        for (const auto& r : old_runs) {
+            if (!r.sparse()) {
+                set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+            }
+        }
+    }
+    if (new_list) {
+        if (!old_list) {
+            ++f.base.next_instance;
+        }
+        f.base.attrs.push_back(std::move(*new_list));
+    }
+    sort_attributes(f.base.attrs);
+    std::vector<std::pair<u64, Bytes>> raws;
+    for (auto& e : f.extensions) {
+        sort_attributes(e.attrs);
+        auto raw = serialize_record(e, rs);
+        if (!raw) {
+            return std::unexpected(raw.error());
+        }
+        raws.emplace_back(e.number, std::move(*raw));
+    }
+    auto raw = serialize_record(f.base, rs);
+    if (!raw) {
+        return std::unexpected(raw.error());
+    }
+    raws.emplace_back(f.base.number, std::move(*raw));
+    for (const auto& [n, b] : raws) {
+        if (auto s = write_raw_record(n, b); !s) {
+            return s;
+        }
     }
     return {};
 }
@@ -446,28 +725,26 @@ Status VolumeWriter::write_stream(std::span<const Run> runs, u64 off, ByteSpan d
     return {};
 }
 
-namespace {
-void sort_attributes(std::vector<Attribute>& attrs) {
-    std::ranges::stable_sort(attrs, [](const Attribute& a, const Attribute& b) {
-        if (a.type != b.type) {
-            return a.type < b.type;
-        }
-        return a.name < b.name;
-    });
-}
-
-u16 take_instance(MftRecord& rec) {
-    return rec.next_instance++;
-}
-} // namespace
-
 Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const IndexRootHeader& header,
                                    std::span<const IndexEntry> sorted) {
     auto loaded = load(number);
     if (!loaded) {
         return std::unexpected(loaded.error());
     }
-    MftRecord rec = std::move(*loaded);
+    // In a file with an $ATTRIBUTE_LIST, the parts of the index can be in extension records. Load
+    // all the records of the file, take the index out of each, and write the file again with
+    // store_file, which also writes a new list.
+    FileRecords file;
+    file.base = std::move(*loaded);
+    const bool listed = file.base.find(AttrType::attribute_list) != nullptr;
+    if (listed) {
+        auto all = load_file(number);
+        if (!all) {
+            return std::unexpected(all.error());
+        }
+        file = std::move(*all);
+    }
+    MftRecord& rec = file.base;
     // Nothing goes to the device before the new record is known to fit. On a failure, the
     // cluster bitmap goes back to its old state, so the old index stays as it was.
     const Bytes bitmap_before = cluster_bitmap_;
@@ -484,14 +761,25 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
     std::optional<u16> inst_alloc;
     std::optional<u16> inst_bitmap;
     RunList old_runs;
+    std::vector<Attribute> pieces; // the parts of the old index allocation, from all records
+    for (auto& e : file.extensions) {
+        std::erase_if(e.attrs, [&](const Attribute& a) {
+            const bool part = a.name == name && (a.type == AttrType::index_root ||
+                                                 a.type == AttrType::index_allocation || a.type == AttrType::bitmap);
+            if (part && a.type == AttrType::index_allocation) {
+                pieces.push_back(a);
+            }
+            return part;
+        });
+    }
     std::vector<Attribute> keep;
     for (auto& a : rec.attrs) {
         if (a.name == name && a.type == AttrType::index_root) {
             inst_root = a.instance;
         } else if (a.name == name && a.type == AttrType::index_allocation) {
             inst_alloc = a.instance;
-            old_runs = a.runs;
-            if (a.lowest_vcn != 0) {
+            pieces.push_back(a);
+            if (a.lowest_vcn != 0 && !listed) {
                 return fail(Errc::unsupported, "index allocation in several extents is not supported");
             }
         } else if (a.name == name && a.type == AttrType::bitmap) {
@@ -499,6 +787,10 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
         } else {
             keep.push_back(std::move(a));
         }
+    }
+    std::ranges::sort(pieces, {}, &Attribute::lowest_vcn);
+    for (const auto& p : pieces) {
+        old_runs.insert(old_runs.end(), p.runs.begin(), p.runs.end());
     }
     const u32 rs = vol_->record_size();
     const u32 cs = vol_->cluster_size();
@@ -512,6 +804,12 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
     const u32 root_hdr = static_cast<u32>(align_up(0x18 + name_bytes, 8));
     const u32 alloc_hdr = static_cast<u32>(align_up(0x40 + name_bytes, 8)) + 32;
     const u32 bitmap_attr = static_cast<u32>(align_up(0x18 + name_bytes, 8)) + 16;
+    // In a listed file, store_file puts the root in the base record or in an extension record, and
+    // moves other attributes out to make space. Keep the root at most half a record, so that it
+    // fits in any record of the file.
+    if (listed) {
+        used = rs / 2;
+    }
     if (used + root_hdr + 0x30 > rs) {
         return failf(Errc::no_space, "record {} has no space for an index root", number);
     }
@@ -539,6 +837,16 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
         const u64 bytes = built->blocks.size() * u64{bs};
         const u64 need = div_ceil(bytes, cs);
         RunList runs;
+        // The old clusters of a fragmented index can need more runs than a record can hold. Use
+        // them only when the runs take at most a quarter of a record.
+        auto short_enough = [&](const RunList& r) {
+            Attribute trial;
+            trial.type = AttrType::index_allocation;
+            trial.name = std::u16string(name);
+            trial.resident = false;
+            trial.runs = r;
+            return attribute_record_length(trial) <= rs / 4;
+        };
         if (shared_records_.contains(number)) {
             // Another record uses the old clusters too. Do not write to them, and do not free them.
             auto fresh = allocate_clusters(need);
@@ -547,24 +855,17 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
             }
             runs = std::move(*fresh);
         } else if (!old_runs.empty() && runlist_clusters(old_runs) >= need &&
-                   std::ranges::none_of(old_runs, [](const Run& r) { return r.sparse(); })) {
-            runs = old_runs;
+                   std::ranges::none_of(old_runs, [](const Run& r) { return r.sparse(); }) &&
+                   short_enough(trim_runs(old_runs, need))) {
+            runs = trim_runs(old_runs, need);
             u64 have = 0;
-            RunList trimmed;
-            for (auto r : runs) {
-                if (have >= need) {
-                    set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
-                    continue;
-                }
-                const u64 take = std::min(r.length, need - have);
+            for (const auto& r : old_runs) {
+                const u64 take = have >= need ? 0 : std::min(r.length, need - have);
                 if (take < r.length) {
                     set_cluster_bits(static_cast<u64>(r.lcn) + take, r.length - take, false);
                 }
-                r.length = take;
                 have += take;
-                trimmed.push_back(r);
             }
-            runs = std::move(trimmed);
         } else {
             for (const auto& r : old_runs) {
                 if (!r.sparse()) {
@@ -612,18 +913,20 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
     if (name == u"$I30") {
         rec.flags |= record_flags::directory;
     }
-    if (auto s = check_attribute_set(rec); !s) {
-        return give_up(s.error());
-    }
-    if (auto raw = serialize_record(rec, rs); !raw) {
-        return give_up(raw.error());
+    if (!listed) {
+        if (auto s = check_attribute_set(rec); !s) {
+            return give_up(s.error());
+        }
+        if (auto raw = serialize_record(rec, rs); !raw) {
+            return give_up(raw.error());
+        }
     }
     for (std::size_t i = 0; built && i < built->blocks.size(); ++i) {
         if (auto s = write_stream(block_runs, i * u64{bs}, built->blocks[i]); !s) {
             return give_up(s.error());
         }
     }
-    return store(rec);
+    return listed ? store_file(file) : store(rec);
 }
 
 Result<NewFile> VolumeWriter::create_file(const NewFileSpec& spec) {

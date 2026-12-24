@@ -27,6 +27,12 @@ struct NewFileSpec {
     bool sparse = false; // $DATA is one sparse run of data.size() bytes
 };
 
+// The records of one file: the base record and its extension records.
+struct FileRecords {
+    MftRecord base;
+    std::vector<MftRecord> extensions;
+};
+
 // Changes an NTFS volume. All writes go to the device of open(). The repair opens the writer on
 // an OverlayDevice, so nothing goes to the disk too early. The two bitmaps stay in memory until
 // flush().
@@ -45,6 +51,17 @@ public:
     [[nodiscard]] Result<MftRecord> load(u64 number);
     Status store(const MftRecord& rec);
     Status write_raw_record(u64 number, ByteSpan raw);
+    // Loads the base record and the extension records that its $ATTRIBUTE_LIST names, and also the
+    // records in extra (for example extension records that point to the base record, but that the
+    // list does not name). A record that is not in use, or that is not an extension of this base
+    // record, is left out.
+    [[nodiscard]] Result<FileRecords> load_file(u64 base, std::span<const u64> extra = {});
+    // Writes all the records of a file. An attribute that does not fit in its record moves to an
+    // extension record (a new one when no extension record has space). The $ATTRIBUTE_LIST is made
+    // again from the attributes that the records hold, so it always agrees with them. A file whose
+    // attributes are all in the base record, and that had no list, gets no list. An extension
+    // record that holds no attribute is freed.
+    Status store_file(FileRecords& file);
     Status free_record(u64 number);
     [[nodiscard]] Result<FileRef> allocate_record();
     // Adds at least add_records free records to the end of the $MFT. It stores record 0.

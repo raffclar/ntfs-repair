@@ -19,7 +19,25 @@ All notable changes to this project are in this file. The format follows
 - New checks: `attr_not_listed` (an attribute in an extension record that `$ATTRIBUTE_LIST` does
   not list), `directory_hard_link`, `file_name_case_duplicate` (info), and
   `extend_index_entry_missing` (a reparse point or object id that `$R` or `$O` does not list). The
-  `$R` and `$O` entries are checked for the sequence number. The repair does not change these.
+  `$R` and `$O` entries are checked for the sequence number. The repair makes the attribute list
+  and `$R` again (see below); it does not change `$O`.
+- The repair can change files that have an `$ATTRIBUTE_LIST`. It loads all the records of such a
+  file, moves an attribute that does not fit to an extension record, and writes a new list from the
+  attributes that the records hold. With this:
+  - `attr_not_listed`, `attr_list_entry_dangling` and `attr_list_invalid` are repaired: the list is
+    made again, as chkdsk does. A list entry that gives the wrong first VCN for a piece is now also
+    found (`attr_list_entry_dangling`).
+  - An index of a file with an attribute list can be rebuilt, also when its index allocation is in
+    several pieces.
+  - The name of a recovered orphan can be in an extension record, and a full record gets a new
+    extension record for the name.
+  - A rewritten record of such a file keeps its list correct.
+- The repair rebuilds the `$R` index of `$Reparse` from the files that have a reparse point
+  (`index_entry_target_free`, `index_entry_sequence_mismatch`, `extend_index_entry_missing` and
+  the structure problems of `$R`).
+- A later piece of an attribute with compression flags but no compression unit (ntfs-3g leaves
+  these) gets the flags and the unit of the first piece. Before, the repair gave it the unit 4
+  without a message.
 - `partitions` and `--partition` find logical partitions in an MBR extended partition (numbers 5
   and up).
 - `check` reports a Windows volume that is hibernated or that Fast Startup shut down
@@ -66,6 +84,12 @@ All notable changes to this project are in this file. The format follows
 
 ### Fixed
 
+- `check` could run for hours on an index allocation with a very large data size (one flipped
+  bit). The walk now stops at the end of the index bitmap.
+- When `$Volume` was damaged, the undo file held the serial number 0, and `undo` refused it
+  without `--force`. The serial number comes from the boot sector now.
+- A repair that deleted an attribute after it filled a range of it with zeros counted both. Now
+  only the deleted attribute counts.
 - Many repair and check problems that a full review found: a fragmented `$MFT` with an
   attribute list, attributes in extension records, `$MFTMirr` restores, the choice of the boot
   sector and the `$LogFile` restart page, runs that are not in the volume, GPT tables, the mount
@@ -76,8 +100,9 @@ All notable changes to this project are in this file. The format follows
   cuts or changes its attributes. A system record with a corrupt attribute header is not
   rewritten.
 - A directory on a cycle whose names are in extension records now moves to `found.000`. A DOS
-  name in an extension record cannot be dropped, so the file keeps it in `found.000` as a second
-  name (Windows chkdsk drops it). The repair log says so.
+  name in an extension record is dropped there, as Windows chkdsk drops it.
+- A directory whose `$I30` index blocks are in an extension record and must be dropped gets an
+  empty index root in its base record, in the same write, and then a rebuilt index.
 - A repair that must grow `$MFT` stopped in the debug and sanitizer builds, because the repair
   did not make its model of `$MFT` again.
 - `check` reports, and `repair` clears, a `$MFT` bitmap bit that marks one of the free reserved
