@@ -632,7 +632,10 @@ private:
         const bool in_use = parsed->record.in_use();
         if (!in_use) {
             fi = file_info_of(*parsed, n, nullptr);
-            if (bit && n >= sysfile::first_normal) {
+            // The records 16 to 23 are free records that NTFS keeps for later system files. Windows
+            // chkdsk reports a bit that marks such a free record used ("The master file table's
+            // (MFT) BITMAP attribute is incorrect"), so check them too.
+            if (bit && n >= sysfile::first_user) {
                 out.push_back(
                     make_finding(Code::mft_bitmap_mismatch_free, n,
                                  std::format("record {} is not in use but the $MFT bitmap marks it used", n)));

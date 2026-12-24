@@ -89,6 +89,7 @@ public:
             return std::unexpected(w.error());
         }
         writer_ = std::move(*w);
+        mft_grows_seen_ = 0;
         writer_->reserve_clusters(m.computed_bitmap);
         files_ = m.files;
 
@@ -223,6 +224,9 @@ public:
                     continue; // keep the bit of a record that cannot be read
                 } else if (n >= sysfile::first_normal || m.files[n].usable()) {
                     (*w)->set_mft_bit(n, m.files[n].usable());
+                } else if (m.files[n].state == RecordState::unused && !m.files[n].zeros_marked_used) {
+                    // A free FILE record of the records 16 to 23: Windows chkdsk wants its bit clear.
+                    (*w)->set_mft_bit(n, false);
                 }
             }
             log("Corrected the $MFT bitmap.");
@@ -1009,7 +1013,8 @@ private:
             }
             // A record that the repair freed, or that is now part of another file, is no longer
             // an extension of this file.
-            if (ext->usable() && ext->base.record() == b) {
+            // The record number and the sequence number, as the checker compares them.
+            if (ext->usable() && ext->base.record() == b && ext->base.sequence() == fresh->sequence) {
                 merge_extension_info(*fresh, *ext);
                 still.push_back(t);
             }
@@ -1042,6 +1047,12 @@ private:
     // With RepairOptions::verify_model, compares the model of each record written since the last
     // call with the model from the disk, and fails on a difference.
     Status verify_model(std::string_view after) {
+        // A step that makes a record can need a larger $MFT, and grow_mft stores record 0. Make
+        // the model of $MFT again here, after each step, so that no step needs to know.
+        if (writer_->mft_grows() != mft_grows_seen_) {
+            mft_grows_seen_ = writer_->mft_grows();
+            reload(sysfile::mft);
+        }
         auto written = writer_->take_written_records();
         if (!opts_.verify_model) {
             return {};
@@ -1387,14 +1398,9 @@ private:
             spec.directory = true;
             spec.file_attributes = file_attr::directory | file_attr::hidden | file_attr::system;
             spec.security_id = files_[sysfile::root].security_id;
-            const u64 grows = writer_->mft_grows();
             auto created = writer_->create_file(spec);
             if (!created) {
                 return std::unexpected(created.error());
-            }
-            // The new record can need a larger $MFT, and grow_mft stores record 0.
-            if (writer_->mft_grows() != grows) {
-                reload(sysfile::mft);
             }
             auto rec = writer_->load(created->ref.record());
             if (!rec) {
@@ -1830,6 +1836,7 @@ private:
     std::vector<FileInfo> files_;
     std::map<u64, u64> drops_logged_; // the directory, and the drops of same names given in the log
     std::set<u64> extra_dirs_;
+    u64 mft_grows_seen_ = 0; // writer_->mft_grows() at the last verify_model
 };
 
 } // namespace

@@ -6018,3 +6018,33 @@ TEST_CASE("an orphan whose DOS name is in an extension record keeps that name in
     CHECK(moved->record() == file->record());
     CHECK(test::find_path(ov, "/found.000/LONGFI~1.TXT").has_value());
 }
+
+TEST_CASE("a bit that marks a free reserved record (16 to 23) in use is found and cleared", "[hardening]") {
+    // Windows chkdsk reports such a bit as "The master file table's (MFT) BITMAP attribute is
+    // incorrect" (the Windows oracle on pull request #7, after parent-gone-mft-full).
+    auto dev = volume();
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(20);
+        REQUIRE(rec.has_value());
+        REQUIRE_FALSE(rec->in_use());
+        REQUIRE_FALSE((*w)->mft_bit(20));
+        (*w)->set_mft_bit(20, true);
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::mft_bitmap_mismatch_free) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto w = VolumeWriter::open(ov);
+    REQUIRE(w.has_value());
+    CHECK_FALSE((*w)->mft_bit(20));
+    for (u64 n = 0; n < 16; ++n) {
+        CHECK((*w)->mft_bit(n));
+    }
+}

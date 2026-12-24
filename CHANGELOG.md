@@ -80,6 +80,9 @@ All notable changes to this project are in this file. The format follows
   name (Windows chkdsk drops it). The repair log says so.
 - A repair that must grow `$MFT` stopped in the debug and sanitizer builds, because the repair
   did not make its model of `$MFT` again.
+- `check` reports, and `repair` clears, a `$MFT` bitmap bit that marks one of the free reserved
+  records 16 to 23 in use. Windows chkdsk reports it as "The master file table's (MFT) BITMAP
+  attribute is incorrect".
 
 ## [0.1.0] - 2026-12-19
 
