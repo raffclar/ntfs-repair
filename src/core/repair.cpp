@@ -282,8 +282,12 @@ public:
     //   rewritten (see rewrite_record), so this one byte is the only repair for it ($AttrDef).
     // - The initialized size of the $DATA of $AttrDef is smaller than its data size, so the table
     //   reads short. Written only when the whole table then reads as a valid table.
+    // - The value length of a resident $STANDARD_INFORMATION does not fit in its attribute. The
+    //   value has one of two fixed lengths, and the attribute length gives which one.
+    // - The length of a resident attribute is wrong, so the walk of the attributes breaks after
+    //   it. The length is set from the name and the value when the record is then clean.
     Result<u64> fix_record_headers(const CheckResult& state) {
-        enum class Field { size, base, unit, init };
+        enum class Field { size, base, unit, init, si, len };
         std::vector<std::pair<u64, Field>> todo;
         const auto& files = state.model.files;
         for (u64 n = 0; n < files.size(); ++n) {
@@ -303,6 +307,14 @@ public:
                 f.message.find("the compression unit") != std::string::npos) {
                 todo.emplace_back(*f.record, Field::unit);
             }
+            if (f.code == Code::attr_header_invalid && f.record && *f.record < files.size() &&
+                !files[*f.record].has_std_info && f.message.find("resident value") != std::string::npos) {
+                todo.emplace_back(*f.record, Field::si);
+            }
+            if (f.code == Code::attr_header_invalid && f.record && *f.record < files.size() &&
+                f.message.find("is invalid") != std::string::npos && f.message.find(": length ") != std::string::npos) {
+                todo.emplace_back(*f.record, Field::len);
+            }
         }
         if (todo.empty()) {
             return 0;
@@ -314,6 +326,21 @@ public:
         auto& vol = (*w)->volume();
         const u32 rs = vol.record_size();
         const u64 clusters = vol.cluster_count();
+        // A changed record is written only if it then parses with no findings at all.
+        auto clean = [&](const Bytes& candidate, u64 n, Field field) {
+            Bytes copy = candidate;
+            if (!apply_fixups(copy)) {
+                return false;
+            }
+            auto p = parse_record(copy, n, clusters);
+            if (!p || !p->record.in_use() || !p->record.attrs_complete || !p->findings.empty()) {
+                return false;
+            }
+            std::vector<Finding> found;
+            const FileInfo fi = file_info_of(*p, n, &found);
+            return !fi.has_bad_attrs && found.empty() &&
+                   ((field != Field::base && field != Field::si) || fi.has_std_info);
+        };
         u64 fixed = 0;
         for (const auto& [n, field] : todo) {
             auto raw = vol.read_record_raw(n);
@@ -367,6 +394,66 @@ public:
                 put<u64>(candidate, at + 0x38, d->data_size);
                 what = std::format("the initialized size of the $DATA of $AttrDef ({} to {})", d->initialized_size,
                                    d->data_size);
+            } else if (field == Field::len) {
+                // A resident attribute is its header, name and value, rounded up to 8 bytes. Try
+                // that length for each resident attribute before the walk stops, and keep the
+                // first one that makes the whole record clean.
+                Bytes plain = *raw;
+                if (!apply_fixups(plain)) {
+                    continue;
+                }
+                u64 at = get<u16>(plain, 0x14);
+                while (what.empty() && at + 0x18 <= rs && get<u32>(plain, at) != 0xFFFF'FFFF) {
+                    const u32 len = get<u32>(plain, at + 4);
+                    if (len < 0x18 || len % 8 != 0 || at + len > rs) {
+                        break;
+                    }
+                    if (static_cast<u8>(plain[at + 8]) == 0 && (at + 4) % 512 <= 506) {
+                        const u64 name_end = get<u16>(plain, at + 0xA) + u64{static_cast<u8>(plain[at + 9])} * 2;
+                        const u64 value_end = get<u16>(plain, at + 0x14) + u64{get<u32>(plain, at + 0x10)};
+                        const u64 right = align_up(std::max<u64>({0x18, name_end, value_end}), 8);
+                        if (right != len && at + right + 4 <= rs) {
+                            Bytes trial = *raw;
+                            put<u32>(trial, at + 4, static_cast<u32>(right));
+                            if (clean(trial, n, field)) {
+                                candidate = std::move(trial);
+                                what = std::format("the length of an attribute of file record segment {} ({} to {})", n,
+                                                   len, right);
+                            }
+                        }
+                    }
+                    at += len;
+                }
+                if (what.empty()) {
+                    continue;
+                }
+            } else if (field == Field::si) {
+                // A $STANDARD_INFORMATION value is 0x30 bytes (NTFS 1.2) or 0x48 bytes (NTFS 3), and
+                // the attribute is that value rounded up to 8 bytes. Take the length that fits.
+                Bytes plain = *raw;
+                if (!apply_fixups(plain)) {
+                    continue;
+                }
+                u64 at = get<u16>(plain, 0x14);
+                if (at + 0x18 > rs || get<u32>(plain, at) != static_cast<u32>(AttrType::standard_information) ||
+                    static_cast<u8>(plain[at + 8]) != 0 || (at + 0x10) % 512 > 506) {
+                    continue;
+                }
+                const u32 len = get<u32>(plain, at + 4);
+                const u32 vlen = get<u32>(plain, at + 0x10);
+                const u16 voff = get<u16>(plain, at + 0x14);
+                u32 right = 0;
+                for (const u32 want : {0x48U, 0x30U}) {
+                    if (voff >= 0x18 && align_up(u64{voff} + want, 8) == len) {
+                        right = want;
+                    }
+                }
+                if (right == 0 || right == vlen) {
+                    continue;
+                }
+                put<u32>(candidate, at + 0x10, right);
+                what = std::format("the value length of the $STANDARD_INFORMATION of file record segment {} ({} to {})",
+                                   n, vlen, right);
             } else if (field == Field::unit) {
                 // Find the attributes in a copy with the fixups, and change the same byte on the disk.
                 Bytes plain = *raw;
@@ -400,17 +487,7 @@ public:
                                    "record",
                                    n, FileRef(get<u64>(*raw, 0x20)).record());
             }
-            Bytes copy = candidate;
-            if (!apply_fixups(copy)) {
-                continue;
-            }
-            auto p = parse_record(copy, n, clusters);
-            if (!p || !p->record.in_use() || !p->record.attrs_complete || !p->findings.empty()) {
-                continue;
-            }
-            std::vector<Finding> found;
-            const FileInfo fi = file_info_of(*p, n, &found);
-            if (fi.has_bad_attrs || !found.empty() || (field == Field::base && !fi.has_std_info)) {
+            if (!clean(candidate, n, field)) {
                 continue;
             }
             if (auto s = (*w)->write_raw_record(n, candidate); !s) {
