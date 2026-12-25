@@ -1933,7 +1933,9 @@ TEST_CASE("a flipped value length of the $STANDARD_INFORMATION of $Secure is cor
 TEST_CASE("a flipped length of a resident attribute in $BadClus is corrected", "[hardening]") {
     // Bit-flip seed 40: the length of the $FILE_NAME of $BadClus (record 8) read 8 more than it
     // is. The walk of the attributes then broke in the next one, $BadClus lost its $Bad stream,
-    // and the repair wrote nothing.
+    // and the repair wrote nothing. Seed 226: the same length read 0x1000070, so the walk broke at
+    // the $FILE_NAME itself.
+    const u32 extra = GENERATE(8U, 1U << 24);
     auto dev = volume();
     u32 rs = 0;
     Bytes raw;
@@ -1959,7 +1961,7 @@ TEST_CASE("a flipped length of a resident attribute in $BadClus is corrected", "
     const u32 len = get<u32>(raw, fn + 4);
     REQUIRE(len == align_up(get<u16>(raw, fn + 0x14) + u64{get<u32>(raw, fn + 0x10)}, 8));
     Bytes flipped(4);
-    put<u32>(flipped, 0, len + 8);
+    put<u32>(flipped, 0, len + extra);
     poke_record(*dev, sysfile::badclus, fn + 4, flipped);
     auto before = check_volume(*dev);
     REQUIRE(before.has_value());
@@ -1972,7 +1974,7 @@ TEST_CASE("a flipped length of a resident attribute in $BadClus is corrected", "
     }
     CHECK(std::ranges::contains(
         r->actions,
-        std::format("Corrected the length of an attribute of file record segment 8 ({} to {}).", len + 8, len)));
+        std::format("Corrected the length of an attribute of file record segment 8 ({} to {}).", len + extra, len)));
     CHECK(r->clean);
     CHECK(r->after.findings.empty());
     CHECK_FALSE(r->data_loss.any());

@@ -396,18 +396,17 @@ public:
                                    d->data_size);
             } else if (field == Field::len) {
                 // A resident attribute is its header, name and value, rounded up to 8 bytes. Try
-                // that length for each resident attribute before the walk stops, and keep the
-                // first one that makes the whole record clean.
+                // that length for each resident attribute up to the one where the walk stops
+                // (that one too), and keep the first one that makes the whole record clean.
                 Bytes plain = *raw;
                 if (!apply_fixups(plain)) {
                     continue;
                 }
                 u64 at = get<u16>(plain, 0x14);
-                while (what.empty() && at + 0x18 <= rs && get<u32>(plain, at) != 0xFFFF'FFFF) {
+                bool last = false;
+                while (!last && what.empty() && at + 0x18 <= rs && get<u32>(plain, at) != 0xFFFF'FFFF) {
                     const u32 len = get<u32>(plain, at + 4);
-                    if (len < 0x18 || len % 8 != 0 || at + len > rs) {
-                        break;
-                    }
+                    last = len < 0x18 || len % 8 != 0 || at + len > rs;
                     if (static_cast<u8>(plain[at + 8]) == 0 && (at + 4) % 512 <= 506) {
                         const u64 name_end = get<u16>(plain, at + 0xA) + u64{static_cast<u8>(plain[at + 9])} * 2;
                         const u64 value_end = get<u16>(plain, at + 0x14) + u64{get<u32>(plain, at + 0x10)};
