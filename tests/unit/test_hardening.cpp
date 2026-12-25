@@ -1798,6 +1798,186 @@ TEST_CASE("a file whose name a flip makes the same as another name in its direct
     CHECK(std::set<u64>{kept->record(), moved->record()} == std::set<u64>{a->record(), b->record()});
 }
 
+TEST_CASE("a flipped compression unit in the $DATA of $AttrDef is corrected", "[hardening]") {
+    // Bit-flip seed 106: the compression unit of the $DATA of $AttrDef (record 4) read 128. The
+    // repair does not rewrite a system record, so it left the volume as it was.
+    auto dev = volume();
+    u32 rs = 0;
+    Bytes raw;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        auto off = (*vol)->record_offset(sysfile::attrdef);
+        REQUIRE(off.has_value());
+        raw.resize(rs);
+        REQUIRE(dev->read(*off, raw).has_value());
+    }
+    u64 at = get<u16>(raw, 0x14);
+    u64 unit = 0;
+    while (at + 8 <= rs && get<u32>(raw, at) != 0xFFFF'FFFF) {
+        if (get<u32>(raw, at) == static_cast<u32>(AttrType::data)) {
+            REQUIRE(static_cast<u8>(raw[at + 8]) == 1); // non-resident
+            unit = at + 0x22;
+            break;
+        }
+        at += get<u32>(raw, at + 4);
+    }
+    REQUIRE(unit != 0);
+    REQUIRE(static_cast<u8>(raw[unit]) == 0);
+    poke_record(*dev, sysfile::attrdef, unit, Bytes{std::byte{0x80}});
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_header_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::contains(
+        r->actions,
+        std::string("Corrected the compression unit of an attribute of file record segment 4 (128 to 0).")));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(r->data_loss.any());
+}
+
+TEST_CASE("a flipped initialized size of the $DATA of $AttrDef is corrected", "[hardening]") {
+    // Bit-flip seed 64: the initialized size of the $DATA of $AttrDef read 512, not 2560. The rest
+    // of the table then reads as zeros, so the table had no $DATA entry and nothing was written.
+    auto dev = volume();
+    u32 rs = 0;
+    Bytes raw;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        auto off = (*vol)->record_offset(sysfile::attrdef);
+        REQUIRE(off.has_value());
+        raw.resize(rs);
+        REQUIRE(dev->read(*off, raw).has_value());
+    }
+    u64 at = get<u16>(raw, 0x14);
+    u64 init = 0;
+    while (at + 8 <= rs && get<u32>(raw, at) != 0xFFFF'FFFF) {
+        if (get<u32>(raw, at) == static_cast<u32>(AttrType::data)) {
+            REQUIRE(static_cast<u8>(raw[at + 8]) == 1); // non-resident
+            init = at + 0x38;
+            break;
+        }
+        at += get<u32>(raw, at + 4);
+    }
+    REQUIRE(init != 0);
+    const u64 size = get<u64>(raw, init);
+    REQUIRE(size == get<u64>(raw, init - 8)); // initialized size == data size
+    REQUIRE(size > 0x400);
+    Bytes flipped(8);
+    put<u64>(flipped, 0, 0x200);
+    poke_record(*dev, sysfile::attrdef, init, flipped);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attrdef_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::contains(
+        r->actions, std::format("Corrected the initialized size of the $DATA of $AttrDef (512 to {}).", size)));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(r->data_loss.any());
+}
+
+TEST_CASE("a flipped value length of the $STANDARD_INFORMATION of $Secure is corrected", "[hardening]") {
+    // Bit-flip seed 37: the value length of the $STANDARD_INFORMATION of $Secure (record 9) read
+    // 0x200048. The record then had no $STANDARD_INFORMATION, and the repair wrote nothing.
+    auto dev = volume();
+    Bytes raw;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto off = (*vol)->record_offset(sysfile::secure);
+        REQUIRE(off.has_value());
+        raw.resize((*vol)->record_size());
+        REQUIRE(dev->read(*off, raw).has_value());
+    }
+    const u64 at = get<u16>(raw, 0x14);
+    REQUIRE(get<u32>(raw, at) == static_cast<u32>(AttrType::standard_information));
+    REQUIRE(static_cast<u8>(raw[at + 8]) == 0); // resident
+    const u32 vlen = get<u32>(raw, at + 0x10);
+    REQUIRE(vlen == 0x48);
+    Bytes flipped(4);
+    put<u32>(flipped, 0, vlen | (1U << 21));
+    poke_record(*dev, sysfile::secure, at + 0x10, flipped);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_header_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::contains(
+        r->actions,
+        std::string(
+            "Corrected the value length of the $STANDARD_INFORMATION of file record segment 9 (2097224 to 72).")));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(r->data_loss.any());
+}
+
+TEST_CASE("a flipped length of a resident attribute in $BadClus is corrected", "[hardening]") {
+    // Bit-flip seed 40: the length of the $FILE_NAME of $BadClus (record 8) read 8 more than it
+    // is. The walk of the attributes then broke in the next one, $BadClus lost its $Bad stream,
+    // and the repair wrote nothing.
+    auto dev = volume();
+    u32 rs = 0;
+    Bytes raw;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        auto off = (*vol)->record_offset(sysfile::badclus);
+        REQUIRE(off.has_value());
+        raw.resize(rs);
+        REQUIRE(dev->read(*off, raw).has_value());
+    }
+    u64 at = get<u16>(raw, 0x14);
+    u64 fn = 0;
+    while (at + 0x18 <= rs && get<u32>(raw, at) != 0xFFFF'FFFF) {
+        if (get<u32>(raw, at) == static_cast<u32>(AttrType::file_name)) {
+            fn = at;
+            break;
+        }
+        at += get<u32>(raw, at + 4);
+    }
+    REQUIRE(fn != 0);
+    const u32 len = get<u32>(raw, fn + 4);
+    REQUIRE(len == align_up(get<u16>(raw, fn + 0x14) + u64{get<u32>(raw, fn + 0x10)}, 8));
+    Bytes flipped(4);
+    put<u32>(flipped, 0, len + 8);
+    poke_record(*dev, sysfile::badclus, fn + 4, flipped);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::attr_header_invalid) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::contains(
+        r->actions,
+        std::format("Corrected the length of an attribute of file record segment 8 ({} to {}).", len + 8, len)));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(r->data_loss.any());
+}
+
 TEST_CASE("the files in $Extend do not move to found.000 when $Extend cannot be used", "[hardening]") {
     // As the test above, but record 11 cannot be read at all. Windows looks for $Quota, $ObjId
     // and $Reparse in $Extend, so they must not move.

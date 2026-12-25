@@ -114,6 +114,18 @@ All notable changes to this project are in this file. The format follows
 - A record whose base record reference is flipped, so that it looks like an extension record that
   its base does not list, is no longer deleted when it holds `$STANDARD_INFORMATION` (only a base
   record holds it). The repair clears the reference. Before, a flip in `$Secure` deleted it.
+- A flipped compression unit in a non-resident attribute of a system record (seen in `$AttrDef`)
+  is corrected. The repair does not rewrite a system record, so before it left the volume as it
+  was.
+- A flipped initialized size in the `$DATA` of `$AttrDef` is set back to the data size when the
+  whole table then reads as valid. Before, the rest of the table read as zeros, and the repair
+  wrote nothing.
+- A flipped value length of a resident `$STANDARD_INFORMATION` is corrected: the value has one of
+  two fixed lengths, and the attribute length gives which one. Before, a flip in `$Secure` left it
+  with no `$STANDARD_INFORMATION`, and the repair wrote nothing.
+- A flipped length of a resident attribute is set from its name and value when the record is then
+  clean. Before, a flip in the `$FILE_NAME` of `$BadClus` broke the walk of its attributes, lost
+  its `$Bad` stream, and the repair wrote nothing.
 - When two files in a directory have the same name (a flipped bit in one name), the index rebuild
   keeps one entry, and the next pass now moves the other file to `found.000`. Before, the pass put
   it back in the directory, the rebuild dropped it again, and the repair left an orphan.
