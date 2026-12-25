@@ -179,6 +179,25 @@ public:
                 return s;
             }
         }
+        // A file whose entry an earlier rebuild dropped for a same name: the check sees a missing
+        // entry, and a rebuild would drop it again. Move it to found.000 before the rebuilds.
+        if (!lost_to_duplicate_.empty()) {
+            std::set<u64> clash;
+            for (u64 n : lost_to_duplicate_) {
+                if (n < files_.size() && files_[n].usable() && files_[n].is_base() &&
+                    !m.orphans_to_lost_found.contains(n)) {
+                    clash.insert(n);
+                }
+            }
+            if (!clash.empty()) {
+                if (auto s = attempt("move the files that lost a name to another file with the same name",
+                                     [&] { return recover_orphans(clash); });
+                    !s) {
+                    return s;
+                }
+            }
+            lost_to_duplicate_.clear();
+        }
         for (u64 n : m.names_bad_namespace) {
             if (m.records_to_free.contains(n)) {
                 continue;
@@ -1761,7 +1780,8 @@ private:
                 return false;
             }
             const auto& names = files_[n].names;
-            return names.empty() || cycle_to_break(n) || std::ranges::any_of(names, [&](const NameLink& nl) {
+            return names.empty() || cycle_to_break(n) || lost_to_duplicate_.contains(n) ||
+                   std::ranges::any_of(names, [&](const NameLink& nl) {
                        return !parent_ok(nl) && nl.name_space != FileNameSpace::dos;
                    });
         });
@@ -1801,8 +1821,10 @@ private:
                 }
                 continue;
             }
+            // A file that lost its entry to another file with the same name: all its names move.
+            const bool clash = lost_to_duplicate_.contains(n);
             if (auto s = attempt(std::format("recover the orphan file {}", n),
-                                 [&] { return recover_orphan(n, *found, upcase, taken); });
+                                 [&] { return recover_orphan(n, *found, upcase, taken, clash); });
                 !s) {
                 return s;
             }
@@ -1954,11 +1976,13 @@ private:
             // The files of the entries with the name of the last kept entry. A dropped entry of a
             // file in this group loses nothing: the file keeps an entry with this name.
             std::vector<FileRef> group;
+            std::vector<u64> clashed;
             for (auto& e : list) {
                 if (!unique.empty() && coll.compare(unique.back().key, e.key) == 0) {
                     if (std::ranges::find(group, e.file_ref()) == group.end()) {
                         ++dropped;
                         group.push_back(e.file_ref());
+                        clashed.push_back(e.file_ref().record());
                     }
                     continue;
                 }
@@ -1985,6 +2009,9 @@ private:
             if (!rebuilt) {
                 continue;
             }
+            // Another file has the name of these files. Back in this directory the name would
+            // clash again, so the next pass moves them to found.000 (see pass()).
+            lost_to_duplicate_.insert(clashed.begin(), clashed.end());
             // A later pass can rebuild the same directory again. Give only the drops that an earlier
             // pass did not give.
             auto& logged = drops_logged_[d];
@@ -2136,6 +2163,7 @@ private:
     std::unique_ptr<VolumeWriter> writer_;
     std::vector<FileInfo> files_;
     std::map<u64, u64> drops_logged_; // the directory, and the drops of same names given in the log
+    std::set<u64> lost_to_duplicate_; // files whose entry an index rebuild dropped for a same name
     std::set<u64> extra_dirs_;
     u64 mft_grows_seen_ = 0; // writer_->mft_grows() at the last verify_model
 };
