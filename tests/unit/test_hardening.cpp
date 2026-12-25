@@ -1657,6 +1657,109 @@ TEST_CASE("the mirror repair writes only records 0 to 3", "[hardening]") {
     CHECK(record_bytes(*dev, sysfile::root) == root);
 }
 
+namespace {
+// Writes value at offset at of record n, as it is on the disk (before the fixups).
+void poke_record(MemoryDevice& dev, u64 n, u64 at, ByteSpan value) {
+    auto vol = Volume::open(dev);
+    REQUIRE(vol.has_value());
+    auto off = (*vol)->record_offset(n);
+    REQUIRE(off.has_value());
+    REQUIRE(at % 512 < 510); // not a byte that the fixups replace
+    REQUIRE(dev.write(*off + at, value).has_value());
+}
+} // namespace
+
+TEST_CASE("a flipped allocated size in the header of $Extend is corrected and its files stay", "[hardening]") {
+    // Bit-flip seed 98: the allocated size of record 11 read 9216, not 1024. The record was then
+    // corrupt, and the repair moved $Quota, $ObjId and $Reparse to found.000.
+    auto dev = volume();
+    auto quota = test::find_path(*dev, "/$Extend/$Quota");
+    REQUIRE(quota.has_value());
+    u32 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+    }
+    Bytes size(4);
+    put<u32>(size, 0, rs | 0x2000);
+    poke_record(*dev, sysfile::extend, 0x1C, size);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::mft_system_record_bad) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) {
+        return a.starts_with("Corrected the allocated size in the header of file record segment 11");
+    }));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(r->data_loss.any());
+    auto after = test::find_path(ov, "/$Extend/$Quota");
+    REQUIRE(after.has_value());
+    CHECK(after->record() == quota->record());
+    CHECK_FALSE(test::find_path(ov, "/found.000").has_value());
+}
+
+TEST_CASE("a flipped base reference in $Secure is cleared and $Secure is not deleted", "[hardening]") {
+    // Bit-flip seed 144: the base reference of record 9 named record 128. $Secure then looked
+    // like an extension record that its base record does not list, and the repair deleted it.
+    // An extension record never holds $STANDARD_INFORMATION, so the reference is the bad part.
+    auto dev = volume();
+    auto other = test::find_path(*dev, "/many/file-0000.txt");
+    REQUIRE(other.has_value());
+    Bytes ref(8);
+    put<u64>(ref, 0, other->record());
+    poke_record(*dev, sysfile::secure, 0x20, ref);
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    CHECK(before->count(Code::extension_record_orphan) == 1);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::any_of(r->actions, [](const std::string& a) {
+        return a.starts_with("Corrected the base record reference of file record segment 9");
+    }));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    CHECK_FALSE(r->data_loss.any());
+    auto secure = test::find_path(ov, "/$Secure");
+    REQUIRE(secure.has_value());
+    CHECK(secure->record() == sysfile::secure);
+}
+
+TEST_CASE("the files in $Extend do not move to found.000 when $Extend cannot be used", "[hardening]") {
+    // As the test above, but record 11 cannot be read at all. Windows looks for $Quota, $ObjId
+    // and $Reparse in $Extend, so they must not move.
+    auto dev = volume();
+    REQUIRE(test::find_path(*dev, "/$Extend/$Quota").has_value());
+    poke_record(*dev, sysfile::extend, 0, Bytes{std::byte{'B'}, std::byte{'A'}, std::byte{'A'}, std::byte{'D'}});
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    for (const auto& n : r->notes) {
+        UNSCOPED_INFO(n);
+    }
+    CHECK(std::ranges::any_of(r->notes,
+                              [](const std::string& n) { return n.find("is in $Extend") != std::string::npos; }));
+    for (const char* name : {"$Quota", "$ObjId", "$Reparse"}) {
+        CAPTURE(name);
+        CHECK_FALSE(test::find_path(ov, std::format("/found.000/{}", name)).has_value());
+    }
+    CHECK_FALSE(std::ranges::any_of(r->actions,
+                                    [](const std::string& a) { return a.starts_with("Recovering orphaned file $"); }));
+}
+
 TEST_CASE("a $MFT record of the mirror range with a bad name is restored from its clean $MFTMirr copy", "[hardening]") {
     // A bit flip in the name length of the $FILE_NAME of $LogFile (record 2) in $MFT: the record
     // still parses, so the mirror repair took it as the good copy and copied it over the clean
