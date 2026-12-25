@@ -278,8 +278,12 @@ public:
     // - The base reference names a record that does not list this one, and the record holds
     //   $STANDARD_INFORMATION, which an extension record never holds: the repair deleted it as a
     //   stray extension record (for $Secure: the whole security index).
+    // - The compression unit of a non-resident attribute is not 0 or 4. A system record is not
+    //   rewritten (see rewrite_record), so this one byte is the only repair for it ($AttrDef).
+    // - The initialized size of the $DATA of $AttrDef is smaller than its data size, so the table
+    //   reads short. Written only when the whole table then reads as a valid table.
     Result<u64> fix_record_headers(const CheckResult& state) {
-        enum class Field { size, base };
+        enum class Field { size, base, unit, init };
         std::vector<std::pair<u64, Field>> todo;
         const auto& files = state.model.files;
         for (u64 n = 0; n < files.size(); ++n) {
@@ -291,6 +295,13 @@ public:
             if (f.code == Code::extension_record_orphan && f.record && *f.record < files.size() &&
                 files[*f.record].has_std_info) {
                 todo.emplace_back(*f.record, Field::base);
+            }
+            if (f.code == Code::attrdef_invalid) {
+                todo.emplace_back(sysfile::attrdef, Field::init);
+            }
+            if (f.code == Code::attr_header_invalid && f.record && *f.record < files.size() &&
+                f.message.find("the compression unit") != std::string::npos) {
+                todo.emplace_back(*f.record, Field::unit);
             }
         }
         if (todo.empty()) {
@@ -318,6 +329,71 @@ public:
                 put<u32>(candidate, 0x1C, rs);
                 what = std::format("the allocated size in the header of file record segment {} ({} to {})", n,
                                    get<u32>(*raw, 0x1C), rs);
+            } else if (field == Field::init) {
+                Bytes plain = *raw;
+                if (!apply_fixups(plain)) {
+                    continue;
+                }
+                auto p = parse_record(plain, n, clusters);
+                if (!p) {
+                    continue;
+                }
+                const auto* d = p->record.find(AttrType::data);
+                if (d == nullptr || d->resident || d->initialized_size >= d->data_size || d->data_size > (1U << 20) ||
+                    d->data_size % 0xA0 != 0) {
+                    continue;
+                }
+                // The offset of the attribute in the record: walk the attributes to the $DATA.
+                u64 at = get<u16>(plain, 0x14);
+                while (at + 0x40 <= rs && get<u32>(plain, at) != static_cast<u32>(AttrType::data) &&
+                       get<u32>(plain, at) != 0xFFFF'FFFF && get<u32>(plain, at + 4) >= 0x18) {
+                    at += get<u32>(plain, at + 4);
+                }
+                if (at + 0x40 > rs || get<u32>(plain, at) != static_cast<u32>(AttrType::data) ||
+                    (at + 0x38) % 512 >= 503) {
+                    continue;
+                }
+                auto table = vol.read_runs(d->runs, 0, static_cast<std::size_t>(d->data_size));
+                if (!table) {
+                    continue;
+                }
+                bool has_data = false;
+                for (std::size_t off = 0; off + 0xA0 <= table->size(); off += 0xA0) {
+                    has_data = has_data || get<u32>(*table, off + 0x80) == static_cast<u32>(AttrType::data);
+                }
+                if (!has_data) {
+                    continue;
+                }
+                put<u64>(candidate, at + 0x38, d->data_size);
+                what = std::format("the initialized size of the $DATA of $AttrDef ({} to {})", d->initialized_size,
+                                   d->data_size);
+            } else if (field == Field::unit) {
+                // Find the attributes in a copy with the fixups, and change the same byte on the disk.
+                Bytes plain = *raw;
+                if (!apply_fixups(plain)) {
+                    continue;
+                }
+                std::vector<std::string> units;
+                u64 at = get<u16>(plain, 0x14);
+                while (at + 0x24 <= rs && get<u32>(plain, at) != 0xFFFF'FFFF) {
+                    const u32 len = get<u32>(plain, at + 4);
+                    if (len < 0x18 || at + len > rs) {
+                        break;
+                    }
+                    const u8 unit = static_cast<u8>(plain[at + 0x22]);
+                    if (static_cast<u8>(plain[at + 8]) != 0 && unit != 0 && unit != 4 && (at + 0x22) % 512 < 510) {
+                        const bool compressed = (get<u16>(plain, at + 0xC) & attr_flags::compression_mask) != 0;
+                        const u8 right = compressed ? 4 : 0;
+                        candidate[at + 0x22] = static_cast<std::byte>(right);
+                        units.push_back(std::format("{} to {}", unit, right));
+                    }
+                    at += len;
+                }
+                if (units.empty()) {
+                    continue;
+                }
+                what = std::format("the compression unit of an attribute of file record segment {} ({})", n,
+                                   units.front());
             } else {
                 put<u64>(candidate, 0x20, 0);
                 what = std::format("the base record reference of file record segment {} ({:X} to 0): it is a base "
