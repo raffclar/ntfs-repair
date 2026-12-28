@@ -183,7 +183,7 @@ public:
         // entry, and a rebuild would drop it again. Move it to found.000 before the rebuilds.
         if (!lost_to_duplicate_.empty()) {
             std::set<u64> clash;
-            for (u64 n : lost_to_duplicate_) {
+            for (const auto& [n, _] : lost_to_duplicate_) {
                 if (n < files_.size() && files_[n].usable() && files_[n].is_base() &&
                     !m.orphans_to_lost_found.contains(n)) {
                     clash.insert(n);
@@ -286,6 +286,13 @@ public:
     //   value has one of two fixed lengths, and the attribute length gives which one.
     // - The length of a resident attribute is wrong, so the walk of the attributes breaks after
     //   it. The length is set from the name and the value when the record is then clean.
+    // These fixes run on every record, not only on system records: for a user record, one field
+    // put right keeps the whole record, where the later steps would rebuild or free it. A
+    // base-reference fix makes a stray extension record a base record again; when no directory
+    // lists it, it then goes to found.000. Each candidate changes one field. When two fields of a
+    // record are flipped, one fix can be clean only when the check of the record does not see the
+    // other field (as for the initialized size of $AttrDef); repair_volume then runs the fixes
+    // again after a new check. Else the record stays as it is for the later steps.
     Result<u64> fix_record_headers(const CheckResult& state) {
         enum class Field { size, base, unit, init, si, len };
         std::vector<std::pair<u64, Field>> todo;
@@ -710,7 +717,11 @@ private:
                 continue;
             }
             const bool m_ok = mirror && good(*mirror, i);
-            const bool use_mirror = p_ok && m_ok && i != sysfile::mft && !clean(*primary, i) && clean(*mirror, i);
+            // The mirror copy replaces a primary that is not clean only when it is the same version
+            // of the record: an older copy (another LSN or sequence number) would undo later changes.
+            const bool same_version = p_ok && m_ok && get<u64>(*primary, 0x08) == get<u64>(*mirror, 0x08) &&
+                                      get<u16>(*primary, 0x10) == get<u16>(*mirror, 0x10);
+            const bool use_mirror = same_version && i != sysfile::mft && !clean(*primary, i) && clean(*mirror, i);
             if (p_ok && !use_mirror) {
                 if (auto s = writer_->write_stream(d->runs, i * rs, *primary); !s) {
                     return s;
@@ -1009,9 +1020,33 @@ private:
         out_.data_loss += loss;
         // Blocks of $I30 that were in an extension record: the root is in the base record. Empty it
         // in the same store, and drop the $I30 $BITMAP wherever it is (see empty_i30_root).
+        // The later pieces get the sparse flag in the same store_file, in the copies that it
+        // writes: store_file can move an attribute into one of those records (review AC8).
+        std::set<u64> flagged;
+        auto set_sparse = [&](MftRecord& r) {
+            for (const auto& pr : sparse_pieces) {
+                if (pr.segment.record() != r.number) {
+                    continue;
+                }
+                for (auto& a : r.attrs) {
+                    if (a.type == pr.type && a.name == pr.name && a.lowest_vcn > 0) {
+                        a.flags |= attr_flags::sparse;
+                    }
+                }
+                flagged.insert(r.number);
+            }
+        };
+        const bool i30_edit = dropped_i30_blocks && !rec.is_base();
         std::function<Status(FileRecords&)> edit;
-        if (dropped_i30_blocks && !rec.is_base()) {
+        if (i30_edit || !later.empty()) {
             edit = [&](FileRecords& file) -> Status {
+                set_sparse(file.base);
+                for (auto& e : file.extensions) {
+                    set_sparse(e);
+                }
+                if (!i30_edit) {
+                    return {};
+                }
                 for (auto& e : file.extensions) {
                     std::erase_if(e.attrs,
                                   [](const Attribute& a) { return a.name == u"$I30" && a.type == AttrType::bitmap; });
@@ -1022,9 +1057,19 @@ private:
         if (auto s = store_record(rec, edit); !s) {
             return s;
         }
-        for (auto& ext : later) {
-            if (auto s = writer_->store(ext); !s) {
-                return failf(Errc::io, "cannot set the sparse flag in file record segment {}: {}", ext.number,
+        // A later piece that the store did not write (store_record wrote only rec): load it again
+        // after the store, so that the store writes no old copy.
+        for (const auto& old : later) {
+            if (flagged.contains(old.number)) {
+                continue;
+            }
+            auto ext = writer_->load(old.number);
+            if (!ext) {
+                return std::unexpected(ext.error());
+            }
+            set_sparse(*ext);
+            if (auto s = writer_->store(*ext); !s) {
+                return failf(Errc::io, "cannot set the sparse flag in file record segment {}: {}", ext->number,
                              s.error().message);
             }
         }
@@ -1123,6 +1168,10 @@ private:
             }
         }
         std::set<std::tuple<AttrType, std::u16string, u64>> seen;
+        // The VCNs of the kept pieces of each non-resident attribute. A piece that overlaps a kept
+        // piece goes: the reader could read those VCNs through either piece (review AC6). The
+        // listed pieces come first, so they are the ones that stay.
+        std::map<std::pair<AttrType, std::u16string>, std::vector<std::pair<u64, u64>>> vcns;
         u64 dropped = 0;
         auto pass = [&](MftRecord& r, bool want_listed) {
             std::erase_if(r.attrs, [&](const Attribute& a) {
@@ -1133,8 +1182,24 @@ private:
                 if (is_listed != want_listed) {
                     return false;
                 }
-                if (seen.emplace(a.type, a.name, a.resident ? 0 : a.lowest_vcn).second) {
-                    return false;
+                const bool piece = !a.resident && a.highest_vcn >= a.lowest_vcn;
+                if (!seen.contains({a.type, a.name, a.resident ? 0 : a.lowest_vcn})) {
+                    auto& kept = vcns[{a.type, a.name}];
+                    const bool overlaps = piece && std::ranges::any_of(kept, [&](const auto& v) {
+                                              return a.lowest_vcn <= v.second && v.first <= a.highest_vcn;
+                                          });
+                    if (!overlaps) {
+                        seen.emplace(a.type, a.name, a.resident ? 0 : a.lowest_vcn);
+                        if (piece) {
+                            kept.emplace_back(a.lowest_vcn, a.highest_vcn);
+                        }
+                        return false;
+                    }
+                    log(std::format("Deleting the {} attribute (instance {}) of file record segment {}: another "
+                                    "piece of the attribute holds VCNs {} to {}.",
+                                    attr_type_name(a.type), a.instance, r.number, a.lowest_vcn, a.highest_vcn));
+                    ++dropped;
+                    return true;
                 }
                 log(std::format("Deleting the {} attribute (instance {}) of file record segment {}: the file has "
                                 "this attribute already.",
@@ -1974,10 +2039,13 @@ private:
                 }
                 continue;
             }
-            // A file that lost its entry to another file with the same name: all its names move.
-            const bool clash = lost_to_duplicate_.contains(n);
+            // A file that lost its entry to another file with the same name: its names in the
+            // directories where that happened move too. Its names in other directories stay.
+            const auto clash = lost_to_duplicate_.find(n);
+            const std::set<u64> no_dirs;
+            const std::set<u64>& clash_dirs = clash != lost_to_duplicate_.end() ? clash->second : no_dirs;
             if (auto s = attempt(std::format("recover the orphan file {}", n),
-                                 [&] { return recover_orphan(n, *found, upcase, taken, clash); });
+                                 [&] { return recover_orphan(n, *found, upcase, taken, false, clash_dirs); });
                 !s) {
                 return s;
             }
@@ -1988,8 +2056,9 @@ private:
 
     // Moves the names of n whose parent is not valid to found. With move_all (a directory on a cycle
     // of directories), it moves all its names, and the directories that held them get a new index.
+    // The names in move_from (directories where the name clashed with another file) move too.
     Status recover_orphan(u64 n, const FileRef& found, const Upcase& upcase, std::set<std::u16string>& taken,
-                          bool move_all = false) {
+                          bool move_all = false, const std::set<u64>& move_from = {}) {
         // The names can be in extension records, and a longer name can need more space than the
         // record has: load all the records of the file and write them with store_file. It makes
         // the attribute list again, so a name in an extension record can also be dropped.
@@ -2013,7 +2082,7 @@ private:
                 const u64 p = fn->parent.record();
                 const bool parent_ok = p < files_.size() && files_[p].usable() && files_[p].has_i30_root &&
                                        files_[p].sequence == fn->parent.sequence();
-                if (parent_ok && !move_all) {
+                if (parent_ok && !move_all && !move_from.contains(p)) {
                     keep.push_back(std::move(a));
                     continue;
                 }
@@ -2124,6 +2193,21 @@ private:
             }
             std::ranges::stable_sort(
                 list, [&](const IndexEntry& a, const IndexEntry& b) { return coll.compare(a.key, b.key) < 0; });
+            // The names that the old index gives each file. When two files have the same name, the
+            // file that the old index lists with that name keeps it: a bit flip in the name of the
+            // other file made the clash.
+            std::set<std::pair<u64, std::u16string>> listed;
+            if (auto rec = writer_->load(d)) {
+                for (const auto& e : walk_index(writer_->volume(), *rec, u"$I30").entries) {
+                    if (auto fn = FileNameAttr::parse(e.key)) {
+                        listed.emplace(e.file_ref().record(), fn->name);
+                    }
+                }
+            }
+            auto was_listed = [&](const IndexEntry& e) {
+                auto fn = FileNameAttr::parse(e.key);
+                return fn && listed.contains({e.file_ref().record(), fn->name});
+            };
             std::vector<IndexEntry> unique;
             u64 dropped = 0;
             // The files of the entries with the name of the last kept entry. A dropped entry of a
@@ -2135,6 +2219,9 @@ private:
                     if (std::ranges::find(group, e.file_ref()) == group.end()) {
                         ++dropped;
                         group.push_back(e.file_ref());
+                        if (!was_listed(unique.back()) && was_listed(e)) {
+                            std::swap(unique.back(), e);
+                        }
                         clashed.push_back(e.file_ref().record());
                     }
                     continue;
@@ -2164,7 +2251,9 @@ private:
             }
             // Another file has the name of these files. Back in this directory the name would
             // clash again, so the next pass moves them to found.000 (see pass()).
-            lost_to_duplicate_.insert(clashed.begin(), clashed.end());
+            for (u64 c : clashed) {
+                lost_to_duplicate_[c].insert(d);
+            }
             // A later pass can rebuild the same directory again. Give only the drops that an earlier
             // pass did not give.
             auto& logged = drops_logged_[d];
@@ -2197,8 +2286,14 @@ private:
             return std::unexpected(rec.error());
         }
         const auto old = walk_index(vol, *rec, u"$R");
-        IndexRootHeader h = old.header;
+        // A new header, as in rebuild_security: the old one can be missing (then the walk gives the
+        // header of a $FILE_NAME index) or have a flipped block size.
+        IndexRootHeader h;
+        h.indexed_type = 0;
         h.collation = Collation::ntofs_ulongs;
+        h.block_size = vol.boot().index_block_size;
+        h.clusters_per_block = static_cast<u8>(h.block_size >= vol.cluster_size() ? h.block_size / vol.cluster_size()
+                                                                                  : h.block_size / 512);
         std::vector<IndexEntry> entries;
         for (u64 n = sysfile::first_user; n < files_.size(); ++n) {
             const auto& f = files_[n];
@@ -2316,7 +2411,9 @@ private:
     std::unique_ptr<VolumeWriter> writer_;
     std::vector<FileInfo> files_;
     std::map<u64, u64> drops_logged_; // the directory, and the drops of same names given in the log
-    std::set<u64> lost_to_duplicate_; // files whose entry an index rebuild dropped for a same name
+    // The files whose entry an index rebuild dropped for a same name, with the directories where
+    // that happened.
+    std::map<u64, std::set<u64>> lost_to_duplicate_;
     std::set<u64> extra_dirs_;
     u64 mft_grows_seen_ = 0; // writer_->mft_grows() at the last verify_model
 };
@@ -2583,10 +2680,17 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
             }
         }
     }
-    // A header fix makes a record usable again, so the passes must plan from a new check.
-    if (auto fixed = r.fix_record_headers(state); !fixed) {
-        return std::unexpected(fixed.error());
-    } else if (*fixed > 0) {
+    // A header fix makes a record usable again, so the passes must plan from a new check. A fix
+    // can show the next flipped field of the same record (one candidate changes one field), so
+    // run the fixes again after each check that follows a fix, a few times at most.
+    for (int round = 0; round < 4; ++round) {
+        auto fixed = r.fix_record_headers(state);
+        if (!fixed) {
+            return std::unexpected(fixed.error());
+        }
+        if (*fixed == 0) {
+            break;
+        }
         auto fresh = recheck();
         if (!fresh) {
             return std::unexpected(fresh.error());

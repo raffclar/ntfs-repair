@@ -746,6 +746,20 @@ private:
             for (const auto& e : *entries) {
                 listed_attrs.emplace(std::tuple{e.ref.record(), e.type, std::u16string_view(e.name), e.instance}, &e);
             }
+            // The VCNs of the listed pieces of each non-resident attribute. Two pieces must not hold
+            // the same VCN: a reader could read it through either one.
+            std::map<std::pair<AttrType, std::u16string>, std::vector<std::pair<u64, u64>>> pieces;
+            auto add_piece = [&](u64 t, const Attribute& a) {
+                if (!a.resident && a.highest_vcn >= a.lowest_vcn &&
+                    listed_attrs.contains({t, a.type, a.name, a.instance})) {
+                    pieces[{a.type, a.name}].emplace_back(a.lowest_vcn, a.highest_vcn);
+                }
+            };
+            if (f.attrs_complete) {
+                for (const auto& a : rec->record.attrs) {
+                    add_piece(n, a);
+                }
+            }
             for (u64 t : f.extensions) {
                 if (!files[t].attrs_complete) {
                     continue;
@@ -755,6 +769,7 @@ private:
                     continue;
                 }
                 for (const auto& a : ext->record.attrs) {
+                    add_piece(t, a);
                     const auto it = listed_attrs.find({t, a.type, a.name, a.instance});
                     if (it != listed_attrs.end() && wrong_start(a, *it->second)) {
                         add(Code::attr_list_entry_dangling, n,
@@ -771,6 +786,21 @@ private:
                                         t, attr_type_name(a.type), a.instance, n),
                             true, t);
                         res_.model.attr_lists_to_rebuild.insert(n);
+                    }
+                }
+            }
+            for (auto& [key, vcns] : pieces) {
+                std::ranges::sort(vcns);
+                for (std::size_t i = 1; i < vcns.size(); ++i) {
+                    if (vcns[i].first <= vcns[i - 1].second) {
+                        add(Code::attr_list_entry_dangling, n,
+                            std::format("$ATTRIBUTE_LIST of record {} lists pieces of a {} attribute whose VCNs "
+                                        "overlap ({} to {} and {} to {})",
+                                        n, attr_type_name(key.first), vcns[i - 1].first, vcns[i - 1].second,
+                                        vcns[i].first, vcns[i].second),
+                            true);
+                        res_.model.attr_lists_to_rebuild.insert(n);
+                        break;
                     }
                 }
             }

@@ -5,6 +5,7 @@
 #include "ntfs/fixup.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <tuple>
 
 namespace ntfs {
@@ -195,6 +196,35 @@ Status VolumeWriter::store_file(FileRecords& f) {
     const u32 rs = vol_->record_size();
     const u32 cs = vol_->cluster_size();
     const u32 attrs_off = static_cast<u32>(align_up(0x30 + 2U * (rs / fixup_stride + 1), 8));
+    // Nothing goes to the device before all the records are known to fit. Until then, a failure
+    // gives back the records and the clusters that this call took, so the call changes nothing.
+    // A grow of $MFT writes to the device, so after one nothing is given back.
+    std::vector<u64> taken_records;
+    RunList taken_clusters;
+    std::vector<u64> to_free; // empty extension records, freed after the new records are written
+    const ClusterMark mark = cluster_mark();
+    const bool mft_dirty = mft_bitmap_dirty_;
+    const u64 grows = mft_grows_;
+    struct Guard {
+        std::function<void()> undo;
+        explicit Guard(std::function<void()> f) : undo(std::move(f)) {}
+        Guard(const Guard&) = delete;
+        Guard& operator=(const Guard&) = delete;
+        ~Guard() {
+            if (undo) {
+                undo();
+            }
+        }
+    } guard{[&] {
+        if (mft_grows_ != grows) {
+            return;
+        }
+        for (u64 n : taken_records) {
+            set_mft_bit(n, false);
+        }
+        release_clusters(mark, taken_clusters);
+        mft_bitmap_dirty_ = mft_dirty;
+    }};
     auto used = [&](const MftRecord& r) {
         u32 u = attrs_off + 8;
         for (const auto& a : r.attrs) {
@@ -242,6 +272,7 @@ Status VolumeWriter::store_file(FileRecords& f) {
         if (!ref) {
             return std::unexpected(ref.error());
         }
+        taken_records.push_back(ref->record());
         MftRecord e;
         e.number = ref->record();
         e.sequence = ref->sequence();
@@ -300,7 +331,10 @@ Status VolumeWriter::store_file(FileRecords& f) {
         }
         return al;
     };
-    const RunList old_runs = old_list && !old_list->resident ? old_list->runs : RunList{};
+    // When another record uses the clusters of the old list too (a cross-link), the new list gets
+    // new clusters, and the old ones stay in use for the other record (as in rebuild_index).
+    const bool shared = shared_records_.contains(f.base.number);
+    const RunList old_runs = old_list && !old_list->resident && !shared ? old_list->runs : RunList{};
     std::optional<Attribute> new_list;
     Bytes list_bytes;
     for (;;) {
@@ -308,7 +342,7 @@ Status VolumeWriter::store_file(FileRecords& f) {
             if (!e.attrs.empty()) {
                 return false;
             }
-            (void)free_record(e.number);
+            to_free.push_back(e.number);
             return true;
         });
         if (!old_list && f.extensions.empty() && used(f.base) <= rs) {
@@ -337,6 +371,15 @@ Status VolumeWriter::store_file(FileRecords& f) {
             new_list = nonresident;
             break;
         }
+        // The attributes of a system record stay where they are: the place of an extension record
+        // of $MFT would depend on the runs that move to it, and Windows looks for the attributes
+        // of the other system records in the base record.
+        if (f.base.number < sysfile::first_user) {
+            return failf(Errc::unsupported,
+                         "the attributes of system record {} do not fit, and the attributes of a system record are "
+                         "not moved to an extension record",
+                         f.base.number);
+        }
         auto k = largest(f.base);
         if (!k) {
             return failf(Errc::no_space, "the attributes of record {} do not fit", f.base.number);
@@ -355,23 +398,19 @@ Status VolumeWriter::store_file(FileRecords& f) {
             if (!fresh) {
                 return std::unexpected(fresh.error());
             }
+            taken_clusters.insert(taken_clusters.end(), fresh->begin(), fresh->end());
             runs = std::move(*fresh);
         }
         *new_list = list_attr(false, list_bytes, runs);
-        Bytes padded = list_bytes;
+    }
+    RunList list_runs;
+    Bytes padded;
+    if (new_list && !new_list->resident) {
+        list_runs = new_list->runs;
+        padded = list_bytes;
         padded.resize(new_list->allocated_size, std::byte{0});
-        if (auto s = write_stream(runs, 0, padded); !s) {
-            return s;
-        }
     }
-    // Free the old clusters of the list when the new list does not use them.
-    if (!old_runs.empty() && !(new_list && !new_list->resident && new_list->runs == old_runs)) {
-        for (const auto& r : old_runs) {
-            if (!r.sparse()) {
-                set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
-            }
-        }
-    }
+    const bool free_old_runs = !old_runs.empty() && list_runs != old_runs;
     if (new_list) {
         if (!old_list) {
             ++f.base.next_instance;
@@ -393,9 +432,29 @@ Status VolumeWriter::store_file(FileRecords& f) {
         return std::unexpected(raw.error());
     }
     raws.emplace_back(f.base.number, std::move(*raw));
+    // All the records fit: write them. A failure from here on is a failure of the device.
+    guard.undo = nullptr;
+    if (!list_runs.empty()) {
+        if (auto s = write_stream(list_runs, 0, padded); !s) {
+            return s;
+        }
+    }
     for (const auto& [n, b] : raws) {
         if (auto s = write_raw_record(n, b); !s) {
             return s;
+        }
+    }
+    for (u64 n : to_free) {
+        if (auto s = free_record(n); !s) {
+            return s;
+        }
+    }
+    // Free the old clusters of the list when the new list does not use them.
+    if (free_old_runs) {
+        for (const auto& r : old_runs) {
+            if (!r.sparse()) {
+                set_cluster_bits(static_cast<u64>(r.lcn), r.length, false);
+            }
         }
     }
     return {};
@@ -921,12 +980,20 @@ Status VolumeWriter::rebuild_index(u64 number, std::u16string_view name, const I
             return give_up(raw.error());
         }
     }
-    for (std::size_t i = 0; built && i < built->blocks.size(); ++i) {
-        if (auto s = write_stream(block_runs, i * u64{bs}, built->blocks[i]); !s) {
+    // In a listed file, store_file can still find that the records do not fit; it then changes
+    // nothing. So store the records first, and write the blocks after them.
+    if (listed) {
+        if (auto s = store_file(file); !s) {
             return give_up(s.error());
         }
     }
-    return listed ? store_file(file) : store(rec);
+    for (std::size_t i = 0; built && i < built->blocks.size(); ++i) {
+        if (auto s = write_stream(block_runs, i * u64{bs}, built->blocks[i]); !s) {
+            // After store_file, the records point to the new clusters: keep them in use.
+            return listed ? s : give_up(s.error());
+        }
+    }
+    return listed ? Status{} : store(rec);
 }
 
 Result<NewFile> VolumeWriter::create_file(const NewFileSpec& spec) {

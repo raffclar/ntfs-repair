@@ -1790,12 +1790,15 @@ TEST_CASE("a file whose name a flip makes the same as another name in its direct
     }
     CHECK(r->clean);
     CHECK(r->after.findings.empty());
-    // Both files can be reached: one in /many, the other in found.000.
+    // Both files can be reached. The file that the old index lists with the name keeps it (review
+    // AC1): before, the file with the lower record number kept it, here the one with the flip.
+    REQUIRE(a->record() < b->record());
     auto kept = test::find_path(ov, "/many/file-0034.txt");
     auto moved = test::find_path(ov, "/found.000/file-0034.txt");
     REQUIRE(kept.has_value());
     REQUIRE(moved.has_value());
-    CHECK(std::set<u64>{kept->record(), moved->record()} == std::set<u64>{a->record(), b->record()});
+    CHECK(kept->record() == b->record());
+    CHECK(moved->record() == a->record());
 }
 
 TEST_CASE("a flipped compression unit in the $DATA of $AttrDef is corrected", "[hardening]") {
@@ -2049,6 +2052,64 @@ TEST_CASE("a $MFT record of the mirror range with a bad name is restored from it
     auto log = test::find_path(ov, "/$LogFile");
     REQUIRE(log.has_value());
     CHECK(log->record() == sysfile::logfile);
+}
+
+TEST_CASE("an older $MFTMirr copy is not restored over a newer $MFT record", "[hardening]") {
+    // Review AC4: the restore needed only "the primary is not clean and the mirror copy is clean".
+    // A tool that did not update $MFTMirr leaves an older copy there, and the repair wrote it over
+    // the newer primary. Now the two copies must have the same LSN and sequence number.
+    const u64 field = GENERATE(0x08U, 0x10U); // the LSN or the sequence number
+    auto dev = volume();
+    u64 off = 0;
+    u64 mirror_off = 0;
+    u32 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        auto at = (*vol)->record_offset(sysfile::logfile);
+        REQUIRE(at.has_value());
+        off = *at;
+        auto mirr = (*vol)->read_record(sysfile::mftmirr);
+        REQUIRE(mirr.has_value());
+        const auto* d = mirr->record.find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE_FALSE(d->runs.empty());
+        mirror_off = static_cast<u64>(d->runs.front().lcn) * (*vol)->cluster_size() + sysfile::logfile * rs;
+    }
+    Bytes raw(rs);
+    REQUIRE(dev->read(off, raw).has_value());
+    Bytes mirror(rs);
+    REQUIRE(dev->read(mirror_off, mirror).has_value());
+    REQUIRE(mirror == raw);
+    // The same flip in the name length as in the test above.
+    u64 a = get<u16>(raw, 0x14);
+    u64 name_length = 0;
+    while (a + 8 <= rs && get<u32>(raw, a) != 0xFFFF'FFFF) {
+        if (get<u32>(raw, a) == static_cast<u32>(AttrType::file_name)) {
+            name_length = a + get<u16>(raw, a + 0x14) + 0x40;
+            break;
+        }
+        a += get<u32>(raw, a + 4);
+    }
+    REQUIRE(name_length != 0);
+    REQUIRE(name_length % 512 < 510);
+    REQUIRE(dev->write(off + name_length, Bytes{std::byte{0xFF}}).has_value());
+    // Make the mirror copy an older version of the record.
+    Bytes older(2);
+    put<u16>(older, 0, static_cast<u16>(get<u16>(mirror, field) - 1));
+    REQUIRE(dev->write(mirror_off + field, older).has_value());
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& act : r->actions) {
+        UNSCOPED_INFO(act);
+    }
+    CHECK_FALSE(std::ranges::contains(r->actions, std::string("Restored $MFT record 2 from $MFTMirr.")));
+    Bytes after(rs);
+    REQUIRE(ov.read(off, after).has_value());
+    CHECK(get<u64>(after, 0x08) == get<u64>(raw, 0x08));
+    CHECK(get<u16>(after, 0x10) == get<u16>(raw, 0x10));
 }
 
 TEST_CASE("growing the $MFT writes the records after its data size", "[hardening]") {
@@ -6678,6 +6739,16 @@ TEST_CASE("the $R index is rebuilt from the files that have a reparse point", "[
     REQUIRE(r.has_value());
     CHECK(r->clean);
     CHECK_FALSE(r->data_loss.any());
+    // Review AC5: the rebuild kept the old header. The one above is the header of a $FILE_NAME
+    // index (indexed type 0x30); a view index has 0.
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rrec = (*vol)->read_record(26);
+    REQUIRE(rrec.has_value());
+    const auto walk = walk_index(**vol, rrec->record, u"$R");
+    CHECK(walk.header.indexed_type == 0);
+    CHECK(walk.header.collation == Collation::ntofs_ulongs);
+    CHECK(walk.header.block_size == (*vol)->boot().index_block_size);
 }
 
 TEST_CASE("a later piece with stray compression flags gets the flags of the first piece", "[hardening]") {
@@ -7157,4 +7228,626 @@ TEST_CASE("a repair that grows $MFT does not shrink a $MFT bitmap that is longer
     CHECK(data->data_size / (*vol)->record_size() > records);
     CHECK(bitmap->data_size == len);
     CHECK(check_volume(ov)->findings.empty());
+}
+
+TEST_CASE("a name clash moves only the name that clashed, not a hard link in another directory", "[hardening]") {
+    // Review AC1: the clash step moved every name of the file to found.000, so a hard link in
+    // another directory, which had nothing wrong with it, was gone from that directory.
+    auto dev = volume();
+    auto a = test::find_path(*dev, "/many/file-0030.txt");
+    auto b = test::find_path(*dev, "/many/file-0034.txt");
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    // Give file a a second name in the root directory.
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto rec = (*w)->load(a->record());
+        REQUIRE(rec.has_value());
+        const auto* old = rec->find(AttrType::file_name);
+        REQUIRE(old != nullptr);
+        auto fn = FileNameAttr::parse(old->value);
+        REQUIRE(fn.has_value());
+        fn->parent = FileRef(sysfile::root, sysfile::root);
+        fn->name = u"link-0030.txt";
+        fn->name_space = FileNameSpace::posix;
+        add_attribute(*rec, resident(AttrType::file_name, fn->serialize()));
+        rec->link_count = static_cast<u16>(rec->link_count + 1);
+        REQUIRE((*w)->store(*rec).has_value());
+        auto root = (*w)->load(sysfile::root);
+        REQUIRE(root.has_value());
+        std::vector<IndexEntry> entries = walk_index((*w)->volume(), *root, u"$I30").entries;
+        entries.push_back(make_file_name_entry(FileRef(a->record(), rec->sequence), fn->serialize()));
+        const Collator coll(Collation::file_name, &(*w)->upcase());
+        std::ranges::sort(entries, [&](const auto& x, const auto& y) { return coll.compare(x.key, y.key) < 0; });
+        IndexRootHeader h;
+        h.block_size = (*w)->volume().boot().index_block_size;
+        h.clusters_per_block = 1;
+        REQUIRE((*w)->rebuild_index(sysfile::root, u"$I30", h, entries).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    {
+        auto r = check_volume(*dev);
+        REQUIRE(r.has_value());
+        for (const auto& f : r->findings) {
+            UNSCOPED_INFO(f.message);
+        }
+        REQUIRE(r->findings.empty());
+        REQUIRE(test::find_path(*dev, "/link-0030.txt").has_value());
+    }
+    // The same flip as in the test "a file whose name a flip makes the same as another name in its
+    // directory goes to found.000": the name of a in /many becomes file-0034.txt.
+    auto rec = load_record(*dev, a->record());
+    for (auto& attr : rec.attrs) {
+        if (attr.type != AttrType::file_name) {
+            continue;
+        }
+        auto fn = FileNameAttr::parse(attr.value);
+        REQUIRE(fn.has_value());
+        if (fn->name == u"file-0030.txt") {
+            fn->name = u"file-0034.txt";
+            attr.value = fn->serialize();
+        }
+    }
+    write_as_is(*dev, rec);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& act : r->actions) {
+        UNSCOPED_INFO(act);
+    }
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
+    auto kept = test::find_path(ov, "/many/file-0034.txt");
+    auto moved = test::find_path(ov, "/found.000/file-0034.txt");
+    auto link = test::find_path(ov, "/link-0030.txt");
+    REQUIRE(kept.has_value());
+    REQUIRE(moved.has_value());
+    REQUIRE(link.has_value());
+    CHECK(kept->record() == b->record());
+    CHECK(moved->record() == a->record());
+    CHECK(link->record() == a->record());
+}
+
+TEST_CASE("store_file gives a new attribute list new clusters when another file shares the old ones", "[hardening]") {
+    // Review AC2: store_file used the old clusters of a non-resident $ATTRIBUTE_LIST again when they
+    // were large enough. When a flipped runlist points the list into the data of another file (a
+    // cross-link), the new list was written over that data.
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    auto big = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    REQUIRE(big.has_value());
+    // Give the file so many streams that its list is too large to be resident.
+    std::vector<u64> extensions;
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load_file(ref->record());
+        REQUIRE(file.has_value());
+        for (int i = 0; i < 40; ++i) {
+            Attribute a = resident(AttrType::data, Bytes(16, std::byte{1}), from_utf8(std::format("s{:02}", i)));
+            a.instance = file->base.next_instance++;
+            file->base.attrs.push_back(std::move(a));
+        }
+        REQUIRE((*w)->store_file(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+        for (const auto& e : file->extensions) {
+            extensions.push_back(e.number);
+        }
+    }
+    REQUIRE_FALSE(extensions.empty());
+    auto base = load_record(*dev, ref->record());
+    auto* list = base.find(AttrType::attribute_list);
+    REQUIRE(list != nullptr);
+    REQUIRE_FALSE(list->resident);
+    const u64 need = runlist_clusters(list->runs);
+    // Point the list at the first clusters of big.bin, as a flipped runlist would.
+    auto big_rec = load_record(*dev, big->record());
+    const auto* data = big_rec.find(AttrType::data);
+    REQUIRE(data != nullptr);
+    REQUIRE_FALSE(data->runs.empty());
+    const Run first = data->runs.front();
+    REQUIRE(first.length >= need);
+    list->runs = {Run{0, first.lcn, need}};
+    write_as_is(*dev, base);
+    u32 cs = 0;
+    Bytes before;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        cs = (*vol)->cluster_size();
+        before.resize(need * cs);
+        REQUIRE(dev->read(static_cast<u64>(first.lcn) * cs, before).has_value());
+    }
+    {
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        (*w)->keep_runs_of({ref->record()});
+        auto file = (*w)->load_file(ref->record(), extensions);
+        REQUIRE(file.has_value());
+        REQUIRE((*w)->store_file(*file).has_value());
+        // The clusters stay in use for big.bin.
+        CHECK((*w)->cluster_bit(static_cast<u64>(first.lcn)));
+        REQUIRE((*w)->flush().has_value());
+    }
+    Bytes after(need * cs);
+    REQUIRE(dev->read(static_cast<u64>(first.lcn) * cs, after).has_value());
+    CHECK(after == before);
+    auto stored = load_record(*dev, ref->record());
+    const auto* new_list = stored.find(AttrType::attribute_list);
+    REQUIRE(new_list != nullptr);
+    REQUIRE_FALSE(new_list->resident);
+    CHECK(new_list->runs.front().lcn != first.lcn);
+}
+
+TEST_CASE("store_file does not move an attribute out of a system record", "[hardening]") {
+    // Review AC3: store_file moved the largest attribute out of any record that was too full, also
+    // out of $MFT, where the place of the new extension record then depends on the moved runs.
+    const u64 n = GENERATE(sysfile::mft, sysfile::secure, sysfile::first_user - 1);
+    auto dev = volume();
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    auto file = (*w)->load_file(n);
+    if (!file || !file->base.in_use()) {
+        SKIP("record " << n << " is not in use");
+    }
+    const u64 changes = (*w)->changes();
+    Attribute pad = resident(AttrType::data, Bytes((*w)->volume().record_size() / 2, std::byte{1}), u"pad");
+    pad.instance = file->base.next_instance++;
+    file->base.attrs.push_back(pad);
+    Attribute more = pad;
+    more.name = u"pad2";
+    more.instance = file->base.next_instance++;
+    file->base.attrs.push_back(more);
+    auto s = (*w)->store_file(*file);
+    REQUIRE_FALSE(s.has_value());
+    CHECK(s.error().code == Errc::unsupported);
+    CHECK((*w)->changes() == changes);
+}
+
+TEST_CASE("a piece that overlaps another piece is found and not put in the rebuilt attribute list", "[hardening]") {
+    // Review AC6: the rebuild dropped a piece only when the type, name and lowest VCN were all the
+    // same as those of another piece. An old unlisted piece for VCNs that listed pieces hold was
+    // listed too, and the file could then read those VCNs through it. The checker did not see
+    // listed pieces that overlap either.
+    const bool listed = GENERATE(false, true);
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    Bytes original;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        auto rec = (*vol)->read_record(ref->record());
+        REQUIRE(rec.has_value());
+        auto data = (*vol)->read_attribute(rec->record, AttrType::data, u"");
+        REQUIRE(data.has_value());
+        original = std::move(*data);
+    }
+    const u64 ext = move_to_extension(*dev, ref->record(), AttrType::data);
+    u64 length = 0;
+    {
+        // Split $DATA in the extension record into two listed pieces: the base record gets the tail.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load_file(ref->record());
+        REQUIRE(file.has_value());
+        REQUIRE(file->extensions.size() == 1);
+        auto& e = file->extensions.front();
+        auto* d = e.find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        length = all.length;
+        const u64 k = 4;
+        REQUIRE(all.length > k + 2);
+        Attribute tail = *d;
+        tail.lowest_vcn = k;
+        tail.highest_vcn = all.length - 1;
+        tail.runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        tail.allocated_size = tail.data_size = tail.initialized_size = 0;
+        d->runs = {Run{0, all.lcn, k}};
+        d->highest_vcn = k - 1;
+        tail.instance = file->base.next_instance++;
+        file->base.attrs.push_back(tail);
+        REQUIRE((*w)->store_file(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    {
+        // An old piece for VCN 2 to the end, in clusters of its own that hold other bytes. Unless
+        // listed, the list does not name it.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto e = (*w)->load(ext);
+        REQUIRE(e.has_value());
+        const auto* head = e->find(AttrType::data);
+        REQUIRE(head != nullptr);
+        auto fresh = (*w)->allocate_clusters(length - 2);
+        REQUIRE(fresh.has_value());
+        REQUIRE(fresh->size() == 1);
+        const u64 cs = (*w)->volume().cluster_size();
+        REQUIRE((*w)->write_stream(*fresh, 0, Bytes((length - 2) * cs, std::byte{0xEE})).has_value());
+        Attribute old = *head;
+        old.lowest_vcn = 2;
+        old.highest_vcn = length - 1;
+        old.runs = {Run{2, fresh->front().lcn, length - 2}};
+        if (listed) {
+            // store_file lists every attribute of the records.
+            auto file = (*w)->load_file(ref->record());
+            REQUIRE(file.has_value());
+            REQUIRE(file->extensions.size() == 1);
+            old.instance = file->extensions.front().next_instance++;
+            file->extensions.front().attrs.push_back(old);
+            REQUIRE((*w)->store_file(*file).has_value());
+        } else {
+            old.instance = e->next_instance++;
+            e->attrs.push_back(old);
+            auto raw = serialize_record(*e, static_cast<u32>((*w)->volume().record_size()));
+            REQUIRE(raw.has_value());
+            REQUIRE((*w)->write_raw_record(ext, *raw).has_value());
+        }
+        REQUIRE((*w)->flush().has_value());
+    }
+    auto before = check_volume(*dev);
+    REQUIRE(before.has_value());
+    for (const auto& f : before->findings) {
+        UNSCOPED_INFO("before: " << f.message);
+    }
+    if (listed) {
+        CHECK(std::ranges::count_if(before->findings, [](const Finding& f) {
+                  return f.code == Code::attr_list_entry_dangling && f.message.contains("overlap");
+              }) == 1);
+    } else {
+        CHECK(before->count(Code::attr_not_listed) == 1);
+    }
+    auto r = repair_volume(*dev, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    for (const auto& f : r->after.findings) {
+        UNSCOPED_INFO("after: " << f.message);
+    }
+    CHECK(r->clean);
+    CHECK(std::ranges::any_of(
+        r->actions, [](const std::string& a) { return a.contains("another piece of the attribute holds VCNs 2 to"); }));
+    auto vol = Volume::open(*dev);
+    REQUIRE(vol.has_value());
+    auto rec = (*vol)->read_record(ref->record());
+    REQUIRE(rec.has_value());
+    auto data = (*vol)->read_attribute(rec->record, AttrType::data, u"");
+    REQUIRE(data.has_value());
+    CHECK(*data == original);
+}
+
+namespace {
+// The records that the $MFT bitmap of the writer marks in use.
+std::vector<u64> records_in_use(VolumeWriter& w) {
+    std::vector<u64> used;
+    for (u64 n = 0; n < w.volume().mft_record_count(); ++n) {
+        if (w.mft_bit(n)) {
+            used.push_back(n);
+        }
+    }
+    return used;
+}
+} // namespace
+
+TEST_CASE("a store_file that fails gives back the records it took", "[hardening]") {
+    // Review AC7: store_file took new extension records, and freed empty ones, before it knew that
+    // all the attributes fit. A failure after that left the records taken, and the repair stopped.
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    REQUIRE(ref.has_value());
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    const u32 rs = static_cast<u32>((*w)->volume().record_size());
+    auto file = (*w)->load_file(ref->record());
+    REQUIRE(file.has_value());
+    // The first extension record is too full: one of its attributes moves to a new record. The
+    // second one holds an attribute that no record can hold, so the store fails after that move.
+    for (u32 size : {rs * 3 / 5, rs + 64}) {
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        MftRecord e;
+        e.number = er->record();
+        e.sequence = er->sequence();
+        e.flags = record_flags::in_use;
+        e.base = file->base.ref();
+        for (int k = 0; k < (size < rs ? 2 : 1); ++k) {
+            Attribute a = resident(AttrType::data, Bytes(size, std::byte{1}), from_utf8(std::format("p{}", k)));
+            a.instance = e.next_instance++;
+            e.attrs.push_back(std::move(a));
+        }
+        file->extensions.push_back(std::move(e));
+    }
+    const auto used_before = records_in_use(**w);
+    const u64 changes = (*w)->changes();
+    auto s = (*w)->store_file(*file);
+    REQUIRE_FALSE(s.has_value());
+    CHECK((*w)->changes() == changes);
+    CHECK(records_in_use(**w) == used_before);
+}
+
+TEST_CASE("a rebuild of an index in a listed file that does not fit writes nothing", "[hardening]") {
+    // Review AC7: with an $ATTRIBUTE_LIST, rebuild_index wrote the index blocks before store_file
+    // found that the records do not fit. Here the old index root is in an extension record, the
+    // base record of the root directory is full, and the new root goes in the base record:
+    // store_file does not move the attributes of a system record.
+    auto dev = volume();
+    const u64 ext = move_to_extension(*dev, sysfile::root, AttrType::index_root, u"$I30");
+    {
+        // The $FILE_NAME goes to the extension record too, so the file keeps a list after the rebuild.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load_file(sysfile::root);
+        REQUIRE(file.has_value());
+        REQUIRE(file->extensions.size() == 1);
+        REQUIRE(file->extensions.front().number == ext);
+        auto it = std::ranges::find(file->base.attrs, AttrType::file_name, &Attribute::type);
+        REQUIRE(it != file->base.attrs.end());
+        Attribute fn = std::move(*it);
+        file->base.attrs.erase(it);
+        fn.instance = file->extensions.front().next_instance++;
+        file->extensions.front().attrs.push_back(std::move(fn));
+        REQUIRE((*w)->store_file(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    {
+        // Fill the base record of the root directory.
+        auto rec = load_record(*dev, sysfile::root);
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        const u32 rs = static_cast<u32>((*w)->volume().record_size());
+        rec.attrs.push_back(resident(AttrType::data, {}, u"pad"));
+        rec.attrs.back().instance = rec.next_instance++;
+        for (u32 size = rs; size > 0; size -= 8) {
+            rec.attrs.back().value.assign(size, std::byte{1});
+            if (serialize_record(rec, rs).has_value()) {
+                break;
+            }
+        }
+        REQUIRE_FALSE(rec.attrs.back().value.empty());
+        write_as_is(*dev, rec);
+    }
+    auto w = VolumeWriter::open(*dev);
+    REQUIRE(w.has_value());
+    auto many = test::find_path(*dev, "/many");
+    REQUIRE(many.has_value());
+    auto dir = (*w)->load(many->record());
+    REQUIRE(dir.has_value());
+    const auto entries = walk_index((*w)->volume(), *dir, u"$I30").entries;
+    REQUIRE(entries.size() > 30);
+    IndexRootHeader h;
+    h.block_size = (*w)->volume().boot().index_block_size;
+    h.clusters_per_block = 1;
+    const auto used_before = records_in_use(**w);
+    const u64 changes = (*w)->changes();
+    auto s = (*w)->rebuild_index(sysfile::root, u"$I30", h, entries);
+    REQUIRE_FALSE(s.has_value());
+    CHECK((*w)->changes() == changes);
+    CHECK(records_in_use(**w) == used_before);
+}
+
+TEST_CASE("a later piece gets the sparse flag in the store that can move an attribute into its record", "[hardening]") {
+    // Review AC8: rewrite_record loaded the records of the later pieces before store_record, and
+    // stored those copies after it. When store_file moved an attribute into one of those records,
+    // the old copy went over it, and the attribute was gone.
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/big.bin");
+    REQUIRE(ref.has_value());
+    const u64 ext = move_to_extension(*dev, ref->record(), AttrType::data);
+    const u64 k = 4;
+    {
+        // The base record gets the first piece (VCN 0 to k - 1), the extension record keeps the rest.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        auto file = (*w)->load_file(ref->record());
+        REQUIRE(file.has_value());
+        REQUIRE(file->extensions.size() == 1);
+        auto* d = file->extensions.front().find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->runs.size() == 1);
+        const Run all = d->runs.front();
+        REQUIRE(all.length > k);
+        Attribute head = *d;
+        head.highest_vcn = k - 1;
+        head.runs = {Run{0, all.lcn, k}};
+        head.instance = file->base.next_instance++;
+        d->lowest_vcn = k;
+        d->runs = {Run{k, all.lcn + static_cast<i64>(k), all.length - k}};
+        d->allocated_size = d->data_size = d->initialized_size = 0;
+        file->base.attrs.push_back(head);
+        // A second extension record with many small streams: the list is then too large to be
+        // resident, so the store cannot make space by making it non-resident.
+        auto er = (*w)->allocate_record();
+        REQUIRE(er.has_value());
+        MftRecord streams;
+        streams.number = er->record();
+        streams.sequence = er->sequence();
+        streams.flags = record_flags::in_use;
+        streams.base = file->base.ref();
+        for (int i = 0; i < 20; ++i) {
+            Attribute a = resident(AttrType::data, Bytes(8, std::byte{2}), from_utf8(std::format("s{:02}", i)));
+            a.instance = streams.next_instance++;
+            streams.attrs.push_back(std::move(a));
+        }
+        file->extensions.push_back(std::move(streams));
+        REQUIRE((*w)->store_file(*file).has_value());
+        REQUIRE((*w)->flush().has_value());
+    }
+    {
+        // The run of the first piece points outside the volume, so the repair makes it a sparse
+        // range. The sparse flag adds 8 bytes to its header, and the base record is full.
+        auto w = VolumeWriter::open(*dev);
+        REQUIRE(w.has_value());
+        const u64 clusters = (*w)->volume().cluster_count();
+        const u32 rs = static_cast<u32>((*w)->volume().record_size());
+        auto rec = load_record(*dev, ref->record());
+        auto* d = rec.find(AttrType::data);
+        REQUIRE(d != nullptr);
+        REQUIRE(d->lowest_vcn == 0);
+        d->runs = {Run{0, static_cast<i64>(clusters + 100), k}};
+        rec.attrs.push_back(resident(AttrType::data, {}, u"pad"));
+        rec.attrs.back().instance = rec.next_instance++;
+        REQUIRE_FALSE(rec.find(AttrType::attribute_list)->resident);
+        // The largest pad with which the damaged record fits and the repaired one does not.
+        bool found = false;
+        for (u32 size = rs; size > 200 && !found; size -= 8) {
+            rec.attrs.back().value.assign(size, std::byte{1});
+            MftRecord repaired = rec;
+            auto* rd = repaired.find(AttrType::data);
+            rd->runs = {Run{0, -1, k}};
+            rd->flags |= attr_flags::sparse;
+            found = serialize_record(rec, rs).has_value() && !serialize_record(repaired, rs).has_value();
+        }
+        REQUIRE(found);
+        std::ranges::stable_sort(rec.attrs, [](const Attribute& a, const Attribute& b) {
+            return a.type != b.type ? a.type < b.type : a.name < b.name;
+        });
+        write_as_is(*dev, rec);
+    }
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    for (const auto& f : r->after.findings) {
+        UNSCOPED_INFO("after: " << f.message);
+    }
+    CHECK(r->clean);
+    auto w = VolumeWriter::open(ov);
+    REQUIRE(w.has_value());
+    auto file = (*w)->load_file(ref->record());
+    REQUIRE(file.has_value());
+    bool pad = file->base.find(AttrType::data, u"pad") != nullptr;
+    bool sparse_tail = false;
+    for (const auto& e : file->extensions) {
+        pad = pad || e.find(AttrType::data, u"pad") != nullptr;
+        for (const auto& a : e.attrs) {
+            sparse_tail = sparse_tail || (a.type == AttrType::data && a.name.empty() && a.lowest_vcn == k &&
+                                          (a.flags & attr_flags::sparse) != 0);
+        }
+    }
+    CHECK(pad);
+    CHECK(sparse_tail);
+    (void)ext;
+}
+
+TEST_CASE("a flipped allocated size in the header of a user record is corrected", "[hardening]") {
+    // Review AC9: fix_record_headers runs on all records, not only on system records. A user
+    // record with one flipped header field is put right, and the file keeps its data.
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    REQUIRE(ref.has_value());
+    u32 rs = 0;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+    }
+    Bytes flipped(4);
+    put<u32>(flipped, 0, rs ^ 0x10);
+    poke_record(*dev, ref->record(), 0x1C, flipped);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::contains(r->actions,
+                                std::format("Corrected the allocated size in the header of file record segment {} "
+                                            "({} to {}).",
+                                            ref->record(), rs ^ 0x10, rs)));
+    CHECK(r->clean);
+    CHECK_FALSE(r->data_loss.any());
+    auto after = test::find_path(ov, "/docs/notes.txt");
+    REQUIRE(after.has_value());
+    CHECK(after->record() == ref->record());
+}
+
+TEST_CASE("the repair of a user file leaves the system records as they are", "[hardening]") {
+    // Review AC9: each test of the flipped-field fixes is positive. Here a repair that has work to
+    // do in a user file must not change the records of $MFTMirr, $LogFile, $AttrDef, $Boot,
+    // $BadClus, $Secure and $UpCase.
+    auto dev = volume();
+    auto ref = test::find_path(*dev, "/docs/notes.txt");
+    REQUIRE(ref.has_value());
+    const std::vector<u64> system{sysfile::mftmirr, sysfile::logfile, sysfile::attrdef, sysfile::boot,
+                                  sysfile::badclus, sysfile::secure,  sysfile::upcase};
+    auto records = [&](Device& d) {
+        auto vol = Volume::open(d);
+        REQUIRE(vol.has_value());
+        std::vector<Bytes> out;
+        for (u64 n : system) {
+            auto raw = (*vol)->read_record_raw(n);
+            REQUIRE(raw.has_value());
+            out.push_back(std::move(*raw));
+        }
+        return out;
+    };
+    const auto before = records(*dev);
+    // A flipped link count in the user file: the repair rewrites that record.
+    auto rec = load_record(*dev, ref->record());
+    rec.link_count = static_cast<u16>(rec.link_count + 4);
+    write_as_is(*dev, rec);
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    REQUIRE_FALSE(r->actions.empty());
+    CHECK(r->clean);
+    CHECK(records(ov) == before);
+}
+
+TEST_CASE("two flipped fields in $AttrDef are both corrected", "[hardening]") {
+    // Review AC9: each candidate of fix_record_headers changes one field. With the compression unit
+    // and the initialized size of the $DATA of $AttrDef flipped, the first round corrected only the
+    // compression unit (the check of the record does not read the table), and the repair ended
+    // with $AttrDef still invalid. The fixes now run again after the check that follows a fix.
+    auto dev = volume();
+    u32 rs = 0;
+    Bytes raw;
+    {
+        auto vol = Volume::open(*dev);
+        REQUIRE(vol.has_value());
+        rs = (*vol)->record_size();
+        auto off = (*vol)->record_offset(sysfile::attrdef);
+        REQUIRE(off.has_value());
+        raw.resize(rs);
+        REQUIRE(dev->read(*off, raw).has_value());
+    }
+    u64 at = get<u16>(raw, 0x14);
+    u64 data = 0;
+    while (at + 8 <= rs && get<u32>(raw, at) != 0xFFFF'FFFF) {
+        if (get<u32>(raw, at) == static_cast<u32>(AttrType::data)) {
+            data = at;
+            break;
+        }
+        at += get<u32>(raw, at + 4);
+    }
+    REQUIRE(data != 0);
+    REQUIRE(static_cast<u8>(raw[data + 8]) == 1); // non-resident
+    const u64 size = get<u64>(raw, data + 0x38);
+    poke_record(*dev, sysfile::attrdef, data + 0x22, Bytes{std::byte{0x80}}); // the compression unit
+    Bytes init(8);
+    put<u64>(init, 0, 0x200);
+    poke_record(*dev, sysfile::attrdef, data + 0x38, init); // the initialized size
+    OverlayDevice ov(*dev);
+    auto r = repair_volume(ov, {});
+    REQUIRE(r.has_value());
+    for (const auto& a : r->actions) {
+        UNSCOPED_INFO(a);
+    }
+    CHECK(std::ranges::contains(
+        r->actions,
+        std::string("Corrected the compression unit of an attribute of file record segment 4 (128 to 0).")));
+    CHECK(std::ranges::contains(
+        r->actions, std::format("Corrected the initialized size of the $DATA of $AttrDef (512 to {}).", size)));
+    CHECK(r->clean);
+    CHECK(r->after.findings.empty());
 }
