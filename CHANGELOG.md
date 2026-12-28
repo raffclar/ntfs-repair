@@ -149,6 +149,15 @@ All notable changes to this project are in this file. The format follows
 - The rebuilt attribute list leaves out a piece whose VCNs overlap those of a kept piece, and the
   check finds listed pieces that overlap. Before, both pieces were listed, and the file could read
   wrong data.
+- `store_file` decides where every attribute goes before it writes, and a failure gives back the
+  records and clusters that it took. An index rebuild in a file with an `$ATTRIBUTE_LIST` stores the
+  records before it writes the index blocks. Before, such a failure left changes behind, and the
+  whole repair stopped.
+- A later piece of an attribute that becomes sparse gets the sparse flag in the same store as the
+  first piece. Before, an old copy of its record was written after the store, and the repair
+  stopped when the store had moved an attribute into that record.
+- The fixes of flipped record fields run again after the check that follows a fix, so two flipped
+  fields in `$AttrDef` are both corrected.
 - A repair that grew `$MFT` cut the `$MFT` bitmap to the length that the records need. Windows
   makes it longer (4104 bytes for 768 records), and Windows chkdsk then reported the bitmap as
   incorrect. The bitmap now keeps its length.

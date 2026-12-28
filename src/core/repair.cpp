@@ -286,6 +286,13 @@ public:
     //   value has one of two fixed lengths, and the attribute length gives which one.
     // - The length of a resident attribute is wrong, so the walk of the attributes breaks after
     //   it. The length is set from the name and the value when the record is then clean.
+    // These fixes run on every record, not only on system records: for a user record, one field
+    // put right keeps the whole record, where the later steps would rebuild or free it. A
+    // base-reference fix makes a stray extension record a base record again; when no directory
+    // lists it, it then goes to found.000. Each candidate changes one field. When two fields of a
+    // record are flipped, one fix can be clean only when the check of the record does not see the
+    // other field (as for the initialized size of $AttrDef); repair_volume then runs the fixes
+    // again after a new check. Else the record stays as it is for the later steps.
     Result<u64> fix_record_headers(const CheckResult& state) {
         enum class Field { size, base, unit, init, si, len };
         std::vector<std::pair<u64, Field>> todo;
@@ -1013,9 +1020,33 @@ private:
         out_.data_loss += loss;
         // Blocks of $I30 that were in an extension record: the root is in the base record. Empty it
         // in the same store, and drop the $I30 $BITMAP wherever it is (see empty_i30_root).
+        // The later pieces get the sparse flag in the same store_file, in the copies that it
+        // writes: store_file can move an attribute into one of those records (review AC8).
+        std::set<u64> flagged;
+        auto set_sparse = [&](MftRecord& r) {
+            for (const auto& pr : sparse_pieces) {
+                if (pr.segment.record() != r.number) {
+                    continue;
+                }
+                for (auto& a : r.attrs) {
+                    if (a.type == pr.type && a.name == pr.name && a.lowest_vcn > 0) {
+                        a.flags |= attr_flags::sparse;
+                    }
+                }
+                flagged.insert(r.number);
+            }
+        };
+        const bool i30_edit = dropped_i30_blocks && !rec.is_base();
         std::function<Status(FileRecords&)> edit;
-        if (dropped_i30_blocks && !rec.is_base()) {
+        if (i30_edit || !later.empty()) {
             edit = [&](FileRecords& file) -> Status {
+                set_sparse(file.base);
+                for (auto& e : file.extensions) {
+                    set_sparse(e);
+                }
+                if (!i30_edit) {
+                    return {};
+                }
                 for (auto& e : file.extensions) {
                     std::erase_if(e.attrs,
                                   [](const Attribute& a) { return a.name == u"$I30" && a.type == AttrType::bitmap; });
@@ -1026,9 +1057,19 @@ private:
         if (auto s = store_record(rec, edit); !s) {
             return s;
         }
-        for (auto& ext : later) {
-            if (auto s = writer_->store(ext); !s) {
-                return failf(Errc::io, "cannot set the sparse flag in file record segment {}: {}", ext.number,
+        // A later piece that the store did not write (store_record wrote only rec): load it again
+        // after the store, so that the store writes no old copy.
+        for (const auto& old : later) {
+            if (flagged.contains(old.number)) {
+                continue;
+            }
+            auto ext = writer_->load(old.number);
+            if (!ext) {
+                return std::unexpected(ext.error());
+            }
+            set_sparse(*ext);
+            if (auto s = writer_->store(*ext); !s) {
+                return failf(Errc::io, "cannot set the sparse flag in file record segment {}: {}", ext->number,
                              s.error().message);
             }
         }
@@ -2639,10 +2680,17 @@ Result<RepairResult> repair_volume(Device& dev, const RepairOptions& opts) {
             }
         }
     }
-    // A header fix makes a record usable again, so the passes must plan from a new check.
-    if (auto fixed = r.fix_record_headers(state); !fixed) {
-        return std::unexpected(fixed.error());
-    } else if (*fixed > 0) {
+    // A header fix makes a record usable again, so the passes must plan from a new check. A fix
+    // can show the next flipped field of the same record (one candidate changes one field), so
+    // run the fixes again after each check that follows a fix, a few times at most.
+    for (int round = 0; round < 4; ++round) {
+        auto fixed = r.fix_record_headers(state);
+        if (!fixed) {
+            return std::unexpected(fixed.error());
+        }
+        if (*fixed == 0) {
+            break;
+        }
         auto fresh = recheck();
         if (!fresh) {
             return std::unexpected(fresh.error());
