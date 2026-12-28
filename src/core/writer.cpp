@@ -300,7 +300,10 @@ Status VolumeWriter::store_file(FileRecords& f) {
         }
         return al;
     };
-    const RunList old_runs = old_list && !old_list->resident ? old_list->runs : RunList{};
+    // When another record uses the clusters of the old list too (a cross-link), the new list gets
+    // new clusters, and the old ones stay in use for the other record (as in rebuild_index).
+    const bool shared = shared_records_.contains(f.base.number);
+    const RunList old_runs = old_list && !old_list->resident && !shared ? old_list->runs : RunList{};
     std::optional<Attribute> new_list;
     Bytes list_bytes;
     for (;;) {
@@ -336,6 +339,15 @@ Status VolumeWriter::store_file(FileRecords& f) {
         if (used(f.base) + attribute_record_length(nonresident) <= rs) {
             new_list = nonresident;
             break;
+        }
+        // The attributes of a system record stay where they are: the place of an extension record
+        // of $MFT would depend on the runs that move to it, and Windows looks for the attributes
+        // of the other system records in the base record.
+        if (f.base.number < sysfile::first_user) {
+            return failf(Errc::unsupported,
+                         "the attributes of system record {} do not fit, and the attributes of a system record are "
+                         "not moved to an extension record",
+                         f.base.number);
         }
         auto k = largest(f.base);
         if (!k) {
